@@ -1,0 +1,18 @@
+# This machine's settings for tools/ (copy tools/local.conf.example)
+tools/local.conf
+# Words tools/check.sh must never find in a tracked file: machine names, user names, email
+tools/private-words
+
+# Local-only agent instructions
+CLAUDE.md
+CLAUDE.local.md
+START-PROMPT.md
+
+# .claude/: the hooks and their settings are shared; the rest is personal
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+
+# Build output, if anything is built in place
+build/
+*.hpkg

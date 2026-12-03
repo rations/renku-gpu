@@ -1,0 +1,17 @@
+# Copy to tools/local.conf (not tracked) and set for your machine. Plain shell assignments.
+
+# Where the reference sources are cloned (docs/SOURCES.md, AGENTS.md §2).
+REFS_DIR="$HOME/third_party"
+
+# RenkuOS machines, as you reach them with ssh: a Host entry in ~/.ssh/config with its
+# HostName, Port and User.
+RENKU_BUILD_HOST=renku-build      # builds and research; a VM is fine
+RENKU_TEST_HOST=renku-test        # bare metal with the GPU under test
+
+# Optional: one alias per test machine, if there is more than one.
+# RENKU_NVIDIA_HOST=renku-nvidia
+# RENKU_AMD_HOST=renku-amd
+
+# Where tools/graphics-pkgs.sh install takes the graphics packages from (docs/SETUP.md):
+# a local directory with the .hpkg files, or host:dir on a RenkuOS machine that has them.
+GRAPHICS_PKGS_FROM="renku-build:/boot/system/packages"

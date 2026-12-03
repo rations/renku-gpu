@@ -1,0 +1,204 @@
+# Plan: hardware Vulkan on RenkuOS
+
+**Status: research.** This plan covers the research that decides the design. The driver work
+itself gets its own plan in `docs/ARCHITECTURE.md` once a design is chosen (R7).
+
+## 1. Goal and scope
+
+- **Mesa's own drivers on RenkuOS,** changed as little as possible: NVK for NVIDIA GPUs with
+  a GSP (Turing and newer), RADV for AMD GPUs, then Zink for OpenGL on top of them.
+- **Presenting through `VK_RENKU_surface`,** as lavapipe does today. Then Wine's Vulkan, DXVK
+  and vkd3d-proton work on hardware without changes of their own.
+- **Rendering first, display later.** The screen stays on the framebuffer or VESA driver, and
+  the WSI copies each finished frame into the window, as it does for lavapipe. Setting display
+  modes from the GPU driver is a separate, later step.
+- **Two cards to start with:**
+  - NVIDIA GeForce RTX 4060: AD107, PCI 10de:2882, Ada;
+  - AMD Radeon RX 9060 XT 16 GB: RDNA 4. Its chip, PCI ID and IP versions are to be read
+    from Linux's amdgpu tables and confirmed with `listdev` on the card.
+
+  The design should not be limited to these two.
+
+## 2. What exists
+
+Sources are as pinned in [SOURCES.md](SOURCES.md), on 2026-12-03.
+
+- **RenkuOS's Vulkan presentation.** `VK_RENKU_surface` (Khronos extension number 735) is in
+  RenkuOSPorts' Vulkan headers, loader and Mesa recipes (SETUP.md has the packages). Its Mesa
+  WSI back end renders into CPU images only:
+  - `src/vulkan/wsi/wsi_common_renku.cpp`, the header comment, uses
+    `wsi_configure_cpu_image`;
+  - a GPU driver needs Mesa's buffer-blit path instead: `wsi_configure_buffer_image` in
+    `src/vulkan/wsi/wsi_common.c`, which renders on the GPU and copies to a linear,
+    host-visible buffer.
+
+  (The back end is in RenkuOSPorts' Mesa patches. The line numbers are to be cited from a
+  patched tree, R6.)
+- **NVK talks to the kernel through Linux's nouveau interface** (`mesa-26.3.1/src/nouveau`):
+  `DRM_IOCTL_NOUVEAU_GETPARAM`, the `VM_BIND` and `EXEC` interface
+  (`include/drm-uapi/nouveau_drm.h`), sync objects through libdrm (`drmSyncobjCreate`, `Wait`,
+  `TimelineWait`), and PRIME handles. R1 makes the full list.
+- **RADV talks to the kernel through Linux's amdgpu interface,** through libdrm_amdgpu (to be
+  confirmed and listed, R1).
+- **RenkuOS's existing GPU work:**
+  - **idumych's radeon_hd series**, RenkuOS/Source #739–#749 (open). A render node,
+    `/dev/gpu/radeon_hd/<n>`, beside the display node, with RenkuOS-specific ioctls
+    (`headers/private/graphics/radeon_hd/radeon_gpu.h`): buffer objects, per-client GPU
+    address spaces, command submission, and fences signalled by interrupt.
+    - It covers GFX8 Stoney Ridge (1002:98e4) only.
+    - radeonsi runs on it in idumych/mesa-renku, branch `renku/haiku-amdgpu`.
+  - **atomozero's PowerVR driver** for the JH7110, #712 and #719 (open), with Mesa's pvr
+    Vulkan driver, and Mesa 26.2.8 recipes in #725–#730.
+  - **radeon_hd's device table ends at Navi 10** (`radeon_hd/driver.cpp`, the "Navi" block).
+    No RDNA 4 entry is listed (to be confirmed, R3).
+- **Newest releases:** Linux 7.3, NVIDIA's open-gpu-kernel-modules 620.85.02, Mesa 26.3.1,
+  libdrm 2.4.134.
+
+## 3. The decision to research
+
+**The kernel side.** Three ways to drive the GPU:
+
+- **K1. Linux's DRM drivers (amdgpu, nouveau) through a Linux compatibility layer.** This is
+  how the BSDs run modern GPUs:
+  - FreeBSD runs Linux's drivers on LinuxKPI (`sys/compat/linuxkpi`), packaged as drm-kmod;
+  - OpenBSD ports them onto its own, smaller compatibility code in `sys/dev/pci/drm`.
+
+  Both are studied as working examples:
+  - which drivers each carries (amdgpu, and whether nouveau is there);
+  - how far each runs behind Linux;
+  - how much glue each needs;
+  - how each handles firmware, memory, fences, dma-buf and interrupts.
+- **K2. The vendors' own kernel code.**
+  - NVIDIA's open-gpu-kernel-modules (the "RM"), behind a RenkuOS OS-interface layer written
+    for this project;
+  - for AMD, a native driver in the style of idumych's render node.
+- **K3. New native drivers.**
+  - For NVIDIA, a client of the GSP firmware, which does most of the GPU's management on
+    Turing and newer. nouveau's GSP code is the reference.
+  - For AMD, a native bring-up of the card's firmware engines (PSP, SMU, MES and the others
+    RDNA 4 needs).
+
+**The userspace side.** Two ways for Mesa's drivers to reach the kernel:
+
+- **U1. The Linux interfaces themselves:** the nouveau and amdgpu ioctls, sync objects and
+  PRIME, with libdrm ported. Mesa's drivers then need few changes, and follow new Mesa
+  releases easily.
+- **U2. RenkuOS's own interfaces,** with a Mesa back end (winsys) per driver. These are
+  changes to Mesa that must be carried forward with every release.
+
+The two sides are mostly independent: K2 or K3 can still offer U1's interfaces. What is shared
+between vendors is part of the question (R5).
+
+**What decides it:**
+
+- what it costs to follow new Linux, Mesa, firmware and NVIDIA releases;
+- how much code there is to write, and how much to carry;
+- what works soonest on the two cards;
+- how well it fits RenkuOS's kernel and its review rules (RenkuOS/Source `AGENTS.md` and
+  `contributors.md`: pull request size, splitting a series);
+- how it sits beside idumych's and atomozero's work: shared parts, or one interface for all.
+
+Licences are recorded for each source but don't decide anything. One licence fact is checked:
+what RenkuOS's contribution rules say about code under other licences in the kernel, since
+that shapes how pull requests are made.
+
+## 4. Research tasks
+
+Each task ends in a note in `docs/research/` (see its README), with path:line citations into
+the pinned clones.
+
+- **R0. Setup.**
+  - Write `tools/local.conf`.
+  - Run `tools/fetch-refs.sh --check` and move any pin that has a newer release. Then run
+    `tools/fetch-refs.sh`, so every source below is local before anything is read.
+  - Check each RenkuOS machine with `tools/graphics-pkgs.sh check`.
+  - Sources, all in SOURCES.md:
+    - Linux 7.3: DRM, amdgpu, nouveau, Nova, dma-buf, the uapi headers;
+    - FreeBSD's LinuxKPI and drm-kmod;
+    - OpenBSD's DRM port;
+    - NVIDIA's open-gpu-kernel-modules;
+    - linux-firmware;
+    - libdrm;
+    - Mesa;
+    - RenkuOS/Source and RenkuOSPorts;
+    - idumych's and atomozero's branches.
+
+    Also find out what FreeBSD offers for NVIDIA. If that is only NVIDIA's closed driver, say
+    so and clone nothing.
+- **R1. What NVK and RADV ask of the kernel.**
+  - Every ioctl and libdrm call, with its call sites in Mesa, and what each needs: buffer
+    creation and mapping, GPU virtual memory, submission, sync objects (binary and timeline),
+    PRIME and dma-buf, device queries, and what is optional.
+  - Which of those the WSI path (R6) needs.
+- **R2. NVIDIA, the kernel side.**
+  - nouveau's GSP code: its size, and its dependencies on Linux.
+  - NVIDIA's open RM 620.x: the size of its OS interface layer, and what it needs of the
+    kernel.
+  - Nova: what it does today, and where it is going.
+  - How FreeBSD and OpenBSD run NVIDIA GPUs, if at all.
+  - The AD107's firmware files in linux-firmware (GSP and the others), and which versions
+    nouveau and the RM each need.
+- **R3. AMD, the kernel side.**
+  - amdgpu for the RX 9060 XT:
+    - its IP versions;
+    - the firmware it loads, and the order it starts the blocks in;
+    - which Linux and Mesa releases first supported it.
+  - amdgpu on FreeBSD: which Linux version drm-kmod's newest tag carries, how big LinuxKPI is,
+    and whether it already supports RDNA 4.
+  - amdgpu on OpenBSD: the same questions, for its own compatibility code.
+  - idumych's design: what it covers, and how far it could be taken to RDNA 4.
+- **R4. What RenkuOS's kernel offers.** Cite RenkuOS/Source for each:
+  - PCI, MSI and MSI-X, and large BARs (resizable BAR);
+  - physical memory and contiguous allocation, and IOMMU, if any;
+  - mapping buffers into a team, and sharing them between teams (areas, cloning);
+  - cleanup when a team dies;
+  - waits, timers, condition variables, interrupt handlers and deferred work;
+  - loading firmware files;
+  - publishing devices and their names;
+  - the existing graphics driver and accelerant interfaces, and what app_server expects.
+- **R5. A shared core.** What every GPU driver needs, and could share:
+  - buffer objects;
+  - GPU virtual memory;
+  - sync objects and fences;
+  - sharing buffers with the WSI and app_server;
+  - firmware loading;
+  - a device node per GPU.
+
+  Which of these idumych's and atomozero's interfaces already cover, and how they differ.
+- **R6. Presenting.**
+  - NVK and RADV through Mesa's buffer-blit path into `VK_RENKU_surface`: what changes in the
+    RenkuOS back end, cited from RenkuOSPorts' Mesa patches applied to 26.3.1.
+  - Zero-copy presentation into app_server, as a later step.
+- **R7. `docs/ARCHITECTURE.md`.**
+  - The recommended design, with the evidence for and against each option in §3.
+  - **The decision is made by a person,** not by the agent.
+  - Then the bring-up plan: milestones, each with a probe and a gate.
+
+## 5. Milestones after the decision (tentative)
+
+AMD first: its test machine can stay up and reachable while the work machine runs.
+
+| | Milestone | Gate |
+|---|---|---|
+| M1 | The driver attaches to the card, maps its registers and loads its firmware | the syslog shows each firmware block started; three boots |
+| M2 | Buffer objects and GPU virtual memory | a probe allocates, maps, writes and reads back; a killed client's memory is freed |
+| M3 | Submission and fences | a probe's commands run and its fence signals; a hung submission is recovered |
+| M4 | RADV: `vulkaninfo`, then an offscreen render | `vulkaninfo` lists the card; the image matches a lavapipe reference |
+| M5 | Presenting through `VK_RENKU_surface` | a Vulkan window draws correctly, resized, minimized and restored |
+| M6 | M1–M5 for NVK on the RTX 4060 | the same gates |
+| M7 | Zink | an OpenGL program renders through Zink on each card |
+| M8 | Wine, DXVK and vkd3d-proton on hardware | their probes pass, as on lavapipe |
+
+Each gate is run three times and reported as run or not run, with the RenkuOS build and the
+card.
+
+## 6. Test machines
+
+- **RenkuOS on a disk of its own,** in the NVIDIA machine or the AMD machine. Reached over ssh
+  (`RENKU_TEST_HOST` in `tools/local.conf`).
+- **Builds and research on a RenkuOS virtual machine** (`RENKU_BUILD_HOST`). A VM can't test a
+  driver unless a GPU is passed through to it.
+- **A GPU passed through to a VM** would let a crashing driver take down only the VM. That is
+  unverified for these cards, in particular whether they reset cleanly.
+- **Drivers under test are non-packaged add-ons,** and the other disks are never touched
+  (AGENTS.md §6, SETUP.md).

@@ -1,0 +1,70 @@
+# Reference sources
+
+Every source this project reads or cites, pinned. `tools/fetch-refs.sh` reads the table
+between the markers below and clones each source into `$REFS_DIR/<dir>`. AGENTS.md §2 has the
+rules.
+
+Columns, separated by spaces:
+
+- `name`: a short name, used by `tools/fetch-refs.sh <name>`.
+- `dir`: the clone's directory under `REFS_DIR`. Versioned (`<project>-<version>`) when pinned
+  to a release. Unversioned when pinned to a commit on a branch, whose clone moves with the
+  pin.
+- `url`: where it is cloned from.
+- `pin`: a release tag, or a full commit hash.
+- `follow`: how `--check` finds something newer. Either `tags:<regex>` (the newest tag
+  matching it) or `branch:<name>` (that branch's head).
+- `sparse`: the directories checked out, separated by commas, or `-` for all. Widen one with
+  `git -C <dir> sparse-checkout add <path>`.
+
+Clones are shallow (one commit). Before using history (`git log`, `git blame`, a diff against
+another version), run `git -C <dir> fetch --unshallow`.
+
+<!-- sources:begin -->
+```text
+# name            dir                          url                                                     pin                                       follow                                   sparse
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/drm,include/linux,rust/kernel
+nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
+linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu
+libdrm            libdrm-2.4.134               https://gitlab.freedesktop.org/mesa/drm.git             libdrm-2.4.134                            tags:^libdrm-[0-9.]+$                    -
+mesa              mesa-26.3.1                  https://gitlab.freedesktop.org/mesa/mesa.git            mesa-26.3.1                               tags:^mesa-[0-9]+\.[0-9]+\.[0-9]+$       -
+freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebsd-src                  release/15.1.0                            tags:^release/[0-9]+\.[0-9]+\.0$         sys/compat/linuxkpi,sys/dev/pci,sys/vm
+drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
+openbsd           openbsd-src                  https://github.com/openbsd/src                          d68ef4760fd5c634700f1d2ff0572f8636c8eefa  branch:master                            sys/dev/pci/drm
+renkuos           renkuos-source               https://github.com/RenkuOS/Source                       cb8c227bd3437caed8a3a213c18adec525de1282  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/tests/add-ons,build/jam,docs
+renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 5b7907cfb6a34563a5c88b07f3e0b9966d895a48  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
+idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       c26e106e9931e89141ee9fb7a772e145ed3667e9  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
+idumych-mesa      idumych-mesa-renku           https://github.com/idumych/mesa-renku                   c94b1047824e494fc665f688f46d3fffa2824d3e  branch:renku/haiku-amdgpu                -
+atomozero-pvr     atomozero-powervr            https://github.com/atomozero/Source                     1d19807f8df1dc5e30ff5fb009f2a6b81755c018  branch:gpu/powervr-render                src/add-ons/kernel/drivers/gpu,headers/private/drivers,src/tests/add-ons/kernel/drivers
+atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Source                     cfc30217122ed90734231559186a26921ecc003a  branch:pr/recipe-mesa-gl-direct          3rdparty/haikuports
+```
+<!-- sources:end -->
+
+## Why each is pinned where it is (checked 2026-12-03)
+
+- **linux v7.3:** the newest release. It holds amdgpu and nouveau under `drivers/gpu/drm`,
+  Nova under `drivers/gpu/nova-core` and `drivers/gpu/drm/nova`, Nova's Rust bindings under
+  `rust/kernel`, dma-buf, and the uapi headers that Mesa's drivers are written against.
+- **open-gpu-kernel-modules 620.85.02:** NVIDIA's newest release.
+- **linux-firmware 20261124:** the newest release. Only `nvidia` and `amdgpu` are checked out.
+  Narrow them further once the files a card needs are known.
+- **libdrm 2.4.134:** the newest release.
+- **mesa 26.3.1:** the newest release, and the version RenkuOSPorts' Mesa recipe builds. If
+  RDNA 4 or NVK needs something newer, add a `mesa-main` entry pinned to a commit, with the
+  reason.
+- **FreeBSD release/15.1.0:** the newest release tag. The `releng/15.2` branch exists, but 15.2
+  has no release tag yet. If drm-kmod's newest tag needs 15.2 or CURRENT, pin that commit
+  instead and say why.
+- **drm-kmod drm_v6.14:** the newest tag. Its `master` branch may be newer, and its `6.12-lts`
+  branch is the long-term one. Which Linux version each corresponds to is part of research
+  task R3.
+- **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
+  to a commit.
+- **RenkuOS/Source and RenkuOSPorts:** `main` at the date checked.
+- **idumych's radeon_hd series:** RenkuOS/Source #739–#749 (open). The pin is the tip of the
+  last pull request in the series, #749. Its radeonsi is idumych/mesa-renku, branch
+  `renku/haiku-amdgpu`.
+- **atomozero's PowerVR work:**
+  - the driver is RenkuOS/Source #712 and #719 (open), pinned to #719's head;
+  - the Mesa recipes are #725–#730, each its own branch from `main`, pinned to #730's head.
+    Fetch the others' branches into the same clone if needed.
