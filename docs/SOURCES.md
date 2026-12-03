@@ -30,17 +30,18 @@ libdrm            libdrm-2.4.134               https://gitlab.freedesktop.org/me
 mesa              mesa-26.3.1                  https://gitlab.freedesktop.org/mesa/mesa.git            mesa-26.3.1                               tags:^mesa-[0-9]+\.[0-9]+\.[0-9]+$       -
 freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebsd-src                  release/15.1.0                            tags:^release/[0-9]+\.[0-9]+\.0$         sys/compat/linuxkpi,sys/dev/pci,sys/vm
 drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
-openbsd           openbsd-src                  https://github.com/openbsd/src                          d68ef4760fd5c634700f1d2ff0572f8636c8eefa  branch:master                            sys/dev/pci/drm
-renkuos           renkuos-source               https://github.com/RenkuOS/Source                       cb8c227bd3437caed8a3a213c18adec525de1282  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/tests/add-ons,build/jam,docs
-renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 5b7907cfb6a34563a5c88b07f3e0b9966d895a48  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
-idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       c26e106e9931e89141ee9fb7a772e145ed3667e9  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
+freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod
+openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm
+renkuos           renkuos-source               https://github.com/RenkuOS/Source                       ba6f37a4c548216c868964c02fbd6b35e9a00f04  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/tests/add-ons,build/jam,docs
+renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 c26460486f23602b6725afa0105cfe7ec2fc958d  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
+idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       f19d32dac7f264baf7d54984a16b63d6b7af9297  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
 idumych-mesa      idumych-mesa-renku           https://github.com/idumych/mesa-renku                   c94b1047824e494fc665f688f46d3fffa2824d3e  branch:renku/haiku-amdgpu                -
 atomozero-pvr     atomozero-powervr            https://github.com/atomozero/Source                     1d19807f8df1dc5e30ff5fb009f2a6b81755c018  branch:gpu/powervr-render                src/add-ons/kernel/drivers/gpu,headers/private/drivers,src/tests/add-ons/kernel/drivers
 atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Source                     cfc30217122ed90734231559186a26921ecc003a  branch:pr/recipe-mesa-gl-direct          3rdparty/haikuports
 ```
 <!-- sources:end -->
 
-## Why each is pinned where it is (checked 2026-12-03)
+## Why each is pinned where it is (checked 2026-12-03; branch pins moved 2026-12-04)
 
 - **linux v7.3:** the newest release. It holds amdgpu and nouveau under `drivers/gpu/drm`,
   Nova under `drivers/gpu/nova-core` and `drivers/gpu/drm/nova`, Nova's Rust bindings under
@@ -58,11 +59,15 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
 - **drm-kmod drm_v6.14:** the newest tag. Its `master` branch may be newer, and its `6.12-lts`
   branch is the long-term one. Which Linux version each corresponds to is part of research
   task R3.
+- **FreeBSD ports:** only to cite what FreeBSD offers for NVIDIA GPUs (R0, R2): the NVIDIA
+  driver ports and the drm-kmod ports, Makefiles only. The ports tree's release tags stop at
+  9.3.0, so it is pinned to `main`. No NVIDIA driver code is cloned.
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
 - **RenkuOS/Source and RenkuOSPorts:** `main` at the date checked.
 - **idumych's radeon_hd series:** RenkuOS/Source #739–#749 (open). The pin is the tip of the
-  last pull request in the series, #749. Its radeonsi is idumych/mesa-renku, branch
+  last pull request in the series, #749 (`refs/pull/749/head`, which is the branch
+  `radeon-gfx8/11-query-info`; moved there on 2026-12-04). Its radeonsi is idumych/mesa-renku, branch
   `renku/haiku-amdgpu`.
 - **atomozero's PowerVR work:**
   - the driver is RenkuOS/Source #712 and #719 (open), pinned to #719's head;
