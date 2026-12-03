@@ -51,6 +51,8 @@ and a deadline conflict, the rule wins.
 
 - **Tracked files are public.** Leave out home-directory paths, host names, user names, email
   addresses, passwords, keys, serial numbers and descriptions of anyone's machines.
+  RenkuOS's own layout is not private: `/boot/home/config/` and `/boot/home/.ssh/` are the
+  same on every install, and may be named.
 - **Machine settings go in `tools/local.conf`,** which is not tracked. Documents refer to the
   setting (`REFS_DIR`, `RENKU_TEST_HOST`) or to a public URL.
 - **Hardware is named by its product and PCI ID** ("an RTX 4060, 10de:2882"), never by whose
@@ -83,6 +85,14 @@ and a deadline conflict, the rule wins.
 - **Every RenkuOS machine used here needs the graphics packages in
   [docs/SETUP.md](docs/SETUP.md).** Check with `tools/graphics-pkgs.sh check <host>` before
   relying on one.
+- **A person is usually at the test machine, and sees its screen.** So:
+  - **say before you reboot it,** or run anything that may hang it, and wait for a yes;
+  - **never take down or disconnect the network interface you reach it over.** A reconnect
+    can open a password window and wait for someone;
+  - **check which OS is running** (`uname -a`) before a command, when the machine also boots
+    another OS (SETUP.md, *A machine with another operating system*).
+- **Root on another OS is the person's.** Commands that need `sudo` there are given to them to
+  run, not typed by an agent.
 
 ## 7. Contributing to RenkuOS
 

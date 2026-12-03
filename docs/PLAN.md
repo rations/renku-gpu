@@ -202,3 +202,8 @@ card.
   unverified for these cards, in particular whether they reset cleanly.
 - **Drivers under test are non-packaged add-ons,** and the other disks are never touched
   (AGENTS.md §6, SETUP.md).
+- **The AMD test machine is ready first** (2026-12-03): RenkuOS on its own disk, reached over
+  ssh as `RENKU_AMD_HOST`, beside another OS that boots RenkuOS once on request
+  (`RENKU_AMD_OTHER_OS`, SETUP.md). It has no graphics packages yet, and its card's PCI ID is
+  still to be confirmed with `listdev` and recorded in a research note. The NVIDIA machine
+  follows.

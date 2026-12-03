@@ -17,14 +17,19 @@ staged=0
 patterns=$(mktemp)
 trap 'rm -f "$patterns"' EXIT
 # Absolute home directories: Linux, macOS, RenkuOS. "$HOME" as a variable is fine.
-printf '%s\n' '/home/[A-Za-z0-9_.-]+' '/Users/[A-Za-z0-9_.-]+' '/boot/home(/|$)' >> "$patterns"
+printf '%s\n' '/home/[A-Za-z0-9_.-]+' '/Users/[A-Za-z0-9_.-]+' '/boot/home/[A-Za-z0-9_.-]+' \
+	'/boot/home$' >> "$patterns"
+# RenkuOS's home is /boot/home on every install, so its standard folders name nothing private:
+# they are blanked before matching. Anything else under /boot/home is still found.
+standard_dirs() { sed -E 's#/boot/home/(config|\.ssh)/#~/\1/#g'; }
 
 if [ -f "$LOCAL_CONF" ]; then
 	# Every value set in local.conf, except the defaults copied from the example.
 	(
 		# shellcheck disable=SC1090
 		. "$LOCAL_CONF"
-		for v in REFS_DIR RENKU_BUILD_HOST RENKU_TEST_HOST RENKU_NVIDIA_HOST RENKU_AMD_HOST GRAPHICS_PKGS_FROM; do
+		for v in REFS_DIR RENKU_BUILD_HOST RENKU_TEST_HOST RENKU_NVIDIA_HOST RENKU_AMD_HOST \
+			RENKU_NVIDIA_OTHER_OS RENKU_AMD_OTHER_OS GRAPHICS_PKGS_FROM; do
 			val=${!v:-}
 			[ -n "$val" ] || continue
 			grep -qF "\"$val\"" tools/local.conf.example 2>/dev/null && continue
@@ -48,10 +53,10 @@ while IFS= read -r f; do
 	[ -n "$f" ] || continue
 	[ "$f" = tools/check.sh ] && continue   # it names the patterns it looks for
 	if [ $staged = 1 ]; then
-		out=$(git show ":$f" | grep -nEiwf "$patterns" || true)
+		out=$(git show ":$f" | standard_dirs | grep -nEiwf "$patterns" || true)
 	else
 		[ -f "$f" ] || continue
-		out=$(grep -nEiwf "$patterns" "$f" || true)
+		out=$(standard_dirs < "$f" | grep -nEiwf "$patterns" || true)
 	fi
 	if [ -n "$out" ]; then
 		found=1

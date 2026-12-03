@@ -12,6 +12,11 @@ RENKU_TEST_HOST=renku-test        # bare metal with the GPU under test
 # RENKU_NVIDIA_HOST=renku-nvidia
 # RENKU_AMD_HOST=renku-amd
 
+# Optional: the other OS on a test machine that also boots one (docs/SETUP.md), with its own
+# alias. It boots RenkuOS once on request, and the machine returns to it after a reset.
+# RENKU_NVIDIA_OTHER_OS=nvidia-linux
+# RENKU_AMD_OTHER_OS=amd-linux
+
 # Where tools/graphics-pkgs.sh install takes the graphics packages from (docs/SETUP.md):
 # a local directory with the .hpkg files, or host:dir on a RenkuOS machine that has them.
 GRAPHICS_PKGS_FROM="renku-build:/boot/system/packages"
