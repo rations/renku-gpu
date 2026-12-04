@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu/nova,Documentation/gpu/amdgpu
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu/nova,Documentation/gpu/amdgpu,drivers/video,arch/x86/configs
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
@@ -75,6 +75,11 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   (R3): the NVIDIA driver ports, the drm-kmod ports and the AMD firmware port, Makefiles only.
   `graphics/drm-612-kmod` and `graphics/gpu-firmware-amd-kmod` were added on 2026-12-04. The ports tree's release tags stop at
   9.3.0, so it is pinned to `main`. No NVIDIA driver code is cloned.
+- **Linux:** `drivers/video` and `arch/x86/configs` were added to the sparse checkout on
+  2026-12-04, for probe P1 (R3 §8): the HDMI, aperture and backlight code amdgpu calls, and
+  the x86_64 defconfig the builds started from. The builds themselves ran in a full clone of
+  the same tag (`v7.3`, c03c1a145) outside the reference directory, since a sparse blobless
+  clone can't build.
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
 - **RenkuOS/Source and RenkuOSPorts:** `main` at the date checked.

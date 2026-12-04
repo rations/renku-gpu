@@ -9,13 +9,14 @@ The evidence is in the research notes, [R1](research/R1-nvk-radv-kernel-interfac
 [SOURCES.md](SOURCES.md). This document cites the notes by section. The few facts it adds are
 cited the same way, and were read for it on 2026-12-04. Nothing has run on a GPU under
 RenkuOS yet. Everything below is from reading source, plus one build of NVIDIA's RM on Linux
-(R2 §1.2) and readings of the RX 9060 XT under Linux (R3 §1.3–1.4).
+(R2 §1.2), one build of Linux 7.3's amdgpu (R3 §8), and readings of the RX 9060 XT under
+Linux (R3 §1.3–1.4).
 
 ## 0. The recommendation in short
 
 | # | Decision | Recommended | Main alternative |
 |---|---|---|---|
-| 1 | AMD kernel driver | **Linux's amdgpu on a compatibility layer** (K1), with its display code, in its own package. Decide after probe P1 (§10.1). | A native RenkuOS driver, extending idumych's render node with new hardware code for each GPU generation (K2) |
+| 1 | AMD kernel driver | **Linux's amdgpu on a compatibility layer** (K1), with its display code, in its own package. Probe P1 found the layer bounded (R3 §8). | A native RenkuOS driver, extending idumych's render node with new hardware code for each GPU generation (K2) |
 | 2 | How RADV reaches it | **Linux's amdgpu interface, through a RenkuOS port of libdrm** (U1). RADV is unchanged. | A RenkuOS `ac_drm_*` back end in Mesa, like idumych's (U2) |
 | 3 | NVIDIA | **NVIDIA's open RM in its own package, with a new NVK `nvkmd` back end** (K2 with U2). This was already the preferred option. | A GSP client of our own (K3) |
 | 4 | Shared kernel core | **A `generic/gpu` kernel module:** timeline sync objects, the device-node convention, firmware loading, mapping into teams, area import | Each driver keeps its own |
@@ -121,14 +122,15 @@ driver would have to express each set again:
   - OpenBSD's amdgpu reports interface 3.64, the same as Linux 7.3;
   - drm-kmod's newest tag carries Linux 6.14, and FreeBSD installs 6.12 (R3 §3, §4).
 - **The display code comes with it.** amdgpu's display core, `amd/display`, is 686,582 lines
-  (R3 §3). It is a build option, `DRM_AMD_DC`, "default y"
-  (`linux-7.3/drivers/gpu/drm/amd/display/Kconfig:7-9`), and it can be turned off at run time
-  (`amdgpu_dc`, `amdgpu/amdgpu_drv.c:176`, `:477`). Two things follow for RenkuOS:
+  (R3 §3). Linux builds it in by default (`DRM_AMD_DC`, "default y",
+  `linux-7.3/drivers/gpu/drm/amd/display/Kconfig:7-9`), and so does this design, from the
+  first build. Two things follow for RenkuOS:
   - **It needs floating point in the kernel.** The display code of every RDNA card (DCN) is
     built only with `DRM_AMD_DC_FP`, "Floating point support, required for DCN-based SoCs"
-    (`display/Kconfig:28-31`; `display/dc/Makefile:27-35`). A quick search of RenkuOS's x86
-    kernel headers found nothing like Linux's kernel floating-point API. *Not checked
-    properly;* probe P4 (§10.1).
+    (`display/Kconfig:28-31`; `display/dc/Makefile:27-35`). It calls
+    `kernel_fpu_begin`/`kernel_fpu_end` with preemption off (R3 §8.3). Both BSDs map these
+    calls onto their own kernel's floating-point functions. A quick search of RenkuOS's x86
+    kernel headers found nothing like them. *Not checked properly;* probe P4 (§10.1).
   - **Linux never keeps the firmware's framebuffer once amdgpu starts.** amdgpu removes it
     from every display-class device before it initializes, display code or not
     (`amdgpu/amdgpu_device.c:3962-3973`). Whether the firmware's picture survives amdgpu's
@@ -142,8 +144,21 @@ driver would have to express each set again:
   | `amd/include`, mostly generated register headers | 5,190,951 |
   | TTM | 11,618 |
 
-- **The part of the Linux kernel API that amdgpu calls has not been measured for RenkuOS.**
-  Probe P1 (§10.1) measures it, as R2 did for the RM.
+- **The part of the Linux kernel API that amdgpu calls was measured by probe P1** (R3 §8),
+  from a build of Linux 7.3's amdgpu with its display code:
+  - **The layer's size:** amdgpu and the DRM modules it loads call about 735 core-kernel
+    functions and variables, not counting 47 build artefacts. They include 231 kernel
+    headers directly, and OpenBSD's layer has 211 of those headers.
+  - **The code carried unchanged:**
+    - amdgpu: 923,868 lines of `.c`, 510,061 of them display code;
+    - DRM, KMS, the display helpers, TTM, the scheduler and CEC: 95,431 lines;
+    - the fence, dma-buf and buddy code: about 6,500 lines.
+  - **What needs RenkuOS kernel support, not just a wrapper:**
+    - kernel floating point;
+    - a real-time thread for vblank work;
+    - paging buffers out (shmem files, shrinkers);
+    - user pointers (HMM);
+    - file descriptors for DRM objects.
 
 **Licences (D3)** (R5 §1):
 
@@ -199,7 +214,7 @@ needs a plan):
 
 **Recommendation: K1,** for breadth, for display, and for following Linux. The condition is
 that probe P1 shows the Linux API surface amdgpu needs, with its display code, is about the
-size the BSDs suggest. K2 is no longer a good fallback for the goal: it would need display code
+size the BSDs suggest. **P1 shows it is** (§2.2, R3 §8.6). K2 is no longer a good fallback for the goal: it would need display code
 of its own too. If P1 shows a much larger surface, the choice should be made again with that
 number.
 
@@ -420,7 +435,8 @@ The goal of §1, for every recent card. Read for this document from `renkuos-sou
 
 - **AMD under K1:** amdgpu's display code (§2.2). It is a KMS driver: it plugs into Linux's
   atomic mode-setting core (`linux-7.3/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c:93`,
-  `:2125`). So the layer also carries Linux's KMS core; P1 measures how much. Which outputs,
+  `:2125`). So the layer also carries Linux's KMS core: P1 measured the DRM core at 51,585
+  lines of `.c`, the KMS helpers at 12,512 and the display helpers at 14,440 (R3 §8.2). Which outputs,
   hotplug, vblank and plane features it gives on each card is for R8 to read.
 - **NVIDIA:** NVIDIA's display code is `src/nvidia-modeset` (NVKMS), 110,109 lines (R2 §1.1),
   under ogkm's licence. R2 left it out as "not needed for rendering". With display in the
@@ -455,8 +471,8 @@ display code already speaks KMS. To be confirmed by R8.
 - Which KMS calls the accelerant needs, and how vblank events reach a semaphore.
 - How app_server's `Screen`, `Desktop` and compositor would handle several outputs, and what
   idumych's compositor work already prepares for it.
-- Kernel floating point on RenkuOS (P4), and whether the firmware's framebuffer survives
-  amdgpu's start-up (P5).
+- Kernel floating point on RenkuOS (P4), and what the screen shows while amdgpu takes the
+  display over from the firmware's framebuffer (P5).
 - NVIDIA: NVKMS's interface, and whether `nvidia-drm` belongs in the package.
 - Scanning out a swapchain image: which memory, which format and tiling, and how Mesa's WSI
   would hand it to app_server.
@@ -489,11 +505,11 @@ AMD first: its test machine is ready.
 
 | Probe | What | Decides |
 |---|---|---|
-| **P1** | Build Linux 7.3's amdgpu as a module on the Linux build host, in a scratch copy, once with its display code and once without. List its undefined symbols with `nm -u`, grouped by provider: the DRM core, KMS, TTM, the scheduler, the fence core, and the Linux kernel. Compare them with OpenBSD's layer. | Decision 1: the real size of K1's layer, and what display adds |
+| **P1** | Build Linux 7.3's amdgpu, with its display code, as a module on the Linux build host, in a scratch copy. List its undefined symbols with `nm -u`, grouped by provider: the DRM core, KMS, TTM, the scheduler, the fence core, and the Linux kernel. Compare them with OpenBSD's layer. **Done 2026-12-04** (R3 §8): about 735 kernel symbols and 231 headers; OpenBSD has 211 of the headers. | Decision 1: the real size of K1's layer |
 | **P2** | A RenkuOS probe that maps BAR0 and reads the IP discovery table from the top of VRAM (R3 §6) | nothing; both routes need it, and it is the first code to run on the card |
 | **P3** | Read how OpenBSD's ISC fence code carries amdgpu's `dma_fence` and `dma_resv` use | Decision 5: the fence core's source |
 | **P4** | Read whether and how RenkuOS's kernel lets a driver use floating point, and what it would take | Decisions 1 and 8: amdgpu's display code needs it |
-| **P5** | On the card: start amdgpu with its display code off at run time, and watch whether the firmware's picture stays | the bring-up path: whether the machine keeps a screen before the accelerant works |
+| **P5** | On the card, under RenkuOS: watch the screen as amdgpu, with its display code, takes the display over from the firmware's framebuffer. Does a picture stay, or is the screen black until the accelerant attaches? | the bring-up path: whether the machine keeps a screen before the accelerant works |
 
 ### 10.2 Milestones (for the recommended design)
 
@@ -521,8 +537,8 @@ through U2.
 
 ## 11. What could change the recommendation
 
-- **P1 finds a large Linux API surface.** Then K2 for RDNA 4 alone is the fallback, and other
-  generations wait.
+- **P1 finds a large Linux API surface.** It didn't (R3 §8). It would have made K2 for
+  RDNA 4 alone the fallback.
 - **RenkuOS's kernel can't give a driver floating point** (P4). Then amdgpu's display code
   needs that kernel change first, or doesn't run.
 - **R8 finds the KMS accelerant a poor fit for app_server.** Then each driver gets a RenkuOS

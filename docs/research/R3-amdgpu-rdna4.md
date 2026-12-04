@@ -6,6 +6,8 @@ how far idumych's design could go.
 
 **Status: first pass written 2026-12-04.** From sources, and from Linux 7.1.8 on the card:
 its IP discovery table (§1.3), and its kernel log and loaded firmware versions (§1.4).
+Probe P1 (§8), the Linux interface amdgpu uses, was added the same day, from a build of
+Linux 7.3.
 
 ## 0. Answers in short
 
@@ -26,6 +28,10 @@ its IP discovery table (§1.3), and its kernel log and loaded firmware versions 
   (about 71,000 lines) plus 54 `#ifdef __FreeBSD__` lines in amdgpu (§3).
 - **OpenBSD:** its amdgpu has the RDNA 4 blocks too, at the same interface version as Linux
   7.3 (§4).
+- **Probe P1 (§8):** amdgpu, with its display code, and the DRM modules it loads call about
+  735 core-kernel symbols and include 231 kernel headers directly. OpenBSD's layer has 211 of
+  those headers. The code carried unchanged is about 1 million lines. The display code needs
+  kernel floating point.
 - **idumych's radeon_hd:** its render node and Mesa layer could carry over. Its hardware
   layer is GFX8 APU code, and every block of it would be new for RDNA 4 (§5).
 
@@ -468,6 +474,211 @@ and R7.
 - **Whether the display stays up** when a RenkuOS driver starts the PSP and SMU on a card
   whose screen is the firmware's framebuffer. Not read.
 - **Whether RADV runs on idumych's `ac_drm_*` layer** (R1).
+
+## 8. Probe P1: what amdgpu takes from the rest of Linux (2026-12-04)
+
+**Question** (ARCHITECTURE.md §10.1, P1): how much of the Linux kernel do amdgpu, built with
+its display code, and the DRM modules it loads use? How much of that do the BSD layers
+already provide? This decides whether K1's layer is the size the BSDs suggest
+(ARCHITECTURE.md §2.3). Display is part of the goal, so the driver is measured as it will be
+built: with its display code.
+
+### 8.1 What was built
+
+- **Source:** Linux v7.3, commit c03c1a145, the same tag as `linux-7.3`. The build used a
+  full clone outside the reference directory, because the reference clone is sparse and
+  blobless (SOURCES.md). GCC 14.2.0, x86_64.
+- **Configuration:** from `x86_64_defconfig`, which builds DRM, i915 and virtio-gpu into
+  the kernel (`linux-7.3/arch/x86/configs/x86_64_defconfig:193-195`), changed as follows.
+  - Built as modules: DRM and amdgpu (`DRM=m`, `DRM_AMDGPU=m`).
+  - Turned on:
+    - the display code (`DRM_AMD_DC=y`, `DRM_AMD_DC_FP=y`);
+    - user pointers (`DRM_AMDGPU_USERPTR`, which selects `HMM_MIRROR` and `MMU_NOTIFIER`,
+      `drivers/gpu/drm/amd/amdgpu/Kconfig:75-79`).
+  - Turned off:
+    - the SI and CIK families, ACP and ISP;
+    - KFD (`HSA_AMD`), the compute interface, which RADV doesn't use;
+    - i915, virtio-gpu and debug info.
+
+  Debian 13's kernel also turns on user pointers, DC and DC_FP.
+- **Result:** `make vmlinux modules` built with no warnings, in 2 min 25 s on 20 threads.
+  Built only: nothing was loaded or run.
+- **A second build without the display code was also made,** as the probe was first
+  planned. Its lists are in the captures. It isn't a design option (ARCHITECTURE.md §1), so
+  it is not compared here.
+- **How it was measured:**
+  - the modules amdgpu loads: `modinfo -F depends`, followed transitively;
+  - what each module calls outside itself: `nm -u`, with the provider taken from
+    `Module.symvers`;
+  - where a core-kernel symbol comes from: its `EXPORT_SYMBOL*` line in the tree;
+  - the headers read: from each object's `.o.cmd` file;
+  - the kernel headers included directly: the `#include <...>` lines in the modules' `.c`
+    files and in every DRM and amdgpu header they read.
+
+  The scripts and raw lists are kept locally, not tracked: `captures/2026-12-04-p1/`.
+
+### 8.2 What comes along with amdgpu
+
+The modules amdgpu loads, with the lines of the `.c` files each one builds (headers not
+counted):
+
+| Module | Files | Lines | Code size |
+|---|---|---|---|
+| `amdgpu`, with its display code | 955 | 923,868 | 11.7 MB |
+| `drm` (the DRM core, with atomic KMS and vblank) | 49 | 51,585 | 518 KB |
+| `drm_display_helper` (DP, HDMI, DSC, HDCP) | 9 | 14,440 | 143 KB |
+| `drm_kms_helper` | 17 | 12,512 | 123 KB |
+| `ttm` | 13 | 7,628 | 70 KB |
+| `cec` (HDMI CEC) | 4 | 3,852 | 46 KB |
+| `gpu-sched` | 4 | 2,682 | 34 KB |
+| small helpers: `drm_exec`, `drm_suballoc_helper`, `drm_ttm_helper`, `drm_buddy`, two panel-quirk modules, `amdxcp`, `i2c-algo-bit` | 8 | 2,732 | |
+| **Total besides amdgpu** | | **95,431** | |
+
+- **Of amdgpu's 955 files, 574 (510,061 lines) are the display code.**
+- **Shared GPU code built into the kernel,** which amdgpu and DRM call:
+  - the fence and buffer-sharing core in `drivers/dma-buf`: `dma-fence.c` 1,221 lines,
+    `dma-resv.c` 818, `dma-buf.c` 1,872, `sync_file.c` 407, `dma-fence-chain.c` 288,
+    `dma-fence-unwrap.c` 206;
+  - the buddy allocator `drivers/gpu/buddy.c`, 1,634 lines;
+  - in `drivers/video`: HDMI infoframes, the firmware framebuffer handover
+    (`aperture_remove_conflicting_pci_devices`) and backlight.
+
+### 8.3 What they call in the core kernel
+
+- **782 distinct core-kernel symbols.** amdgpu alone calls 557 of them, and the DRM modules
+  call the rest. amdgpu also calls 424 functions in the DRM modules.
+- **47 of them are build artefacts,** which a RenkuOS build makes differently or leaves out:
+  - retpoline thunks, static calls and the stack protector;
+  - per-CPU variables;
+  - tracepoints and trace-event helpers.
+
+  That leaves about 735 to provide.
+- **By where Linux exports them:**
+
+  | Area | Symbols | What |
+  |---|---|---|
+  | `lib` | 129 | strings, printing, xarray, IDR and radix tree, rbtree, bitmaps, kfifo, scatter lists, kobjects |
+  | `mm` | 86 | slab, pages and folios, vmalloc, shmem, shrinkers and list_lru, mmu notifiers and HMM, mempools |
+  | `fs` | 74 | sysfs, debugfs, seq_file, character devices, anonymous inodes, file descriptors, eventfd |
+  | `drivers/base` | 61 | device model, devres, runtime PM, firmware loading, components |
+  | `drivers/dma-buf` | 58 | fences, reservation objects, dma-buf, sync_file |
+  | `drivers/pci` | 47 | config space, MSI/MSI-X, ROM, resizable BAR, power states, VGA arbiter |
+  | `kernel/locking` | 32 | spinlocks, rwlocks, mutexes, ww_mutexes, rw semaphores |
+  | `kernel/time` | 26 | jiffies, ktime, hrtimers, timers, sleeps |
+  | `kernel/sched` | 22 | wait queues, completions, `schedule`, `sched_set_fifo` |
+  | `arch/x86/kernel` | 21 | per-CPU, CPU identification, kernel FPU, machine check, write-combining MTRRs |
+  | `kernel/workqueue.c` | 21 | workqueues and delayed work |
+  | `drivers/acpi` | 19 | ACPI methods, tables and notifiers, ACPI video (including `acpi_video_get_edid`) |
+  | `drivers/video` | 14 | aperture handover, backlight, HDMI infoframes |
+  | `kernel/dma` | 12 | DMA mapping |
+  | `arch/x86/mm`, `arch/x86/lib` | 21 | page attributes (WC, UC), `ioremap_wc`, user copies |
+  | `kernel/irq`, `kernel/kthread.c`, `kernel/rcu` | 27 | interrupts and an IRQ domain, kernel threads and workers, RCU and SRCU |
+  | the rest | under 10 each | trace events, power and suspend, I2C, DMI, `perf`, hwmon, IOMMU, sysrq, module parameters |
+
+- **The heavier services, and who calls them:**
+  - **Kernel floating point, which the display code needs.** DC wraps `kernel_fpu_begin`
+    and `kernel_fpu_end` in `dc_fpu_begin`/`dc_fpu_end`, with preemption off
+    (`amd/display/amdgpu_dm/dc_fpu.c:102`, `:124`). DRM's `__memcpy_ntdqa` uses them too,
+    for faster copies out of write-combined memory (`drm_cache.c:249-275`), when the CPU has
+    the instruction (`:311`, `:337`). Both BSDs map the calls onto their own kernel's:
+    - OpenBSD to `fpu_kernel_enter()`/`fpu_kernel_exit()`
+      (`openbsd-src/sys/dev/pci/drm/include/asm/fpu/api.h:16-17`);
+    - FreeBSD to `lkpi_kernel_fpu_begin`
+      (`freebsd-src-15.1.0/sys/compat/linuxkpi/common/include/asm/fpu/api.h:31-32`,
+      `common/src/linux_fpu.c:50`).
+
+    RenkuOS needs the same (P4).
+  - **A real-time kernel thread for vblank work** (`drm_vblank_work.c:290`).
+  - **Paging buffer contents out:** TTM and DRM back buffers with shmem files
+    (`drivers/gpu/drm/ttm/ttm_tt.c:332`, `ttm/ttm_backup.c:224`, `drm_gem.c:195`), and
+    TTM's page pool registers a shrinker (`ttm/ttm_pool.c:383`, `:1540`).
+  - **User pointers:** `hmm_range_fault` and mmu interval notifiers
+    (`amd/amdgpu/amdgpu_hmm.c:135`, `:202`).
+  - **File descriptors for DRM objects:** DRM files and sync objects are anonymous files
+    (`drm_file.c:1067`, `drm_syncobj.c:673`).
+  - **Character devices, for HDMI CEC** (`alloc_chrdev_region` and `cdev_*`, called by
+    `cec`).
+  - **Optional features that can be stubbed:** amdgpu's perf counters
+    (`amdgpu_pmu.c:547`) and its machine-check hook for bad VRAM pages
+    (`amdgpu_ras.c:4304`).
+
+### 8.4 The headers, and the BSD layers
+
+- **Headers read:** the objects read 1,068 distinct headers:
+  - 529 from `include/linux`;
+  - 166 from `arch/x86/include/asm`;
+  - 107 from `include/drm`;
+  - the rest from `uapi`, `asm-generic`, ACPI and the trace headers.
+
+  Most of these come in indirectly, from Linux's own headers.
+- **The ported code includes 231 kernel headers directly.** The ported code is 2,866
+  files: the `.c` files and every DRM and amdgpu header they read. These are the headers a
+  layer has to supply.
+- **How many of them the BSD layers have, by file name:**
+
+  | Layer | Of 231 |
+  |---|---|
+  | OpenBSD, `sys/dev/pci/drm/include` | 211 |
+  | FreeBSD, LinuxKPI and drm-kmod's additions | 170 |
+  | At least one of them | 219 |
+
+  Neither has these 12:
+  - `asm/mce.h`, `asm/video.h`;
+  - `linux/const.h`, `linux/dev_printk.h`, `linux/folio_batch.h`, `linux/hrtimer_types.h`,
+    `linux/kfd_sysfs.h`, `linux/list_lru.h`, `linux/mutex_types.h`, `linux/of_graph.h`;
+  - `media/cec-pin.h`, `uapi/linux/sched/types.h`.
+
+  Most of these are headers that Linux has split out of larger ones since the release each
+  BSD port follows.
+- **The same file name doesn't mean the same contents.** OpenBSD's headers hold what its
+  own copy of amdgpu needs. That copy also changes some call sites instead (`__linux__` and
+  `notyet` blocks, §4). This was not checked function by function.
+- **Comparing symbol names doesn't work.** By name, OpenBSD's compatibility files define 315
+  of the 782 symbols, and FreeBSD's define 423. But Linux exports internal names that a
+  layer provides under the public name, as a macro or an inline function: `__kmalloc_noprof`
+  behind `kmalloc`, `_raw_spin_lock` behind `spin_lock`. So these counts understate what the
+  layers cover. The lists are kept in the captures only.
+
+### 8.5 Licences of the shared code in the kernel
+
+- **GPL-2.0-only:**
+  - `dma-fence.c`, `dma-buf.c`, `sync_file.c`, `dma-fence-chain.c` and
+    `dma-fence-unwrap.c` (each `drivers/dma-buf/<file>:1`);
+  - `drivers/video/backlight/backlight.c:1`.
+- **MIT:**
+  - `drivers/dma-buf/dma-resv.c:1`, `drivers/gpu/buddy.c:1` and
+    `drivers/video/aperture.c:1`;
+  - `drivers/video/hdmi.c` (its permission notice, `:4`);
+  - amdgpu's display FPU wrapper (`amd/display/amdgpu_dm/dc_fpu.c:1`).
+
+### 8.6 What P1 says for Decision 1
+
+- **The layer is bounded,** at the size the BSDs suggest: about 735 core-kernel functions
+  and variables, and 231 headers. OpenBSD's include directory already has 211 of those
+  headers.
+- **The real size of K1 is the code carried unchanged:**
+  - amdgpu with its display code: 924,000 lines;
+  - DRM, KMS, the display helpers, TTM and the scheduler: 95,000 lines;
+  - the fence, dma-buf and buddy code: 6,500 lines.
+- **Five things need RenkuOS kernel support, not just a wrapper:**
+  - kernel floating point, for the display code (P4);
+  - a real-time kernel thread, for vblank work;
+  - paging buffers out (shmem files, shrinkers);
+  - user pointers (HMM);
+  - file descriptors for DRM objects.
+
+### 8.7 Limits of P1
+
+- **`nm -u` sees only calls that remain after inlining.** Inline functions and macros show
+  up only in the header count.
+- **Only `modinfo` dependencies were followed.** A module loaded later by name
+  (`request_module`) would be missed.
+- **One configuration:** KFD, SI, CIK, ACP and ISP were off.
+- **The export site is the first `EXPORT_SYMBOL*` match for each name** in the tree. The
+  search found none for 29 names. They are macro-generated: thunks, static calls,
+  tracepoints, module parameter types and `kstrtouint_from_user`. They are counted as
+  above.
+- **Built only.** Nothing was loaded or run.
 
 ## Licences of the sources drawn on
 
