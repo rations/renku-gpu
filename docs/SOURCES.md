@@ -40,6 +40,8 @@ idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source
 idumych-mesa      idumych-mesa-renku           https://github.com/idumych/mesa-renku                   c94b1047824e494fc665f688f46d3fffa2824d3e  branch:renku/haiku-amdgpu                -
 atomozero-pvr     atomozero-powervr            https://github.com/atomozero/Source                     1d19807f8df1dc5e30ff5fb009f2a6b81755c018  branch:gpu/powervr-render                src/add-ons/kernel/drivers/gpu,headers/private/drivers,src/tests/add-ons/kernel/drivers
 atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Source                     cfc30217122ed90734231559186a26921ecc003a  branch:pr/recipe-mesa-gl-direct          3rdparty/haikuports
+dxvk              dxvk-v3.2                    https://github.com/doitsujin/dxvk                       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
+vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-Work/vkd3d-proton       v3.1                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 ```
 <!-- sources:end -->
 
@@ -90,6 +92,10 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
   - the driver is RenkuOS/Source #712 and #719 (open), pinned to #719's head;
   - the Mesa recipes are #725–#730, each its own branch from `main`, pinned to #730's head.
     Fetch the others' branches into the same clone if needed.
+- **DXVK v3.2 and vkd3d-proton v3.1:** the newest releases (2026-12-04). They are what the
+  research plan's goal runs on, so what they require of a Vulkan driver (R5: timeline
+  semaphores) is read from them. DXVK's clone is `dxvk-v3.2` because `dxvk-3.2` in the
+  reference directory is an unpacked release tarball used by other work, not a clone.
 
 ## Downloads
 
