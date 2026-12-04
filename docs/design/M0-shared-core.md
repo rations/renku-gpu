@@ -724,7 +724,7 @@ and what was seen (AGENTS.md §5).
   without it;
 - killing a probe while another thread of it is inside an ioctl.
 
-**Third part, mappings (built, not run yet):**
+**Third part, mappings, run 2026-12-04 (done):**
 - **What is built:** §6.5. The test driver gains buffers per descriptor:
   - system memory: a `B_FULL_LOCK` kernel area, mapped with `map_area`;
   - "device" memory: a `B_CONTIGUOUS` kernel area, mapped with `map_physical` as write-back,
@@ -732,7 +732,7 @@ and what was seen (AGENTS.md §5).
 
   Ops create, map, unmap, free, read and write a value from the kernel side, and set the
   limits.
-- **What the probe checks** (26 checks, run with all of part 1's and part 2's):
+- **What the probe checks** (33 checks, run with part 1's 27 and part 2's 24):
   - for both kinds:
     - the program's writes reach the kernel, and the kernel's reach the program;
     - the area is the team's, `B_KERNEL_AREA`, not executable or cloneable;
@@ -754,6 +754,25 @@ and what was seen (AGENTS.md §5).
     at `vm.cpp:5630-5632`);
   - the non-shared device case of §6.2, which the module never creates;
   - real VRAM through a BAR, which waits for a driver (M1).
+- **The run:** the module, the test driver and the probe at `ba6f37a4` (GCC 13.3), installed
+  non-packaged on the RX 9060 XT machine at hrev60072+1826, with part 2's firmware file in
+  place. Three runs, 10 s apart.
+- **Result: 84 of 84 in each run.** In each, the fork child read the old system memory
+  unchanged after the parent had freed it and filled fresh memory, and its device mapping
+  faulted, caught in the child.
+- **Syslog:**
+  - each tampering attempt was refused and logged by the kernel (`vm_unmap_address_range`,
+    `vm_set_area_protection`, `vm_resize_area` on "kernel area");
+  - the read-only write fault;
+  - the same three handled `user_memcpy` faults per run as in part 1;
+  - 10 "client … freed" lines per run;
+  - no memory-type, MTRR or overlap message, and no panic. The driver and the module
+    unloaded on removal and reported nothing left.
+- **Seen by:** the agent, over ssh, in the probe's output and the syslog; the person at the
+  machine watched the screen during the runs. The machine stayed up throughout.
+- **Load:** the GPU was not touched. Buffers were 64 KiB; each run also wrote and deleted
+  part 2's 128 MiB file; the runs took a few seconds each.
+- **Afterwards** every file the test added was removed.
 
 **"Disable user add-ons"** (§3.3) needs a boot from the boot menu by the person at the machine,
 so it is asked for separately, or recorded as not tested.
@@ -885,8 +904,8 @@ could hang the machine: P2's register access, and P4's load.
 
 ## 12. Not verified
 
-- **The module's mappings (§6) are built, not run yet** (§6.5, §10). Its first two parts,
-  clients and firmware loading, ran (§10).
+- **The module's three parts have run** on the RX 9060 XT machine (§10). The gate's real-VRAM
+  case waits for a driver that maps a BAR (M1).
 - **The non-shared device-mapping case of §6.2** was read in the source, not run. The test only
   checks the shared case, which is the one used.
 - **The nightly-to-commit mapping** (§11) is by commit count and build date.
