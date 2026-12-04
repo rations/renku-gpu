@@ -19,3 +19,7 @@ build/
 
 # The research plan is kept locally, not tracked
 docs/PLAN.md
+
+# Readings from test machines (kernel logs, sysfs, firmware copies): they name the machines,
+# so they are kept locally. Notes say what was read; the reading itself stays here.
+captures/
