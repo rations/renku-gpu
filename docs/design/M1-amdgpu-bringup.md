@@ -238,6 +238,48 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   that don't are unordered (`linux-7.3/Documentation/atomic_t.txt:165-172`). Getting such a
   detail wrong does not fail loudly.
 
+### 3.7 Locking (part 1 design)
+
+**RenkuOS's rules** (`renkuos-source` at `ba6f37a4`):
+
+- **A spinlock is held with interrupts disabled.** `acquire_spinlock` and
+  `release_spinlock` panic on a `KDEBUG` kernel if interrupts are enabled
+  (`src/system/kernel/smp.cpp:285-290`, `:335-340`); `try_acquire_spinlock` checks the same
+  under `DEBUG_SPINLOCKS` (`:260-265`). A kernel without these checks doesn't look, but the
+  rule is the same.
+- **A mutex is never taken with interrupts disabled.** `_mutex_lock` panics if it is,
+  outside kernel start-up (`src/system/kernel/locks/lock.cpp:1030-1031`).
+- **Both are valid when filled with zeros.** `B_SPINLOCK_INITIALIZER` is `{ 0 }`, or all
+  zeros in the contention-debugging build (`headers/os/drivers/KernelExport.h:20-44`).
+  `MUTEX_INITIALIZER` is `{ name, NULL, B_SPINLOCK_INITIALIZER, 0, 0 }`
+  (`headers/private/kernel/lock.h:100-101`), so a zeroed mutex is unlocked and unnamed.
+- **A mutex has the same size with and without `KDEBUG`:** an `int32` holder or count in
+  the same place (`lock.h:21-30`). Its inline fast path differs, so the layer's RenkuOS
+  side is built with the kernel's own debug configuration, as M0's module is.
+
+**Linux's rules that differ:**
+
+- `spin_lock()` leaves interrupts as they are; only the `_irq` and `_irqsave` forms
+  disable them.
+- Spinlocks may be released in a different order than they were taken.
+
+**So, a choice of this design:**
+
+- **Every spinlock disables interrupts on its CPU.** The layer counts the spinlocks held on
+  each CPU. The first one disables interrupts and saves the previous state; the last one
+  to be released restores it. Releasing out of order is then safe. The `_irqsave` forms
+  return the state from before, as Linux's do, and their restore goes through the same
+  count. Linux code never sleeps while holding a spinlock, so interrupts are off only as
+  long as Linux would have preemption off.
+- **A Linux `mutex` is a RenkuOS `mutex`,** in storage of fixed size inside the Linux
+  structure. `DEFINE_MUTEX` and `mutex_init` give zeroed storage, which is RenkuOS's
+  initialiser. The bridge header fixes the size, and both sides check it.
+- **`ww_mutex`,** the wound-wait mutex that TTM and `drm_exec` use to lock many buffers
+  without deadlock: from OpenBSD's implementation, BSD-2-Clause (Michael Neumann,
+  `openbsd-src/sys/dev/pci/drm/include/linux/ww_mutex.h:1-25`), on the layer's mutex and
+  wait primitives. It is checked against Linux 7.3's `-EDEADLK` and `-EALREADY` rules
+  before use.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
