@@ -1,0 +1,655 @@
+# M0. The shared GPU core: design and security
+
+**What M0 builds** ([ARCHITECTURE.md](../ARCHITECTURE.md) §5, §10.2): the first part of the
+`generic/gpu` kernel module (Decision 4):
+
+- firmware loading;
+- the device node convention and the common first ioctl;
+- a client per open descriptor, bound to the team that opened it;
+- mapping memory into that team, and removing it again;
+- floating point for kernel code (probe P4).
+
+It also includes probe P2, which reads the RX 9060 XT's IP discovery table under RenkuOS.
+
+**The gate:**
+
+- a test driver loads a firmware file and maps a buffer into a probe program;
+- the file found is named in the syslog;
+- the mapping is gone after the probe is killed.
+
+This note also sets the tests for R9's checklist items that M0 touches: C1–C5, C8, C9, C11,
+C12, C13 and C15.
+
+**Status: design, written 2026-12-04.** Nothing is built or run yet. Every fact is cited;
+what is a choice of this design is said to be one. R9 §8 C15 asks for this note before the
+code.
+
+Sources, as pinned in [SOURCES.md](../SOURCES.md):
+
+- `renkuos-source` at `ba6f37a4` (`main`, 2026-12-03);
+- `linux-7.3` (sparse checkout widened for this note, SOURCES.md);
+- `openbsd-src`, `open-gpu-kernel-modules-620.85.02`, `linux-firmware-20261124`.
+
+The test machine runs an older nightly than this pin (§11).
+
+## 0. In short
+
+- **One kernel module, `generic/gpu/v1`,** loaded with `get_module` as the DPC module is. It
+  holds only what every GPU driver repeats (R5 §3). Sync objects (M4) and area import (M6,
+  M8) come later, in their own notes.
+- **Firmware:**
+  - Linux's name rule: no `..` path component.
+  - The same four folders and order as kernel drivers. "Disable user add-ons" leaves only the
+    system's packaged folder, exactly as for drivers.
+  - Regular files only: checked before opening, and again on the open file, which is opened
+    non-blocking so a FIFO can't hang a driver's start.
+  - A size ceiling.
+  - Each load is logged with its path, size and SHA-256 (C12).
+  - The data is kept read-only in kernel memory.
+- **Nodes:**
+  - render nodes at `/dev/gpu/<driver>/<n>`;
+  - display nodes at `/dev/graphics/<driver>_<bus><device><function>`, as radeon_hd names
+    them.
+
+  Both answer one common first ioctl, `B_DEVICE_OP_CODES_END + 0x6000`, a number no RenkuOS
+  driver uses.
+- **Clients are bound to the opening team by ID and by the team's serial number** (S5).
+  Team IDs are reused after a wrap; serial numbers are not. A descriptor inherited across
+  `fork()`, or passed to another team, is refused.
+- **Mappings into a team** are made only by the kernel:
+  - always `B_KERNEL_AREA`, never `B_CLONEABLE_AREA`, never executable, at a randomised
+    address;
+  - system memory as a clone of the driver's kernel area. The clone holds a reference to the
+    pages' cache, so pages can't be reused while any mapping exists, including a `fork()`
+    child's copy (C9);
+  - device memory (VRAM) always `B_SHARED_AREA`. Then a `fork()` child's copy has no pages
+    and faults if touched. Without it, `fork()` silently replaces the mapping with ordinary
+    pages, in the parent too (§6.2).
+- **Floating point:** the module's `fpu_begin` saves the caller's SSE and x87 control state
+  and loads the kernel default; `fpu_end` restores it. A syscall runs kernel code with the
+  calling program's control state, so kernel floating-point code must not depend on it
+  (§7). P4 tests this under load.
+- **P2 reads the table the way amdgpu does on bare metal:** through the `MM_INDEX`/`MM_DATA`
+  register pair, not BAR0. That corrects R3 §6 (§8). It writes no register except those two
+  index registers, and checks the table's signature, size and checksums before reading it.
+- **The test machine has to run the same commit the add-ons are built from,** because the
+  module uses private kernel structures, and the pin carries `fork()` and `exec()` fixes this
+  design relies on (§11).
+
+## 1. Scope
+
+| In M0 | Later, with its own note |
+|---|---|
+| firmware loading | sync objects (M4) |
+| node convention, common first ioctl | area import (M6, M8) |
+| client and team binding | the K1 compatibility layer's own ioctls (M1, M3) |
+| mapping into a team, unmapping, cleanup | a speculation-safe index helper (M1; Linux's `array_index_nospec`, R9 §4.3) |
+| floating point for kernel code (P4) | DMA mapping behind one function (S4, M1) |
+| P2 | |
+
+**M0 indexes no array with a value from a program.** The test driver finds a buffer by
+comparing handles, not by using a handle as an index. So no speculation-safe index helper is
+needed yet. Every later table indexed by a program's value needs one (R9 §4.3, C1).
+
+## 2. The module
+
+- **A generic module, as `dpc` is:**
+  - a `module_info` with `std_ops` (`renkuos-source/headers/os/drivers/module.h:17-21`);
+  - the name `B_DPC_MODULE_NAME`, `"generic/dpc/v1"` (`headers/os/drivers/dpc.h:16`);
+  - built with `KernelAddon` (`src/add-ons/kernel/generic/dpc/Jamfile`).
+
+  A driver takes it with `get_module` (`module.h:46`) in `init_driver`, and releases it in
+  `uninit_driver`.
+- **Name: `generic/gpu/v1`.** It is a choice of this design. The version suffix changes when
+  the interface does.
+- **Where the module is loaded from:** the kernel searches the user's non-packaged add-ons
+  first and the system's packaged add-ons last (`src/system/kernel/module.cpp:338-345`). With
+  "Disable user add-ons", only the system folder is used (`:349`, `:633`). So a test build
+  in `~/config/non-packaged/add-ons/kernel/generic/` is found first, and safe mode takes it
+  out.
+- **The interface, as a sketch.** Names and fields are settled when the pull request is
+  written:
+
+  | Function | Does |
+  |---|---|
+  | `request_firmware(name, flags, &fw)` / `release_firmware(fw)` | §3 |
+  | `client_create(&client)` / `client_check(client)` / `client_close(client)` / `client_free(client)` | §5 |
+  | `map_area(client, area, protection, &address, &mapping)` | maps a driver's kernel area into the client's team (§6.1) |
+  | `map_physical(client, physical, size, memoryType, protection, &address, &mapping)` | maps device memory into the client's team (§6.2) |
+  | `unmap(client, mapping)` | §6.3 |
+  | `copy_in(kernel, user, length, expected)` / `copy_out(user, kernel, length, expected)` | C1: exact length, `IS_USER_ADDRESS` on both ends, no wrap, `user_memcpy`, `B_BAD_ADDRESS` (radeon_hd's `check_user_buffer`, `src/add-ons/kernel/drivers/graphics/radeon_hd/render_node.cpp:501-511`) |
+  | `common_ioctl(device, op, buffer, length)` | §4 |
+  | `fpu_begin(&state)` / `fpu_end(&state)` | §7 |
+
+- **Headers:** the kernel interface and the common ioctl's structure need a home under
+  `headers/private/`. radeon_hd puts its userland interface in
+  `headers/private/graphics/radeon_hd/`, and idumych's Mesa branch includes it from there.
+  The exact folder is settled with RenkuOS's reviewers.
+
+## 3. Firmware loading
+
+### 3.1 What the drivers ask for
+
+- **amdgpu** calls `request_firmware`, `firmware_request_nowarn`,
+  `request_firmware_direct` and `release_firmware`. That is P1's symbol list (R3 §8). It
+  makes no asynchronous request.
+- **NVIDIA's RM** calls `nv_get_firmware`, which is `request_firmware` with a path under
+  `/lib/firmware` (`open-gpu-kernel-modules-620.85.02/kernel-open/nvidia/nv.c:4310-4332`),
+  and `nv_put_firmware` (`:4334-4338`).
+- **Linux's variants differ only in warnings and fallbacks:**
+  - `firmware_request_nowarn` is silent when the file is missing
+    (`linux-7.3/drivers/base/firmware_loader/main.c:968-980`);
+  - `request_firmware_direct` also skips the user-space helper (`:995-1005`).
+
+  RenkuOS has no helper, so the module needs one flag: optional (no warning if missing).
+- **Linux's `struct firmware`** is a size and a data pointer (`include/linux/firmware.h:13-19`).
+
+### 3.2 Names
+
+- **Linux refuses names with a `..` path component** (`main.c:844-860`). Its reason: drivers
+  build names from device-supplied strings (`:845-849`). Its check
+  (`include/linux/fs.h:2947-2956`) is GPL-2.0, so the module's check is written fresh with
+  the same behaviour: `..` alone, at the start, between slashes or at the end.
+- **Linux refuses an empty name** (`main.c:838-841`).
+- **This design also refuses a name starting with `/`.** Linux joins every name onto a base
+  folder with a slash (`:530-532`), so an absolute name can't leave it there either. The module
+  refuses it outright instead.
+- **Path length:** the joined path must fit, or the load fails, as Linux does
+  (`main.c:530-536`) and radeon_hd does (`radeon_hd/gfx8/Gpu.cpp:222-225`).
+
+### 3.3 Where files are looked for
+
+- **Linux:** a path given on the command line, then `/lib/firmware/updates`, then
+  `/lib/firmware`, each also under the kernel version (`main.c:471-480`).
+- **radeon_hd:** the system's non-packaged folder, the user's non-packaged folder, then the
+  system's packaged folder (`gfx8/Gpu.cpp:213-217`).
+- **This design: the same four folders, in the same order, as kernel drivers:**
+  1. the user's non-packaged folder;
+  2. the user's packaged folder;
+  3. the system's non-packaged folder;
+  4. the system's packaged folder.
+
+  Kernel drivers use this order (`src/system/kernel/device_manager/legacy_drivers.cpp:252-257`),
+  each folder followed by `data/firmware/`. The folders come from the kernel's
+  `find_directory` (built into the kernel, `src/system/kernel/lib/Jamfile:23`;
+  `headers/os/storage/FindDirectory.h:31`, `:50`, `:72`, `:81`).
+- **"Disable user add-ons" leaves only the system's packaged folder,** as it does for drivers
+  (`legacy_drivers.cpp:941`, `:947`). So the safe-mode recovery that removes a test driver also
+  removes test firmware.
+- **Why the user's folders may override the system's:** any program can already install a
+  kernel add-on there (R9 §4.1), so a firmware folder there grants nothing new. The log line
+  says which folder the file came from (§3.6), so a test report shows a non-packaged file.
+  A5 (firmware files, R9 §6.2) is answered by the GPU's own signature checks and the pinned
+  sources (R9 §1.9, C12), not by the search order.
+
+### 3.4 Opening and reading
+
+- **The kernel's `open()` resolves paths in the kernel team's I/O context,** not the calling
+  program's (`headers/private/kernel/fs/fd.h:112-119`; `_kern_open`,
+  `src/system/kernel/fs/vfs.cpp:8551-8560`). So a program's root or working folder can't
+  move a firmware lookup. radeon_hd's comment says the same (`gfx8/Gpu.cpp:210-212`).
+- **Symbolic links are followed.** linux-firmware's install makes them:
+  - its install script creates every `Link:` entry in `WHENCE` as a link
+    (`linux-firmware-20261124/copy-firmware.sh:172-196`);
+  - `WHENCE` has 4 for `amdgpu/` and 180 for `nvidia/` (`grep -c`).
+
+  Linux doesn't look at link targets either (`main.c:851-852`). OpenBSD follows none for the
+  last component (`openbsd-src/sys/dev/firmload.c:54`), but it reads from a single folder of
+  its own.
+- **Regular files only, checked twice:**
+  - `stat` (following links) before opening. A device node is never opened: opening one
+    runs its driver's open hook.
+  - The open itself is `O_RDONLY | O_NONBLOCK`. A FIFO opened read-only without
+    `O_NONBLOCK` waits for a writer (`src/system/kernel/fs/fifo.cpp:810-821`), which would
+    hang the driver's start.
+  - `fstat` on the open file must show a regular file, with the same device and node as the
+    `stat`.
+
+  OpenBSD requires a regular file of non-zero size (`firmload.c:78-81`). Linux's file-type
+  check is in `fs/kernel_read_file.c`, which is not in this checkout.
+- **Size:**
+  - zero bytes is refused (OpenBSD, `firmload.c:78`);
+  - above a ceiling is refused. OpenBSD's ceiling is 24 MiB (`openbsd-src/sys/sys/device.h:241`),
+    Linux's `INT_MAX` (`main.c:500`).
+  - NVIDIA's GSP image for 570.144 is 63,571,696 bytes
+    (`linux-firmware-20261124/nvidia/ga102/gsp/gsp-570.144.bin`).
+  - **This design: 128 MiB.** The 620.85.02 image's size is not measured (§12). The ceiling is
+    checked against it before M9.
+- **The read** fills exactly the size `fstat` gave. A short read, or an error, fails the
+  load.
+- **Memory:** a kernel area, `B_FULL_LOCK`, made `B_KERNEL_READ_AREA` only once the read is
+  done. A stray kernel write then faults instead of changing the firmware. Path buffers are
+  on the heap, not the 16 KiB kernel stack (R9 §4.4).
+
+### 3.5 What the driver must still do
+
+The loader checks the file, not its contents. A driver parses firmware headers as untrusted
+data:
+
+- radeon_hd checks the header sizes against the file (`gfx8/Gpu.cpp:236-258`);
+- amdgpu's own header checks stay in place under K1 (C3).
+
+The GPU checks signatures itself (R9 §1.9).
+
+### 3.6 The log line
+
+Every load logs:
+
+- the name;
+- the full path found, and so the folder;
+- the size;
+- the file's SHA-256.
+
+**The SHA-256 lets a report compare the loaded file with the pinned source's checksum**
+(C12). RenkuOS has an MIT SHA-256 in libroot (`src/system/libroot/posix/crypt/SHA256.cpp:1-4`,
+built at `crypt/Jamfile:23`), which the module can build in. Hashing the 64 MB GSP image at
+start-up costs time. That is not measured; if it matters, hashing becomes a debug option
+before M9.
+
+A missing optional file logs nothing (Linux's `FW_OPT_NO_WARN`, `main.c:554-562`).
+
+## 4. Device nodes and the common first ioctl
+
+- **Render nodes: `/dev/gpu/<driver>/<n>`,** as radeon_hd publishes them
+  (`src/add-ons/kernel/drivers/graphics/radeon_hd/driver.cpp:913`). They are never under
+  `/dev/graphics/`, where app_server would try them as displays (R4 §8).
+- **Display nodes: `/dev/graphics/<driver>_<bus><device><function>`,** as radeon_hd names its
+  display node (`driver.cpp:875`). One per card (R8 §10.1). This is the node app_server opens,
+  and S2's first opener holds it.
+- **A driver publishes no display node until its accelerant exists** (M2). This is a choice of
+  this design: app_server opens the first `/dev/graphics` device whose accelerant loads
+  (R8 §1.2), so until then it keeps the firmware framebuffer.
+- **NVIDIA's RM** has a control node and a node per GPU on Linux. Under this convention they
+  become `/dev/gpu/nvidia/…`. They are named in M9's note.
+- **How a driver is loaded:**
+  - a legacy driver's binary goes in `drivers/bin`, with a link under `drivers/dev/<path>`;
+  - opening `/dev/<path>` probes the drivers linked there (`legacy_drivers.cpp:1490-1525`);
+  - the `bin` folders are watched (`:1498-1520`), so a test driver can be added without a
+    reboot.
+- **The common first ioctl: `GPU_GET_DEVICE_INFO`, `B_DEVICE_OP_CODES_END + 0x6000`.**
+  - `B_DEVICE_OP_CODES_END` is 9999 (`headers/os/drivers/Drivers.h:123`).
+  - Offsets in use: small numbers, `0x100`, `0x120`, `0x1000` (radeon_hd,
+    `headers/private/graphics/radeon_hd/radeon_gpu.h:48`), `0x4248`, `0x5300`, 10001, 20001,
+    20101 and `0xFFFF`; also `0x5000` in atomozero's driver (R5 §2). Found by searching
+    `headers` and `src`.
+  - The `0x6000` block is free.
+- **The structure, as a sketch:**
+  - the common interface's version;
+  - the driver's name, and its own interface version;
+  - the node's kind (render or display);
+  - the bus (PCI, or none for a platform device);
+  - vendor, device, subsystem vendor, subsystem and revision;
+  - PCI domain, bus, device and function;
+  - reserved fields.
+
+  This is what libdrm's RenkuOS branch needs in place of sysfs and device numbers
+  (ARCHITECTURE.md §3.2), and what R5 §3.1 lists.
+- **The argument's length must equal the structure's** (C1, as radeon_hd does,
+  `render_node.cpp:501-511`). A new version gets a new ioctl number, not a longer structure.
+  The kernel's copy is zeroed before it is filled, so no padding carries kernel memory
+  out (C1).
+- **Every node answers it, render and display alike.** It carries only what a program could
+  read with `listdev`. It is answered before the team check of §5, so a team holding a
+  passed descriptor can still identify it. *A choice of this design; nothing else is
+  answered before that check.*
+
+## 5. Clients
+
+### 5.1 One client per open descriptor
+
+- **radeon_hd's model:** the client is created in the open hook, with the opening team
+  recorded (`render_node.cpp:2325`), and every ioctl checks it (`:2499-2503`).
+- **A team ID alone isn't enough:**
+  - a team takes its main thread's ID (`src/system/kernel/team.cpp:1757`, `:2221`);
+  - they wrap, and IDs not in use are reused (`thread.cpp:2612-2629`).
+
+  A client can outlive its team: `fork()` shares the descriptor with the child, and a
+  descriptor can be passed over a Unix socket (R4 §3). After a wrap, a new team with the old
+  ID would pass the check.
+- **The team's serial number closes that gap:**
+  - every team gets a 64-bit `serial_number` when it is added to the table, and it doesn't
+    change afterwards (`headers/private/kernel/thread_types.h:449`);
+  - it comes from a counter that only increases
+    (`src/system/kernel/TeamThreadTables.h:67-81`).
+
+  **The client records both the ID and the serial number, and `client_check` compares
+  both.** Holding a reference to the `Team` object instead would keep the team from being
+  deleted (`team.cpp:519-528` puts the I/O context only in its destructor), so its own
+  descriptors would never close.
+
+### 5.2 Close and free
+
+- **When a team dies:**
+  - its address space is removed first (`team_delete_team`, `team.cpp:3469`);
+  - its descriptors are closed only when the `Team` object is destroyed (`team.cpp:519-528`).
+
+  So by the time the close and free hooks run, the team's mappings are already gone. The
+  hooks must expect that (§6.3).
+- **On `exec()`:** the team's areas are deleted (`team.cpp:2043`), but its descriptors stay
+  unless opened `O_CLOEXEC`. radeon_hd's interface tells clients to open with it
+  (`headers/private/graphics/radeon_hd/radeon_gpu.h:16-18`). A descriptor without it
+  still works after `exec()`: same team, same serial. That is Linux's behaviour too.
+- **The close and free hooks may run in another team** (the last holder of a passed
+  descriptor). So every call names the client's team explicitly, never "the current team".
+
+### 5.3 The descriptor and S5
+
+| Who holds the descriptor | Ioctls |
+|---|---|
+| the team that opened it | all |
+| the same team after `exec()` | all (as Linux) |
+| a `fork()` child | refused, except §4's common ioctl |
+| a team it was passed to | refused, except §4's common ioctl |
+
+A child or receiver can only close it. Sharing goes through dma-buf, sync_file and lease
+descriptors (S5), which come later.
+
+## 6. Mapping memory into the client's team
+
+### 6.1 System memory: a clone of the driver's kernel area
+
+- **The driver allocates a kernel area, `B_FULL_LOCK`.** It is cleared unless
+  `CREATE_AREA_DONT_CLEAR` is passed (`src/system/kernel/vm/vm.cpp:1588-1589`). The module
+  never passes it (C4, T5).
+- **`map_area` clones it into the client's team** with `vm_clone_area(team, …,
+  kernel = true)`, as radeon_hd does (`render_node.cpp:1556-1558`):
+  - protection `B_READ_AREA | B_WRITE_AREA | B_KERNEL_AREA`, or read-only;
+  - never `B_EXECUTE_AREA`, never `B_CLONEABLE_AREA`;
+  - at `B_RANDOMIZED_ANY_ADDRESS` (`headers/os/kernel/OS.h:86`).
+- **What `B_KERNEL_AREA` stops** (`headers/private/system/vm_defs.h:26`), for the program
+  that holds the mapping:
+  - deleting it (`vm.cpp:2839`);
+  - cloning it (`:2506`, `:2534`), from any team;
+  - changing its protection (`:3187-3189`);
+  - resizing it (`:4694-4695`);
+  - transferring it (`:5630-5632`);
+  - unmapping part of it (`:1131`).
+
+  The program can only read and write it.
+- **Why the pages can't be reused while a mapping exists:**
+  - `vm_clone_area` marks source and clone `B_SHARED_AREA` (`vm.cpp:2509-2510`);
+  - the clone takes a reference to the source's cache (`:2585-2589`);
+  - deleting an area releases its own reference (`:2811-2812`).
+
+  So if the driver frees its kernel area while a team still maps the clone, the pages stay
+  with the cache until the last mapping goes. They are never handed to another allocation.
+  That is C9 for system memory, by construction.
+- **Rule for later milestones:** pages that were ever mapped into a team are freed only
+  through their cache's references, never returned to a driver's own page pool. A pool such
+  as TTM's (R5 §1), ported under K1, has to keep to this.
+
+### 6.2 Device memory (VRAM)
+
+- **`vm_map_physical_memory(team, …)` maps a physical range into a team**
+  (`vm.cpp:1961-2067`) with a device cache.
+  - Its default memory type is uncached unless the caller names one (`:2012-2017`).
+  - The module requires the caller to name one: write-combined for VRAM, as radeon_hd does
+    (`render_node.cpp:1545-1549`).
+- **It must always be `B_SHARED_AREA`.** What `fork()` does to the area (`vm_copy_area`,
+  `vm.cpp:3010-3150`; called for every area, `team.cpp:2276-2302`):
+  - **Shared** (`vm.cpp:3041`): the child's copy uses the same device cache, with a reference
+    (`:3129-3133`), and gets no page mappings. Touching it calls the cache's `Fault`
+    (`:4169-4171`). The device cache doesn't override `Fault`, whose default returns
+    `B_BAD_ADDRESS` (`VMCache.cpp:1445-1448`). So the child gets a fault in its own program.
+    The kernel doesn't stop: the device cache's `Read`, which panics
+    (`VMDeviceCache.cpp:24-29`), is never reached, because the default `StoreHasPage` is
+    false (`VMCache.cpp:1384-1389`).
+  - **Not shared:** the area is moved onto a new copy-on-write cache, and so is the parent's
+    (`vm.cpp:3135-3143`). A later fault finds no page in the device cache
+    (`fault_get_page`, `:3921-3955`) and inserts a fresh one. Parent and child then see
+    ordinary memory in place of VRAM, without any error. This was read, not run.
+  - radeon_hd sets `B_SHARED_AREA` for this reason, as its comment says
+    (`render_node.cpp:1545-1549`).
+- **The device cache holds no reference to VRAM.** So the driver deletes every team mapping
+  of a VRAM range before it reuses the range (T7). It can: the program can't delete, clone
+  or transfer the area (§6.1), and a `fork()` copy can't be used (above).
+
+### 6.3 Unmapping, and teams that went away
+
+- **`unmap` deletes the team's area with `vm_delete_area(team, area, true)`**
+  (`vm.cpp:2819-2845`), and then forgets it.
+- **The area may already be gone,** after `exec()` or the team's death (§5.2). radeon_hd
+  checks, with `get_area_info`, that the area still exists, belongs to the client's team and
+  is at the same address (`render_node.cpp:1524-1531`). The module does the same, and
+  compares the size too.
+- **Area IDs come from a 32-bit counter** (`src/system/kernel/vm/VMArea.cpp:21`, `:57`), so
+  they aren't reused before it wraps. Together with the team, address and size check, a
+  deleted mapping is never confused with another area.
+- **`client_close` and `client_free` delete every mapping the client still has,** in the
+  client's team.
+
+### 6.4 Limits
+
+- **Each client has a maximum number of mappings, and of mapped bytes** (T10). RenkuOS sets
+  no per-team area limit that R4 found (R4 §12).
+- **The numbers are a choice made when the module is written.** radeon_hd allows 16,384
+  mappings and 256 MiB of GTT per client (R5 §2, §3.3). They are recorded with the pull request.
+
+## 7. Floating point in the kernel (P4)
+
+- **amdgpu's display code needs it** (R8 §4). Linux brackets it with
+  `kernel_fpu_begin`/`kernel_fpu_end`. On x86_64, `kernel_fpu_begin` loads `MXCSR_DEFAULT`
+  (0x1f80) after saving the program's state (`linux-7.3/arch/x86/kernel/fpu/core.c:472-496`;
+  `arch/x86/include/asm/fpu/api.h:34-48`; `asm/fpu/types.h:72`).
+- **What RenkuOS x86_64 does:**
+  - **A syscall saves no floating-point state on entry** (`x86_64_syscall_entry`,
+    `src/system/kernel/arch/x86/64/interrupts.S:384-470`). On return it zeroes `xmm0`–`xmm15`
+    (`:495`; the macro at `:120-138`). So kernel code in a syscall runs with the calling
+    program's MXCSR and x87 control word.
+  - **An interrupt from user mode saves the state** (`:272-280`), and does not reset the
+    control registers either.
+  - **An interrupt taken in kernel mode saves and restores the full state around its
+    handler** (`:222-246`), and the reschedule that preempts a kernel thread happens inside
+    it (R8 §4).
+  - **A context switch keeps each thread's MXCSR and x87 control word:** it stores both
+    before the switch and reloads them after, with `fninit` between
+    (`headers/private/kernel/arch/x86/64/cpu.h:13-40`). *Correction to R8 §4,* which said the
+    context switch doesn't touch floating-point state on x86_64. Its conclusion holds.
+- **So `fpu_begin` must load the kernel default itself,** as Linux does:
+  - it saves the caller's MXCSR and x87 control word;
+  - it loads MXCSR 0x1f80 (every exception masked, round to nearest);
+  - `fpu_end` restores what was saved.
+
+  It disables nothing: preemption and blocking keep the state, by the points above. It may not
+  be called from an interrupt handler.
+- **Without the reset,** amdgpu's display results would depend on a program's rounding mode,
+  and a program's unmasked exceptions would be raised in the kernel.
+- **P4:**
+  1. A test kernel add-on runs a fixed double-precision workload (sums, products, divisions,
+     square roots) between `fpu_begin` and `fpu_end`. It compares the results bit for bit
+     with values computed in user space under the default MXCSR.
+  2. It runs in several kernel threads at once for a set time, with sleeps, so they are
+     preempted and block.
+  3. At the same time:
+     - one program per CPU runs its own floating-point loop and checks its results;
+     - another program sets a non-default MXCSR (round toward zero, flush-to-zero, some
+       exceptions unmasked), calls the add-on's ioctl over and over, and checks after each
+       call that its MXCSR is unchanged.
+  4. Network and disk traffic run alongside.
+  5. A separate call reads, without computing, the MXCSR that the kernel sees on entry. It
+     shows the caller's value.
+
+  **Passes if:** no result differs in kernel or user space, the caller's MXCSR is restored
+  each time, and the machine stays up. Three runs.
+
+  **P4 runs no floating-point arithmetic without `fpu_begin`.** That is the case the reset
+  exists for, and it isn't tried on the test machine.
+
+## 8. P2: the IP discovery table under RenkuOS
+
+**Correction to R3 §6,** which said the table is read through BAR0. On bare metal amdgpu reads
+it through registers:
+
+- **The table sits 64 KiB below the top of VRAM** (`DISCOVERY_TMR_OFFSET`,
+  `linux-7.3/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.h:29-30`). Its size is 10 KiB unless
+  a register gives another (`amdgpu_discovery.c:321-356`).
+- **VRAM's size in MiB comes from the register `RCC_CONFIG_MEMSIZE`** (`:142`, `:312-323`).
+  All-ones means the card doesn't answer (`:313-314`).
+- **amdgpu first polls `MP0_SMN_C2PMSG_33`** until the firmware's start-up is done
+  (`:295-310`), for at most about two seconds.
+- **It reads VRAM with `amdgpu_device_vram_access`** (`:343-346`, `:407-409`). Before the
+  aperture is set up, that tries BAR0 only for an SR-IOV virtual function
+  (`amdgpu_device.c:774-775`, `:835-840`). On bare metal it falls back to `MM_INDEX`,
+  `MM_INDEX_HI` and `MM_DATA` (`:880-893`, `:717-752`). That means writing the address, with
+  bit 31 set, to `MM_INDEX`, and reading `MM_DATA`.
+- **The registers are in BAR5** for every card from Bonaire on (`amdgpu_device.c:3906-3907`).
+  On the RX 9060 XT, BAR5 is 512 KiB (R4 §0). All four registers are inside it (`0xde3`,
+  `0x16061`, `0x0`, `0x6`, `0x1`, as 32-bit word offsets).
+- **The checks amdgpu makes:**
+  - the signature `0x28211407` (`include/discovery.h:28`; `amdgpu_discovery.c:737-742`);
+  - a 16-bit byte-sum checksum over the binary (`:461-470`, `:744-756`);
+  - then a check of each table (`:758-762`).
+
+**The probe:**
+
+- **A legacy test driver,** linked under `drivers/dev/misc`. It finds `1002:7590`, reserves the
+  PCI device (`reserve_device`, `headers/os/drivers/PCI.h:159`;
+  `src/add-ons/kernel/bus_managers/pci/pci.cpp:173-253`), and gives up if another driver
+  holds it. No RenkuOS graphics driver reserves it: the `framebuffer` and `vesa` drivers don't
+  call `reserve_device` (searched).
+- **It gives up if memory decoding is off** in the PCI command register. It never turns it
+  on.
+- **It maps BAR5 into the kernel only, uncached,** and deletes the mapping when done.
+- **It does what amdgpu does, and nothing more:**
+  - poll `C2PMSG_33`, with a limit;
+  - read `RCC_CONFIG_MEMSIZE`;
+  - read the table into a kernel buffer through `MM_INDEX`/`MM_DATA`.
+
+  **The only writes are to `MM_INDEX` and `MM_INDEX_HI`.**
+- **The table is untrusted input:**
+  - the probe checks the binary's stated size against the buffer before the checksum;
+  - every offset is checked before a header is read.
+- **It logs** the IP blocks (hw_id, version, instances, harvest), and publishes no device. A
+  program never sees the registers or the table (C6).
+- **It passes if** the log matches R3 §1.3's table, read under Linux on the same card, in
+  three runs.
+
+## 9. Threats and answers
+
+Against R9 §6.3 and §8. "C" items are R9's checklist.
+
+| Part | What a hostile program (or file) could try | Answer |
+|---|---|---|
+| firmware names | `..` or an absolute name, from a driver building names out of device data | refused (§3.2); C3 keeps Linux's rule |
+| firmware files | a FIFO or device node in a firmware folder, to hang or reach a driver; a huge file | `stat`, non-blocking open, `fstat`, same node; size ceiling (§3.4) |
+| firmware contents | a replaced or older file (A5) | user folders need what an add-on install needs (R9 §4.1); logged with SHA-256 (C12); GPU signature checks (R9 §1.9); drivers parse headers as untrusted (§3.5) |
+| firmware buffer | a stray kernel write | read-only after loading (§3.4) |
+| common ioctl | a wrong length or pointer; reading kernel memory through padding | exact length, `copy_out` checks (C1); zeroed before filling (§4) |
+| descriptors | using a descriptor inherited by `fork()`, passed over a socket, or after a team-ID wrap (T6, S5) | team ID and serial number checked on every ioctl (§5) |
+| mappings | deleting, cloning, reprotecting, resizing or transferring a mapping (T4, T6) | `B_KERNEL_AREA`; never cloneable or executable (C4, §6.1) |
+| mappings after free | keeping access after the driver freed the memory, through a `fork()` copy (T7, C9) | system memory: cache references (§6.1); VRAM: shared device cache, the child faults, and the parent's mapping is deleted before reuse (§6.2) |
+| stale memory | reading another program's old data (T5) | areas are cleared; `CREATE_AREA_DONT_CLEAR` never passed (§6.1, C4) |
+| many mappings | exhausting kernel memory (T10) | per-client limits (§6.4) |
+| team death | leaving mappings or bookkeeping behind (T11) | close and free delete everything; the areas were already gone with the address space (§5.2, §6.3) |
+| floating point | changing the kernel's results, or raising exceptions in the kernel, through the program's MXCSR | `fpu_begin` loads the default; `fpu_end` restores the program's (§7) |
+| P2 | (no program reaches it) | kernel only; no device published; two index registers written; table checked before parsing (§8) |
+| test-only ioctls | the test driver's "load this firmware name" and buffer calls | built only for tests, never packaged (C13) |
+
+## 10. Tests
+
+**Run on:** the RX 9060 XT machine, at the nightly that matches the build (§11). Three runs
+each, as every gate requires (ARCHITECTURE.md §10). Each result says what was run, the build,
+and what was seen (AGENTS.md §5).
+
+**The test driver** (`/dev/gpu/m0test/0`, test-only) uses the module for everything:
+
+- a firmware load by name, which returns size and SHA-256 but never the contents;
+- buffer create, map, unmap and free, on system memory;
+- the same on a "device" range: pages of a contiguous kernel area mapped with `map_physical`
+  as write-back, the same memory type as the kernel's own mapping, so no page is mapped with
+  two types;
+- live counts: the module's clients, mappings and loaded firmware.
+
+**The gate:**
+
+1. A firmware file from the pinned linux-firmware (an `amdgpu/` file of R3 §2.3) is put in the
+   user's non-packaged firmware folder. A load logs its path, size and SHA-256. The SHA-256
+   matches `sha256sum` of the pinned file.
+2. A probe maps a buffer, writes, reads back, and is killed with the mapping in place. The
+   driver's counts, read through a fresh descriptor, return to where they started, and the
+   syslog shows the client freed.
+
+**Failure paths** (C11):
+
+- firmware names: empty, `..` in each position, absolute, too long, missing (plain and
+  optional), a folder, a FIFO, a link to a device node, an empty file, one over the ceiling;
+- ioctls: every length but the right one; null, unaligned, kernel and wrapping pointers;
+  unknown handles; another descriptor's handles;
+- a descriptor used by a `fork()` child, and one passed over a Unix socket: refused, except
+  the common ioctl;
+- **`fork()` (C9):** map both kinds, fork, free in the parent, then touch in the child. Expected:
+  - system memory: the child still reads the old data, and the pages aren't reused while it
+    lives;
+  - device range: the child faults and the kernel stays up;
+- `exec()` with and without `O_CLOEXEC`: mappings gone, the descriptor still works only
+  without it;
+- killing a probe while another thread of it is inside an ioctl.
+
+**"Disable user add-ons"** (§3.3) needs a boot from the boot menu by the person at the machine,
+so it is asked for separately, or recorded as not tested.
+
+**P2 and P4** as in §8 and §7.
+
+**Before each step on the test machine:** `uname -a`; the pkgman rollback state is noted;
+every add-on is installed non-packaged (AGENTS.md §6). The person is told before anything that
+could hang the machine: P2's register access, and P4's load.
+
+## 11. Building, and the commit the test machine runs
+
+- **The module uses private kernel structures:** a team's serial number, `vm_clone_area`,
+  `vm_map_physical_memory`. So it must be built from the exact commit of the kernel it runs
+  on.
+- **Building one component on RenkuOS:** `configure --target-arch …` uses the installed
+  compiler (`ReadMe.Compiling.md:145-149`), and `jam -q <target>` builds one add-on
+  (`:217-235`). This is done on the build machine (`RENKU_BUILD_HOST`), in a dev tree, never
+  in the reference clone. Not tried yet.
+- **The nightly's commit is found from its version:**
+  - nightly `hrev60072+N` is N commits after tag `hrev60072` (`2ffb9aef`) on `main`;
+  - on 2026-12-04 the test machine ran `+1680`, which is `2b9cf5a1` (2026-12-01 23:05 UTC,
+    matching its build date);
+  - the newest nightly was `+1745`, `a99b785b` (2026-12-03 01:45 UTC).
+
+  Found by counting (`git rev-list --count`) on the reference clone. It was not read from
+  the package itself.
+- **This note's pin, `ba6f37a4`, is `+1826`, and `main`'s head on 2026-12-04.** Between
+  `+1745` and the pin, `main` gained changes that this design reads:
+  - `fork()` no longer fails when an area goes away while it is copied (#695);
+  - `exec()` from any thread (#691), which adds a field to `Team`;
+  - devfs letting a new node replace an empty folder (#875).
+
+  So M0 runs on a nightly at or after the pin. **Before the run,** the build commit is fixed
+  to that nightly's, and every citation in this note to a file changed since `ba6f37a4` is
+  read again there.
+
+## 12. Not verified
+
+- **Nothing here is built or run.** P2, P4 and the gate are designs.
+- **The non-shared device-mapping case of §6.2** was read in the source, not run. The test only
+  checks the shared case, which is the one used.
+- **The nightly-to-commit mapping** (§11) is by commit count and build date.
+- **The size of NVIDIA's 620.85.02 GSP image** (§3.4): it is inside NVIDIA's installer, which
+  was not unpacked.
+- **Linux's file-type check** in `fs/kernel_read_file.c`: not in the checkout (§3.4).
+- **The cost of hashing firmware at start-up** (§3.6).
+- **Whether `B_FULL_LOCK` kernel areas' pages stay locked** after the source area is deleted
+  while a clone exists. `vm_clone_area` notes that it doesn't ensure locking for clones
+  (`vm.cpp:2656-2657`). The pages stay allocated (§6.1); whether they could be paged out then
+  doesn't matter to the GPU, which no longer uses them.
+- **What a legacy driver that publishes no devices does after probing** (P2): unloaded, by
+  reading; not checked.
+
+## Licences of the sources drawn on
+
+- **RenkuOS/Source:** MIT for the files cited. `vm.cpp` and `VMDeviceCache.cpp` carry the
+  NewOS licence too (their headers). `SHA256.cpp` is MIT (`:1-4`).
+- **radeon_hd's render node:** MIT (`render_node.cpp:1-4`).
+- **Linux:**
+  - `drivers/base/firmware_loader/main.c` and `arch/x86/kernel/fpu/core.c`: GPL-2.0
+    (`:1`), as is `include/linux/fs.h`;
+  - `include/discovery.h`, `amdgpu_discovery.c` and `amdgpu_device.c`: AMD's MIT notice.
+
+  Nothing is copied from the GPL files: the name check and the MXCSR reset are written fresh
+  from their behaviour.
+- **OpenBSD `firmload.c`:** ISC (`:3-17`).
+- **NVIDIA's open kernel modules:** MIT.
+- **New code:** MIT, under RenkuOS's D3 (R4 §10).

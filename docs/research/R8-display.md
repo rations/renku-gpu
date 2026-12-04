@@ -327,6 +327,12 @@ All paths here are in `linux-7.3/drivers/gpu/drm/amd/display/`.
 - **Doesn't swap FPU state in the context switch itself** (the swap is 32-bit only,
   `arch_thread.cpp:253-255`). The x86_64 calling convention doesn't preserve SSE registers
   across calls anyway.
+
+  *Correction (2026-12-04, [M0 note](../design/M0-shared-core.md) §7):* the x86_64 context
+  switch does keep each thread's MXCSR and x87 control word
+  (`headers/private/kernel/arch/x86/64/cpu.h:13-40`). A syscall saves no floating-point state
+  and resets no control register, so kernel code in a syscall runs with the program's MXCSR;
+  `kernel_fpu_begin` on RenkuOS has to load the default, as Linux's does.
 - **Covers SSE and AVX in the saved state** (`arch_cpu.cpp:1681-1701`).
 
 **So, on x86_64,** `kernel_fpu_begin`/`kernel_fpu_end` would need little more than to

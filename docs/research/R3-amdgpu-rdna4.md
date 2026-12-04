@@ -461,6 +461,11 @@ and R7.
   (`amdgpu_discovery.c:323`; `DISCOVERY_TMR_OFFSET`, `amdgpu_discovery.h:30`). This needs a
   probe that maps BAR0, which is not written.
 
+  *Correction (2026-12-04, [M0 note](../design/M0-shared-core.md) §8):* on bare metal
+  amdgpu reads the table through the `MM_INDEX`/`MM_DATA` registers in BAR5, not through
+  BAR0, which it uses this early only for an SR-IOV virtual function
+  (`amdgpu_device.c:774-775`, `:880-893`, `:717-752`). Probe P2 does the same.
+
 ## 7. Not verified
 
 - **The IP discovery table** was read once, under Linux 7.1.8, not 7.3 (§1.3). The meaning of

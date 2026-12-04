@@ -573,7 +573,7 @@ AMD first: its test machine is ready.
 
 | | Milestone | Probe | Gate |
 |---|---|---|---|
-| **M0** | `generic/gpu` core: firmware loading, node convention, team mapping | a test driver loads a firmware file and maps a buffer into a probe program | the file found is named in the syslog; the mapping is gone after the probe is killed |
+| **M0** | `generic/gpu` core: firmware loading, node convention, team mapping. Design and security: [M0 note](design/M0-shared-core.md) | a test driver loads a firmware file and maps a buffer into a probe program | the file found is named in the syslog; the mapping is gone after the probe is killed |
 | **M1** | The compatibility layer, and amdgpu attaching to the RX 9060 XT, its display code built in | amdgpu's own start-up log | the syslog shows soc24, GMC 12, IH 7, PSP 14, SMU 14, display, GFX 12, SDMA 7 and MES 12 started, each with the version of its firmware file. The machine reboots cleanly. |
 | **M2** | Display, one monitor, through the display path of Decision 8 | app_server on amdgpu's KMS | the desktop comes up at the monitor's preferred mode from EDID; every mode the monitor lists can be set from Screen preferences, and back |
 | **M3** | Buffer objects and GPU VM, through the RenkuOS libdrm | a libdrm_amdgpu probe: allocate VRAM and GTT, map, write, read back, bind a GPU address | the data matches; a killed probe's memory is freed (`AMDGPU_INFO_VRAM_USAGE`, `linux-7.3/include/uapi/drm/amdgpu_drm.h:1177`, back to where it started) |
