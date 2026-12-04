@@ -446,9 +446,17 @@ descriptors (S5), which come later.
     (`headers/private/kernel/arch/x86/64/cpu.h:13-40`). *Correction to R8 §4,* which said the
     context switch doesn't touch floating-point state on x86_64. Its conclusion holds.
 - **So `fpu_begin` must load the kernel default itself,** as Linux does:
-  - it saves the caller's MXCSR and x87 control word;
-  - it loads MXCSR 0x1f80 (every exception masked, round to nearest);
-  - `fpu_end` restores what was saved.
+  - it saves the caller's MXCSR and x87 environment (`stmxcsr`, `fnstenv`);
+  - it loads the x87 defaults (`fninit`: control word 0x37f, flags cleared) and MXCSR 0x1f80
+    (every exception masked, round to nearest);
+  - `fpu_end` restores what was saved (`ldmxcsr`, `fldenv`).
+
+  *Changed 2026-12-04, writing P4:* this note first said the x87 control word alone. Loading
+  a control word that unmasks an exception whose flag is already set raises it, as RenkuOS's
+  context switch notes (`headers/private/kernel/arch/x86/64/cpu.h:35-37`). The kernel's
+  own x87 work sets flags, so restoring the control word alone could raise one in the
+  kernel. Restoring the whole environment gives the caller back its control word and its
+  flags exactly.
 
   It disables nothing: preemption and blocking keep the state, by the points above. It may not
   be called from an interrupt handler.
