@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/drm,include/linux,rust/kernel
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu
 libdrm            libdrm-2.4.134               https://gitlab.freedesktop.org/mesa/drm.git             libdrm-2.4.134                            tags:^libdrm-[0-9.]+$                    -
@@ -33,6 +33,7 @@ drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-km
 freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod
 openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm
 renkuos           renkuos-source               https://github.com/RenkuOS/Source                       ba6f37a4c548216c868964c02fbd6b35e9a00f04  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/tests/add-ons,build/jam,docs
+renkuos-gov       renkuos-planandgovernance    https://github.com/RenkuOS/PlanAndGovernance            9ed3893ac76274e3c1b63c8a9909dfd96ebb84e9  branch:main                              -
 renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 c26460486f23602b6725afa0105cfe7ec2fc958d  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
 idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       f19d32dac7f264baf7d54984a16b63d6b7af9297  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
 idumych-mesa      idumych-mesa-renku           https://github.com/idumych/mesa-renku                   c94b1047824e494fc665f688f46d3fffa2824d3e  branch:renku/haiku-amdgpu                -
@@ -46,6 +47,7 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
 - **linux v7.3:** the newest release. It holds amdgpu and nouveau under `drivers/gpu/drm`,
   Nova under `drivers/gpu/nova-core` and `drivers/gpu/drm/nova`, Nova's Rust bindings under
   `rust/kernel`, dma-buf, and the uapi headers that Mesa's drivers are written against.
+  `include/uapi/linux` was added to its checkout on 2026-12-04, for `dma-buf.h` (R1).
 - **open-gpu-kernel-modules 620.85.02:** NVIDIA's newest release.
 - **linux-firmware 20261124:** the newest release. Only `nvidia` and `amdgpu` are checked out.
   Narrow them further once the files a card needs are known.
@@ -65,9 +67,15 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
 - **RenkuOS/Source and RenkuOSPorts:** `main` at the date checked.
+- **RenkuOS/PlanAndGovernance:** `main` at 2026-12-04. RenkuOS/Source's `AGENTS.md` defers
+  to its `DECISIONS.md` on which licences are accepted, and to `REVIEW.md` on reviews. It has
+  no releases.
 - **idumych's radeon_hd series:** RenkuOS/Source #739–#749 (open). The pin is the tip of the
   last pull request in the series, #749 (`refs/pull/749/head`, which is the branch
-  `radeon-gfx8/11-query-info`; moved there on 2026-12-04). Its radeonsi is idumych/mesa-renku, branch
+  `radeon-gfx8/11-query-info`; moved there on 2026-12-04). The whole series was merged into
+  RenkuOS/Source `main` by 2026-12-03, and `main`'s radeon_hd is identical to this pin (R4
+  §11). The clone is kept so the notes that cite it stay true; new citations can use
+  `renkuos-source`. Its radeonsi is idumych/mesa-renku, branch
   `renku/haiku-amdgpu`.
 - **atomozero's PowerVR work:**
   - the driver is RenkuOS/Source #712 and #719 (open), pinned to #719's head;
