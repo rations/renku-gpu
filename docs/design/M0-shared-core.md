@@ -769,7 +769,8 @@ and what was seen (AGENTS.md §5).
   - no memory-type, MTRR or overlap message, and no panic. The driver and the module
     unloaded on removal and reported nothing left.
 - **Seen by:** the agent, over ssh, in the probe's output and the syslog; the person at the
-  machine watched the screen during the runs. The machine stayed up throughout.
+  machine watched the screen, and nothing on it changed during the runs. The machine stayed
+  up throughout.
 - **Load:** the GPU was not touched. Buffers were 64 KiB; each run also wrote and deleted
   part 2's 128 MiB file; the runs took a few seconds each.
 - **Afterwards** every file the test added was removed.
