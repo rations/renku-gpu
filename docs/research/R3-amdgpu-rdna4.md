@@ -96,5 +96,5 @@ One boot's syslog, `/boot/system/var/log/syslog`.
 - **Mesa `src/amd/common`:** MIT.
 - **linux-firmware's amdgpu files:** "Redistributable. See LICENSE.amdgpu for details",
   `SPDX-License-Identifier: LicenseRef-LICENSE.amdgpu`
-  (`linux-firmware-20261124/WHENCE:2267`, `:3012-3013`). The licence file itself is not in
-  the checkout and was not read.
+  (`linux-firmware-20261124/WHENCE:2267`, `:3012-3013`). The licence file,
+  `LICENSES/LICENSE.amdgpu`, is checked out since 2026-12-04 but not read yet.

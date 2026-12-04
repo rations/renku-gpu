@@ -23,9 +23,9 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu/nova
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
-linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu
+linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
 libdrm            libdrm-2.4.134               https://gitlab.freedesktop.org/mesa/drm.git             libdrm-2.4.134                            tags:^libdrm-[0-9.]+$                    -
 mesa              mesa-26.3.1                  https://gitlab.freedesktop.org/mesa/mesa.git            mesa-26.3.1                               tags:^mesa-[0-9]+\.[0-9]+\.[0-9]+$       -
 freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebsd-src                  release/15.1.0                            tags:^release/[0-9]+\.[0-9]+\.0$         sys/compat/linuxkpi,sys/dev/pci,sys/vm
@@ -47,9 +47,11 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
 - **linux v7.3:** the newest release. It holds amdgpu and nouveau under `drivers/gpu/drm`,
   Nova under `drivers/gpu/nova-core` and `drivers/gpu/drm/nova`, Nova's Rust bindings under
   `rust/kernel`, dma-buf, and the uapi headers that Mesa's drivers are written against.
-  `include/uapi/linux` was added to its checkout on 2026-12-04, for `dma-buf.h` (R1).
+  `include/uapi/linux` was added to its checkout on 2026-12-04, for `dma-buf.h` (R1), and
+  `Documentation/gpu/nova` for what Nova is meant to become (R2).
 - **open-gpu-kernel-modules 620.85.02:** NVIDIA's newest release.
-- **linux-firmware 20261124:** the newest release. Only `nvidia` and `amdgpu` are checked out.
+- **linux-firmware 20261124:** the newest release. Only `nvidia`, `amdgpu` and `LICENSES`
+  (their licence texts, for R2 and R3) are checked out.
   Narrow them further once the files a card needs are known.
 - **libdrm 2.4.134:** the newest release.
 - **mesa 26.3.1:** the newest release, and the version RenkuOSPorts' Mesa recipe builds. If
