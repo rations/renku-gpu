@@ -470,9 +470,10 @@ and R7.
 
 - **What ran:** `probes/p2-ip-discovery` (commit `6e82aaa`, design in the
   [M0 note](../design/M0-shared-core.md) §8), built on RenkuOS hrev60072+1745 and installed as
-  a non-packaged legacy driver on the RX 9060 XT machine running that nightly. It ran three
-  times in one boot: on install, on devfs's reload, and after copying the file again. Then it
-  was removed.
+  a non-packaged legacy driver on the RX 9060 XT machine running that nightly. It ran six
+  times over two boots. In the first boot it ran three times: on install, on devfs's reload,
+  and after copying the file again. In the second boot it ran three more times, 20 seconds
+  apart, with a person watching the screen. After each boot's runs it was removed.
 - **What was seen, the same each run:**
   - `reserve_device` succeeded: no RenkuOS driver holds the card. Memory decoding was on.
     BAR5 is a 32-bit memory BAR of 512 KiB.
@@ -490,7 +491,8 @@ and R7.
     Linux's sysfs `harvest` (§1.3) is worked out from driver state instead
     (`amdgpu_discovery.c:1189-1222`), so the two aren't compared.
   - No panic or error in the syslog. The machine stayed up, and ssh and Wi-Fi kept working.
-- **Seen by:** the agent, over ssh, in the syslog. Nobody watched the screen during the runs.
+- **Seen by:** the agent, over ssh, in the syslog, for all six runs. In the second boot a
+  person watched the machine's screen during the three runs and saw no change on it.
 - **What this settles:** RenkuOS's PCI and mapping calls are enough to reach the card's
   registers and VRAM the way amdgpu does before it sets up its aperture. The IP versions in
   §2.1 hold for this card under RenkuOS too.
