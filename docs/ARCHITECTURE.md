@@ -23,7 +23,7 @@ Linux (R3 §1.3–1.4).
 | 5 | Sync objects | **Kernel timeline sync objects with Linux's `drm_syncobj` semantics, written fresh or from MIT and ISC sources** | Mesa's emulated timelines |
 | 6 | Presenting | **Mesa's buffer copy with R6's fixes first, then zero-copy into app_server (Z1); OpenGL through zink's Vulkan swapchain path** | Exporting the driver's own mappings to app_server (Z2) |
 | 7 | idumych's and atomozero's drivers | **radeon_hd keeps GFX8 and the older cards' display. pvr moves to the shared sync objects and area import, and gets the surface.** | Shape the new design to fit their current interfaces |
-| 8 | Display | **The GPU drivers drive the screen from the start: modes and refresh rates, several monitors with hotplug, vsync, frames scanned out from GPU memory. app_server speaks Linux's mode-setting interface (KMS) itself, one screen per output, for amdgpu; NVIDIA gets its own display path in app_server through NVKMS's interface (8a, the user's choice); accelerants stay for drivers without KMS.** From R8. | One accelerant over KMS; or a RenkuOS display interface of its own in each driver |
+| 8 | Display | **The GPU drivers drive the screen from the start: modes and refresh rates, several monitors with hotplug, vsync, frames scanned out from GPU memory. Corrected (R8 §10): implement the RenkuOS team's proposed accelerant head API (`renkuos-planandgovernance/multi-monitor-design.md`) in a KMS accelerant for amdgpu and an NVKMS accelerant for NVIDIA (8a), and propose the hooks GPU scanout needs as additions to it.** Re-opened for the user. | app_server speaks KMS itself (R8's first recommendation); a display interface per driver |
 
 **Why, in short:** the project has to carry every recent card. Only K1 gets AMD there
 without writing new hardware code for each GPU generation. FreeBSD and OpenBSD run amdgpu this
@@ -469,7 +469,21 @@ take R8's results.
   `Screen` per output, vblank and hotplug read from the card's descriptor, framebuffers and
   planes for scanout.
 
-**Recommended (R8 §7): app_server speaks KMS itself.**
+**Correction (2026-12-04, R8 §10):** R8's first pass missed RenkuOS's own multi-monitor
+proposal (`renkuos-planandgovernance/multi-monitor-design.md`, a draft for team review). That
+proposal adds a head API to the accelerant: several heads, a whole-layout check before
+setting, a retrace and a hotplug semaphore per head. It keeps the version 1 hooks for
+`BWindowScreen`. That answers the single-display objection below.
+
+- **R8 now recommends** a KMS accelerant (amdgpu) and an NVKMS accelerant (NVIDIA, 8a), both
+  implementing the head API.
+- **What the proposal lacks for this goal:** scanout of a program's GPU buffer, per-head
+  overlays, flip completion for programs, variable refresh and HDR. These would be offered to
+  it as additions.
+- **Status:** Decision 8 is re-opened for the user (§12). The first recommendation and its
+  reasons follow, for the record.
+
+**First recommendation (R8 §7): app_server speaks KMS itself.**
 
 - **Why not one accelerant over KMS:** the accelerant hooks describe one display with its
   own frame buffer, and have nothing for outputs, hotplug or scanout of other buffers
@@ -519,7 +533,7 @@ R8 answers §8.4's questions from sources ([R8](research/R8-display.md)). Open a
 | AMD firmware | linux-firmware's `amdgpu/` under `data/firmware/` | a package (R3 §2.3) |
 | libdrm with a RenkuOS port (U1) | RenkuOSPorts | a new recipe |
 | Mesa changes | RenkuOSPorts' Mesa patches | the WSI fixes and the surface gates (R6); the NVK back end; kopper |
-| app_server's KMS `HWInterface` and NVKMS `HWInterface`, and small accelerants for `BWindowScreen` | RenkuOS/Source | pull requests; app_server links the RenkuOS libdrm (R8 §7) |
+| The display path of Decision 8 (re-opened): with R8 §10, a KMS accelerant and an NVKMS accelerant implementing the head API, and app_server's head-API work as the RenkuOS proposal plans it | RenkuOS/Source, and the driver packages | pull requests; the scanout additions are proposed to the multi-monitor proposal's thread first |
 | app_server: several screens, hotplug, scanout | RenkuOS/Source | a pull request series, beside idumych's compositor work |
 | pvr and radeon_hd changes | RenkuOS/Source | offered to their authors |
 
@@ -549,7 +563,7 @@ AMD first: its test machine is ready.
 |---|---|---|---|
 | **M0** | `generic/gpu` core: firmware loading, node convention, team mapping | a test driver loads a firmware file and maps a buffer into a probe program | the file found is named in the syslog; the mapping is gone after the probe is killed |
 | **M1** | The compatibility layer, and amdgpu attaching to the RX 9060 XT, its display code built in | amdgpu's own start-up log | the syslog shows soc24, GMC 12, IH 7, PSP 14, SMU 14, display, GFX 12, SDMA 7 and MES 12 started, each with the version of its firmware file. The machine reboots cleanly. |
-| **M2** | Display, one monitor: app_server's KMS `HWInterface` | app_server on amdgpu's KMS | the desktop comes up at the monitor's preferred mode from EDID; every mode the monitor lists can be set from Screen preferences, and back |
+| **M2** | Display, one monitor, through the display path of Decision 8 | app_server on amdgpu's KMS | the desktop comes up at the monitor's preferred mode from EDID; every mode the monitor lists can be set from Screen preferences, and back |
 | **M3** | Buffer objects and GPU VM, through the RenkuOS libdrm | a libdrm_amdgpu probe: allocate VRAM and GTT, map, write, read back, bind a GPU address | the data matches; a killed probe's memory is freed (`AMDGPU_INFO_VRAM_USAGE`, `linux-7.3/include/uapi/drm/amdgpu_drm.h:1177`, back to where it started) |
 | **M4** | Submission, sync objects, recovery | a probe submits a copy on GFX and on SDMA, signals and waits on a timeline sync object, and submits a bad command buffer | the copies match; the timeline waits return at the right points; the bad submission is reset and the next one runs |
 | **M5** | RADV | `vulkaninfo`; an offscreen render | `vulkaninfo` lists the card with `timelineSemaphore`; the image matches a lavapipe reference |
@@ -599,7 +613,7 @@ and any condition, such as "K1, if P1 shows …".
 | 5 | Sync objects | kernel timeline sync objects with `drm_syncobj` semantics, fresh or from MIT and ISC sources | 2026-12-04 | |
 | 6 | Presenting | buffer copy with R6's fixes, then Z1; OpenGL through zink | 2026-12-04 | |
 | 7 | idumych's and atomozero's drivers | radeon_hd keeps GFX8 and older cards' display; pvr moves to the shared core and gets the surface | 2026-12-04 | |
-| 8 | Display | app_server speaks KMS itself, one screen per output; accelerants stay for drivers without KMS and for `BWindowScreen` | 2026-12-04 | display is in the goal |
+| 8 | Display | app_server speaks KMS itself, one screen per output; accelerants stay for drivers without KMS and for `BWindowScreen` | 2026-12-04 | display is in the goal. **Re-opened 2026-12-04:** R8 had missed RenkuOS's multi-monitor proposal; R8 §10 now recommends its head API over KMS and NVKMS. Waiting for the user. |
 | 8a | NVIDIA's display path | N2: NVKMS's own ioctls, an NVIDIA-only display path in app_server | 2026-12-04 | R8 had recommended N1 (`nvidia-drm`) |
 | 8b | Handing a GPU buffer to app_server | | | open; needed by M8 (R8 §6.2) |
 

@@ -106,7 +106,49 @@ and a deadline conflict, the rule wins.
 
 ## 8. Before you stop
 
+- Check the change against §9, security.
 - Run `tools/check.sh`.
 - Commit finished work, with a message that says what and why.
 - Write down anything learned that the next person needs in the matching research note or
   `docs/PLAN.md`, not only in conversation.
+
+## 9. Security
+
+GPU drivers run in the kernel, and every program can reach them. A shortcut here is a hole in
+RenkuOS, and no deadline justifies one. If you're not sure whether something is safe, research
+it (§1) or ask. Don't guess.
+
+- **Security is part of the design from the start.** Before the kernel code for a feature is
+  written, its note says what a hostile program could do with it and how the design stops
+  that. The project's security model is a research note of its own (R9). Follow it, and change
+  it only with the person's agreement.
+- **Every value from a program is untrusted.** That covers:
+  - ioctl arguments, sizes, offsets and counts;
+  - handles, and pointers inside structures.
+
+  Follow RenkuOS's rule for user data (`renkuos-source/docs/develop/kernel/system_calls.rst:160-170`):
+  - check each pointer with `IS_USER_ADDRESS`;
+  - copy the data into kernel memory with `user_memcpy`;
+  - enforce maximum sizes;
+  - fail with `B_BAD_ADDRESS`.
+
+  Check the arithmetic on sizes and offsets for overflow.
+- **A program reaches only what it created, or what it was explicitly given.**
+  - Handles belong to an open device, never to a global name that another team could guess.
+  - Sharing goes through an explicit pass of a descriptor.
+  - A team's objects and mappings are freed when it closes the device or dies.
+- **Never weaken an existing protection to make something work.** That includes:
+  - an area's protection or cloneability;
+  - device permissions;
+  - a check in RenkuOS or in imported code.
+
+  If a design needs one weakened, stop and ask.
+- **Imported code keeps its checks.** A compatibility shim must never turn a failing check in
+  Linux or BSD code into a success, or skip it.
+- **Firmware comes only from a pinned source** (linux-firmware, or NVIDIA's release). Its source
+  and checksum are recorded.
+- **Test the failure paths, not only the good one.** Each ioctl is tested with bad sizes, bad
+  handles, bad pointers and another team's handles. Record what was not tested.
+- **Report a security problem privately to the person,** not in a public issue or pull
+  request, until they decide how to disclose it. RenkuOS has no `SECURITY.md` yet
+  (`renkuos-planandgovernance/README.md:75`).

@@ -11,8 +11,10 @@ RenkuOS:
 - NVIDIA: NVKMS and `nvidia-drm`;
 - scanning out swapchain images.
 
-**Status: first pass written 2026-12-04.** From sources only. Nothing was built or run for
-this note. What is cited is fact. What is marked *option* or *recommended* is a design
+**Status: first pass written 2026-12-04, corrected the same day** (§10). The first pass
+missed RenkuOS's own multi-monitor design proposal, in RenkuOS/PlanAndGovernance. §10 reads
+it and changes §7's recommendation. From sources only. Nothing was built or run for this
+note. What is cited is fact. What is marked *option* or *recommended* is a design
 proposal, for the user to decide (ARCHITECTURE.md §12).
 
 **Sources,** as pinned in [SOURCES.md](../SOURCES.md):
@@ -66,8 +68,11 @@ Paths without a clone name are in `renkuos-source`.
   - RenkuOS lacks a way to hand such a buffer from an application to app_server, which
     would own the displays.
   - Its Unix sockets can pass descriptors; app_server's ports can't.
-- ***Recommended* (§7): app_server speaks KMS itself, through the libdrm port, instead of
-  one accelerant over KMS.**
+- ***Recommended, corrected* (§10): implement the RenkuOS team's proposed accelerant "head
+  API" over KMS for amdgpu and over NVKMS for NVIDIA, and propose the additions that GPU
+  scanout needs to that proposal.** That replaces §7's first recommendation, which was for
+  app_server to speak KMS itself. §7 is kept below for the record. The first recommendation
+  read:
   - Each output becomes a `Screen` with its own vblank.
   - Hotplug and scanout use KMS directly.
   - The same code serves amdgpu and NVIDIA.
@@ -485,6 +490,122 @@ both test cards are on x86_64.
 - **Screen preferences** and the `BScreen` kit beyond `PrivateScreen.cpp` (§7).
 - **Whether two copies of one accelerant can be loaded in one team** with separate state:
   this matters for D1 and was not read.
+
+## 10. Correction: RenkuOS's multi-monitor proposal (added 2026-12-04)
+
+The first pass missed `renkuos-planandgovernance/multi-monitor-design.md` (pin `9ed3893`). It
+is a design by the RenkuOS team for the same goal on the app_server side: "draft for team
+review, 2026-10-30. Owner: Kevin Adams" (`:3`). It is not in `DECISIONS.md` yet. Its decisions
+"are open to challenge in the thread, and if the thread agrees they become an entry in
+DECISIONS.md" (`:23-24`).
+
+### 10.1 What it proposes
+
+- **Goals** (`:40-48`):
+  - independent displays, each with its own mode, power state and brightness;
+  - one desktop across them;
+  - windows that straddle displays;
+  - mirroring;
+  - hotplug, with remembered layouts;
+  - existing applications unchanged, gcc2 binaries included;
+  - everything up to the drivers testable in QEMU.
+
+  Two or more graphics cards at once are out of scope for now (`:54`).
+- **The same reading of today's code as §1:**
+  - one accelerant;
+  - `AddScreen` overwriting;
+  - `AS_GET_NEXT_SCREEN_ID` answering "not found";
+  - the accelerant API at version 1 with no display ID;
+  - radeon_hd driving CRTC 0 only (`:71-80`).
+
+  Its line numbers are against an older `main`, `a12ec47176` (`:6`).
+- **A head API in the accelerant,** as optional new hooks from `0x500` on, with
+  `B_ACCELERANT_VERSION` kept at 1 (`:258-342`). The hooks cover:
+  - the head count and head info;
+  - each head's EDID, modes and preferred mode;
+  - a check of a whole configuration, then setting it;
+  - a frame buffer config per head;
+  - DPMS, brightness and indexed colours per head;
+  - `B_HEAD_RETRACE_SEMAPHORE` and `B_HEAD_HOTPLUG_SEMAPHORE`;
+  - cursor hooks per head.
+- **The version 1 hooks keep working on the primary head,** "This keeps `BWindowScreen` and
+  other programs that clone the accelerant working" (`:265-267`).
+- **The whole layout is checked before anything is set,** because heads share PLLs and
+  memory bandwidth (`:142-151`, `:269-271`). It takes this from Linux's atomic `TEST_ONLY`
+  (`:177-179`).
+- **The surfaces:** each enabled head scans out "its own surface, allocated by the driver"
+  (`:272-274`). The driver reports hotplug by releasing a semaphore (`:275`).
+- **One `/dev/graphics` entry per card,** not per connector (`:336-338`).
+- **In app_server** (`:344-370`):
+  - an `AccelerantDevice` per card;
+  - a `Screen` per enabled head, with its own front buffer, cursor and retrace semaphore;
+  - one canvas in main memory that all windows draw into;
+  - each display copies its part of the canvas to its front buffer.
+- **Hotplug** (`:506-528`):
+  - interrupt, then semaphore;
+  - then a watcher thread that re-reads the heads and restores a stored layout per monitor
+    set;
+  - debounce, and rescue of windows from a display that went away.
+- **The first drivers** are `virtio_gpu`, `radeon_hd` and `intel_extreme` (`:32`), in seven
+  phases (`:596-610`).
+- **Its open questions include** overlays, "Keep them on the primary head in version 1
+  (proposed)" (`:629-630`).
+
+### 10.2 What this changes
+
+- **The single-display objection to an accelerant (§7) is answered by the proposal.**
+  - Several heads, per-head retrace, hotplug and a check-then-commit layout call are all in
+    its head API.
+  - The version 1 hooks stay for `BWindowScreen`.
+- **A KMS-backed accelerant maps onto the head API directly:**
+
+  | Head API hook | KMS calls |
+  |---|---|
+  | head count and info | connectors from `MODE_GETRESOURCES` |
+  | EDID and modes | `MODE_GETCONNECTOR` |
+  | check, then set | atomic commit with `TEST_ONLY`, then a real commit |
+  | per-head retrace semaphore | a vblank event, turned into a release |
+  | hotplug semaphore | the hotplug notification of §2.3 |
+
+  An NVKMS-backed accelerant maps onto the same hooks through NVKMS's ioctls (§5). That fits
+  the user's choice N2.
+- **Working with the proposal is likely to be accepted upstream.** It is the RenkuOS team's
+  own direction for app_server, and D2 would be a second, competing multi-monitor design
+  inside app_server. This is a judgement, not a fact from a source.
+- **What the proposal doesn't cover, and the display goal needs:**
+  - **Scanout of a program's GPU buffer** (M8). The proposal's surfaces are allocated by the
+    driver and filled from the canvas by a CPU copy (`:272-274`, `:359-366`). Showing a
+    swapchain image needs a hook that sets a head's surface, or a plane's, to a buffer from
+    another team, together with the buffer-passing path of §6.2 and an in-fence.
+  - **Overlay planes per head:** the proposal keeps them on the primary head for now.
+  - **Vsync for a program's own frames:** the per-head retrace semaphore covers the
+    compositor. A Vulkan program presenting to a head would also need flip completion.
+  - **Variable refresh and HDR:** not in the proposal.
+  - **Several cards at once:** out of its scope, as above. It is needed when an AMD and an
+    NVIDIA card sit in one machine.
+
+  These would be proposed to the proposal's thread as additions, by the person, in the
+  proposal's own form.
+
+### 10.3 Corrected recommendation
+
+***Recommended:*** **one accelerant per KMS driver family that implements the proposal's
+head API.**
+
+- **amdgpu:** a KMS accelerant over the RenkuOS libdrm.
+- **NVIDIA:** an NVKMS accelerant (N2).
+- **app_server:** follows the proposal's design. It is not given a KMS `HWInterface` of its
+  own.
+- **The scanout additions above** are offered to the proposal as hooks, before M8.
+
+Compared with D2, this gives up nothing the goal needs, provided the additions are accepted.
+If they aren't, D2 stays the fallback for scanout.
+
+### 10.4 Not verified
+
+- **The current state of the proposal's discussion,** which happens in a forum thread
+  (`:4`). That thread is not in a local clone.
+- **Whether any head-API code exists** on a branch. The proposal names none for app_server.
 
 ## Licences of the sources drawn on
 
