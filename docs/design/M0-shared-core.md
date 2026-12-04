@@ -513,9 +513,17 @@ it through registers:
 - **It does what amdgpu does, and nothing more:**
   - poll `C2PMSG_33`, with a limit;
   - read `RCC_CONFIG_MEMSIZE`;
-  - read the table into a kernel buffer through `MM_INDEX`/`MM_DATA`.
+  - read the table into a kernel buffer through `MM_INDEX`/`MM_DATA`;
+  - if the signature isn't at the default offset, read the offset and size from
+    `DRIVER_SCRATCH_0..2`, as amdgpu does (`amdgpu_discovery.c:343-358`). amdgpu takes that
+    size unbounded; the probe refuses one over 64 KiB, unaligned, or past the end of VRAM.
+    (Added 2026-12-04, while writing the probe.)
 
   **The only writes are to `MM_INDEX` and `MM_INDEX_HI`.**
+- **The code is in `probes/p2-ip-discovery/`,** built on RenkuOS with the makefile engine
+  against `+1745`'s public headers. The engine adds no kernel code-generation flags for
+  x86_64 drivers, so the Makefile sets the kernel's own (`-mno-red-zone` and the rest,
+  `build/jam/ArchitectureRules:360-365`, `:449-455`), plus `-mgeneral-regs-only`.
 - **The table is untrusted input:**
   - the probe checks the binary's stated size against the buffer before the checksum;
   - every offset is checked before a header is read.
