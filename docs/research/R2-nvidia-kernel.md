@@ -266,8 +266,9 @@ The RM classes and controls that cover each are below. All header paths are unde
   - the AD107 directory is a link to AD102 (`WHENCE:6479`);
   - there are no `ucodes_*` files.
 
-  The 620.85.02 files come from NVIDIA's driver package for that version. That package is not
-  a pinned source; it has not been fetched or read.
+  The 620.85.02 files come from NVIDIA's driver package for that version. The package is in
+  SOURCES.md's downloads since 2026-12-04 (its SHA-256 matches NVIDIA's), but it has not been
+  unpacked or read yet.
 - **Size:** the 570.144 GSP image is 63,571,696 bytes (`nvidia/ga102/gsp/gsp-570.144.bin`).
   The 620.85.02 image's size is not known.
 - **Licence of the linux-firmware NVIDIA files:** "Redistributable. See LICENCE.nvidia"
@@ -292,6 +293,9 @@ The RM classes and controls that cover each are below. All header paths are unde
   - Ways to deliver it are for R7. One is the RM as an unchanged vendor import with a small
     RenkuOS layer for review. Another is a separate package built from NVIDIA's release, as
     FreeBSD ships NVIDIA's driver as a port (§1.3).
+  - **Direction (2026-12-04):** the separate package is preferred, so only users with an
+    NVIDIA card install it. Size alone is not a blocker: RenkuOS/Source can approve an
+    oversized pull request where one is needed. The design is still decided at R7.
   - Not checked: whether RenkuOSPorts packages kernel add-ons today. A search of its recipes
     was stopped, because the clone is blobless and fetched each file one at a time.
 - **Following NVIDIA releases:**
@@ -345,7 +349,7 @@ The RM classes and controls that cover each are below. All header paths are unde
 - **Which `kernel-open/nvidia` files a port needs.** §1.1's list of other-hardware files is by
   file name.
 - **How much `os-interface.h`, `nv.h` and the client interface change between RM releases**
-  (e.g. 570 to 620). This needs a second ogkm clone.
+  (e.g. 570 to 620). ogkm 570.144 is cloned for this since 2026-12-04, but not compared yet.
 - **The 620.85.02 firmware files:** their size, their licence, and whether the `.run` package
   can be unpacked without running it.
 - **That the client sequences in §3.2 work from user space** for the 3D class: semaphore

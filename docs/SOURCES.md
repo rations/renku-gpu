@@ -23,14 +23,15 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu/nova
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu/nova,Documentation/gpu/amdgpu
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
+nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
 libdrm            libdrm-2.4.134               https://gitlab.freedesktop.org/mesa/drm.git             libdrm-2.4.134                            tags:^libdrm-[0-9.]+$                    -
 mesa              mesa-26.3.1                  https://gitlab.freedesktop.org/mesa/mesa.git            mesa-26.3.1                               tags:^mesa-[0-9]+\.[0-9]+\.[0-9]+$       -
 freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebsd-src                  release/15.1.0                            tags:^release/[0-9]+\.[0-9]+\.0$         sys/compat/linuxkpi,sys/dev/pci,sys/vm
 drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
-freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod
+freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod,graphics/drm-612-kmod,graphics/gpu-firmware-amd-kmod
 openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm
 renkuos           renkuos-source               https://github.com/RenkuOS/Source                       ba6f37a4c548216c868964c02fbd6b35e9a00f04  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/tests/add-ons,build/jam,docs
 renkuos-gov       renkuos-planandgovernance    https://github.com/RenkuOS/PlanAndGovernance            9ed3893ac76274e3c1b63c8a9909dfd96ebb84e9  branch:main                              -
@@ -47,9 +48,14 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
 - **linux v7.3:** the newest release. It holds amdgpu and nouveau under `drivers/gpu/drm`,
   Nova under `drivers/gpu/nova-core` and `drivers/gpu/drm/nova`, Nova's Rust bindings under
   `rust/kernel`, dma-buf, and the uapi headers that Mesa's drivers are written against.
-  `include/uapi/linux` was added to its checkout on 2026-12-04, for `dma-buf.h` (R1), and
-  `Documentation/gpu/nova` for what Nova is meant to become (R2).
+  Added to its checkout on 2026-12-04: `include/uapi/linux`, for `dma-buf.h` (R1);
+  `Documentation/gpu/nova`, for what Nova is meant to become (R2); and
+  `Documentation/gpu/amdgpu`, for its table of AMD cards' IP versions (R3).
 - **open-gpu-kernel-modules 620.85.02:** NVIDIA's newest release.
+- **open-gpu-kernel-modules 570.144:** an older release, kept on purpose to measure how much
+  the RM's OS interface and client interface change between releases (R2). 570.144 is the
+  release of linux-firmware's newest GSP image and of Nova's bindings. Its `follow` matches
+  only this tag, so `--check` doesn't report the newer 570.x releases.
 - **linux-firmware 20261124:** the newest release. Only `nvidia`, `amdgpu` and `LICENSES`
   (their licence texts, for R2 and R3) are checked out.
   Narrow them further once the files a card needs are known.
@@ -63,8 +69,9 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
 - **drm-kmod drm_v6.14:** the newest tag. Its `master` branch may be newer, and its `6.12-lts`
   branch is the long-term one. Which Linux version each corresponds to is part of research
   task R3.
-- **FreeBSD ports:** only to cite what FreeBSD offers for NVIDIA GPUs (R0, R2): the NVIDIA
-  driver ports and the drm-kmod ports, Makefiles only. The ports tree's release tags stop at
+- **FreeBSD ports:** only to cite what FreeBSD offers for NVIDIA GPUs (R0, R2) and AMD GPUs
+  (R3): the NVIDIA driver ports, the drm-kmod ports and the AMD firmware port, Makefiles only.
+  `graphics/drm-612-kmod` and `graphics/gpu-firmware-amd-kmod` were added on 2026-12-04. The ports tree's release tags stop at
   9.3.0, so it is pinned to `main`. No NVIDIA driver code is cloned.
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
@@ -83,3 +90,13 @@ atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Sour
   - the driver is RenkuOS/Source #712 and #719 (open), pinned to #719's head;
   - the Mesa recipes are #725–#730, each its own branch from `main`, pinned to #730's head.
     Fetch the others' branches into the same clone if needed.
+
+## Downloads
+
+Sources that are not git repositories. `tools/fetch-refs.sh` doesn't fetch them: download
+each into a new directory `$REFS_DIR/<dir>` and check its SHA-256. Never run a downloaded
+installer to unpack it.
+
+| dir | files | from | SHA-256 | why |
+|---|---|---|---|---|
+| `nvidia-driver-620.85.02` | `NVIDIA-Linux-x86_64-620.85.02-no-compat32.run`, its `.sha256sum`, `license.txt` | `https://download.nvidia.com/XFree86/Linux-x86_64/620.85.02/` | `71fb23fadfbfd219d6eab943fe1f8576605278ab88256bb4e4fdb2d34ef4a81e` (the `.run`, as NVIDIA's `.sha256sum` gives it) | the GSP firmware files the 620.85.02 RM needs, and their licence (R2 §4). The smaller `-no-compat32` package was chosen; that it holds the same firmware as the full package is not checked. Fetched 2026-12-04 |
