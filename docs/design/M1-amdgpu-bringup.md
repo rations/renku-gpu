@@ -1,0 +1,441 @@
+# M1. amdgpu on the RX 9060 XT: the compatibility layer and bring-up
+
+**What M1 builds** ([ARCHITECTURE.md](../ARCHITECTURE.md) §10.2, Decision 1, K1):
+
+- the compatibility layer: the Linux kernel functions and headers that amdgpu, the DRM core,
+  TTM and the GPU scheduler use, written for RenkuOS's kernel;
+- Linux's amdgpu, with its display code, built on that layer as one RenkuOS kernel add-on;
+- a test driver that starts it on the RX 9060 XT (1002:7590) when a test asks, and stops it.
+
+**The gate:** the syslog shows soc24, GMC 12, IH 7, PSP 14, SMU 14, display, GFX 12, SDMA 7
+and MES 12 started, each with the version of its firmware file, and the machine reboots
+cleanly. Three times.
+
+M1 also settles two probes by reading, to be confirmed on the card:
+
+- **P3**, where the fence code comes from (§3.3);
+- **P5**, what the screen shows while amdgpu takes over (§6.3).
+
+**Status: design, first version, 2026-12-04.** Nothing is built or run. Every fact is cited;
+what is a choice of this design is said to be one. Sections marked *to design in part 1* are
+worked out, with their own citations, before their code is written.
+
+Sources, as pinned in [SOURCES.md](../SOURCES.md):
+
+- `linux-7.3`: amdgpu, DRM, TTM, the scheduler and the display code that are ported;
+- `openbsd-src`: its Linux compatibility code, a source for the layer;
+- `renkuos-source` at `ba6f37a4`;
+- `linux-firmware-20261124`.
+
+## 0. In short
+
+- **Linux 7.3's files are ported unchanged** where possible. The set is P1's build (R3 §8):
+  amdgpu with its display code, `drm`, `drm_kms_helper`, `drm_display_helper`, `ttm`,
+  `gpu-sched`, and the small helpers. Changes that can't be avoided are a patch series,
+  each patch with its reason.
+- **The layer replaces Linux's own headers** (`include/linux`, `include/asm`, and the rest
+  P1 listed), and implements the functions behind them on RenkuOS's kernel. It is written
+  for this project. OpenBSD's public-domain and ISC headers and `drm_linux.c` are used as
+  a starting point where they fit, with their notices kept.
+- **One kernel add-on,** loaded as a legacy driver. It does nothing when loaded. A test
+  program starts amdgpu through a control node, and chooses which blocks start (§4).
+- **No node for programs in M1.** DRM's device nodes are not published until M2 and M3.
+- **System memory is always cached.** RenkuOS refuses any other memory type over RAM.
+  amdgpu has a configuration for that already: built without `CONFIG_X86_PAT`, it never asks
+  for write-combined system memory (§3.4).
+- **Firmware comes from the pinned linux-firmware,** through M0's `request_firmware`
+  (§5).
+- **Bring-up is staged:** a few blocks at a time, with amdgpu's own `ip_block_mask`, and a
+  reboot after each run (§6).
+- **The card's power management stays at amdgpu's defaults.** Those are the settings Linux
+  runs on this card every day on the other OS. Overclocking is off by default, and nothing
+  in M1 changes clocks, voltages, power limits or fans (§6.2).
+- **By reading, the screen goes black when the display block starts,** and stays black
+  until a mode is set, which is M2 (§6.3). ssh stays the console.
+
+## 1. Scope
+
+**In M1:**
+
+- the layer, enough for every Linux symbol the ported code links against (P1: about 735
+  core-kernel symbols and 231 headers, R3 §8.3, §8.4);
+- the build of the ported code as a RenkuOS kernel add-on (§7);
+- amdgpu's start on the card, as far as the gate, and its removal;
+- the test driver, its control node, and the test program.
+
+**Not in M1:**
+
+- device nodes for programs, and every DRM and amdgpu ioctl. They come with M2 (display) and
+  M3 (buffers);
+- user pointers (HMM, `CONFIG_DRM_AMDGPU_USERPTR`), paging buffers out (shmem, shrinkers):
+  designed at M3. They are the services R3 §8.6 lists as needing RenkuOS kernel support;
+- video decode and encode (VCN, JPEG): masked off (§6.1);
+- suspend, resume, runtime power management and GPU reset;
+- KFD, the compute interface RADV doesn't use (off in P1's build, R3 §8.1).
+
+## 2. What is ported
+
+**From `linux-7.3`, unchanged where possible:**
+
+- `drivers/gpu/drm/amd` (amdgpu, its display code, `pm`, `include`);
+- the DRM core, `drm_kms_helper` and `drm_display_helper` (`drivers/gpu/drm/*.c`,
+  `drivers/gpu/drm/display`);
+- `drivers/gpu/drm/ttm`, `drivers/gpu/drm/scheduler`, and the small helpers P1 found loaded
+  (R3 §8.2);
+- `include/drm`, `include/uapi/drm`;
+- Linux's MIT-licensed shared code: `drivers/dma-buf/dma-resv.c`, `drivers/gpu/buddy.c`,
+  `drivers/video/aperture.c`, `drivers/video/hdmi.c` (R3 §8.5).
+
+**Configuration** (a choice of this design, from P1's, R3 §8.1):
+
+| Option | M1 | Why |
+|---|---|---|
+| `DRM_AMD_DC`, `DRM_AMD_DC_FP` | on | display is in the goal (ARCHITECTURE.md §1) |
+| `CONFIG_X86_PAT` | off | system memory stays cached (§3.4) |
+| `DRM_AMDGPU_USERPTR` | off | designed at M3 |
+| `HSA_AMD` (KFD), SI, CIK, ACP, ISP | off | as in P1 |
+| `DRM_DISPLAY_DP_AUX_CEC` | off | CEC tunnelled over DisplayPort (`drivers/gpu/drm/display/Kconfig:25-33`). It drops the `cec` module and its character devices (R3 §8.3) |
+| `DEBUG_FS` | off | no debugfs on RenkuOS |
+
+What each option turns off is checked when the build is set up in part 1. Where turning an
+option off changes behaviour amdgpu needs, the option stays on and the layer provides it.
+
+**Version.** The 7.3 sources are the pin, and every citation here is to them. The firmware
+files are the pinned linux-firmware, which is newer than what the other OS on the test
+machine loads (R3 §1.4, §5 below).
+
+## 3. The layer
+
+### 3.1 What it is made of
+
+- **Headers** under the names Linux code includes (`<linux/…>`, `<asm/…>`, `<acpi/…>`).
+  The ported code is compiled against these, never against Linux's own `include/linux`.
+  - **Written for this project,** MIT.
+  - **OpenBSD's headers as a start, where they fit.** Of the 288 in
+    `openbsd-src/sys/dev/pci/drm/include/linux` and `include/asm`:
+    - 201 say "Public domain";
+    - 24 carry an ISC notice;
+    - 5 an MIT notice;
+    - 58 have no notice. Some are empty (`include/linux/anon_inodes.h`, 0 lines); others,
+      such as `linux/bits.h`, are copied from Linux or i915 and say so (`linux/bits.h:1-4`,
+      MIT). A file without a notice is not used until its origin is read.
+
+    Many of them map Linux types onto OpenBSD's (for example a mutex onto an rwlock), so
+    they are rewritten for RenkuOS. What is reused keeps its notice and authors
+    (AGENTS.md §3).
+- **Implementations,** in C, on RenkuOS's kernel API. OpenBSD's `drm_linux.c`, ISC
+  (`openbsd-src/sys/dev/pci/drm/drm_linux.c:1-16`), already carries much of what is needed in
+  OS-independent form. It has idr (`:808` on), xarray (`:1046` on), kthreads and kthread
+  workers (`:272-430`) and the dma_fence family (`:1810` on). Its calls into OpenBSD's kernel
+  are replaced with RenkuOS's.
+- **Not used:** FreeBSD's LinuxKPI (read for facts only, R3 §3), and Linux's GPL-2.0-only
+  files: `dma-fence.c`, `dma-buf.c`, `sync_file.c`, `dma-fence-chain.c`,
+  `dma-fence-unwrap.c` (R3 §8.5). RenkuOS's licence rule (D3, R4 §10) would allow them in a
+  package of their own. But the fence code is shared with `generic/gpu`'s sync objects at M4,
+  which go into RenkuOS/Source under MIT (Decision 5).
+
+### 3.2 Rules for the layer
+
+These keep AGENTS.md §9's rule that imported checks are kept.
+
+- **A function that checks, validates, allocates, maps or reports hardware state is
+  implemented or fails.** It never reports success without doing its work. It fails with
+  the error code Linux would return in the same situation.
+- **A stub may succeed only for a registration whose absence only hides something:** sysfs
+  attributes, hwmon, debugfs, tracepoints, perf counters. Each such stub is listed in the
+  source and in this note's part 1 section, and logs once that it did nothing.
+- **Privilege checks answer as S1 decided:** `capable()` is false for every program
+  (ARCHITECTURE.md §12).
+- **Every value a later milestone takes from a program is checked by amdgpu's own code,**
+  which is unchanged. The layer's `copy_from_user`, `copy_to_user` and `access_ok` follow
+  RenkuOS's rule for user data (R9 §4.3). They are not used in M1, which offers no ioctl.
+
+### 3.3 The services, and where they come from on RenkuOS
+
+| Linux service | On RenkuOS | Source |
+|---|---|---|
+| spinlocks, `spin_lock_irqsave` | `spinlock` with interrupts disabled | R4 §5 |
+| mutexes, rw semaphores, `ww_mutex` | `mutex`, `rw_lock`; `ww_mutex` from OpenBSD's | *to design in part 1* |
+| wait queues, completions | `ConditionVariable` | R4 §5 |
+| `jiffies`, ktime, sleeps | `system_time()`, `snooze` | *to cite in part 1* |
+| timers, hrtimers | `add_timer`, `cancel_timer` | R4 §5 |
+| workqueues, delayed work, kthreads | kernel threads (`spawn_kernel_thread`) and condition variables | R4 §5; OpenBSD's structure |
+| interrupts | one MSI vector (`configure_msi`, `install_io_interrupt_handler`) | R4 §1, §5; R3 §2.4 |
+| PCI config space, BARs, bus mastering | the PCI module | R4 §1 |
+| `ioremap`, `ioremap_wc` | `map_physical_memory`, uncached or write-combining | R4 §2 |
+| `kmalloc`, `vmalloc` | `malloc_etc`, areas | *to design in part 1* |
+| pages, `alloc_pages`, `dma_alloc_coherent` | physical pages, write-back | §3.4 |
+| DMA mapping | the physical address, checked against the device's DMA mask (S4) | §3.4 |
+| `request_firmware` | `generic/gpu`'s `request_firmware` | M0 §3; §5 |
+| `kernel_fpu_begin`/`end` | `generic/gpu`'s `fpu_begin`/`fpu_end` | M0 §7, P4 |
+| ACPI tables and methods (VBIOS from VFCT, ATIF, ATCS) | the ACPI module, `get_table` and `evaluate_method` | `renkuos-source/headers/os/drivers/ACPI.h:294`, `:269` |
+| RCU, SRCU | *to design in part 1* | |
+| dma_fence | OpenBSD's ISC implementation (P3) | `drm_linux.c:1810` on |
+| `aperture_remove_conflicting_pci_devices` | see §6.3 | R8 §8 |
+| sysfs, hwmon, debugfs, tracepoints, perf | stubs that hide (§3.2) | |
+
+**P3, by reading:** OpenBSD carries amdgpu's `dma_fence` use with its own ISC code in
+`drm_linux.c`: get, put, signal, wait, callbacks, arrays and chains (`:1810` to past
+`:2491`). So Decision 5's "from MIT and ISC sources" has a source. It isn't yet checked
+against Linux 7.3's `dma-fence.c` call by call; that is part 1.
+
+### 3.4 Memory
+
+- **System memory is write-back only.** RenkuOS's x86 kernel uses PAT when the CPU has it
+  (`renkuos-source/src/system/kernel/arch/x86/arch_cpu.cpp:271-278`, `:333-341`). With PAT,
+  a mapping of another type over a range of RAM is refused with `B_BUSY`, and a `KDEBUG`
+  kernel panics (`arch_vm.cpp:576-597`; M0 §6.5).
+- **amdgpu already has a configuration for this.** Without `CONFIG_X86_PAT`,
+  `amdgpu_bo_support_uswc` returns false (`linux-7.3/drivers/gpu/drm/amd/amdgpu/amdgpu_object.c:593-607`).
+  amdgpu then never asks for write-combined system memory. Its system-memory buffers are
+  then cached, and the GPU snoops them. The layer leaves `CONFIG_X86_PAT` undefined, and
+  `set_memory_wc` and its relatives fail rather than pretend.
+  - The cost is speed, not correctness: Linux prints a warning saying so
+    (`amdgpu_object.c:600-606`). Write-combined system memory needs RenkuOS kernel support
+    first, and is a later proposal.
+- **VRAM through the BAR is write-combining,** as the framebuffer driver already maps it.
+  The card's BAR covers all 16 GiB (R3 §1.4; R4 §0).
+- **No IOMMU** (R4 §2; S4). A DMA address is the physical address. The layer's `dma_map_*`
+  functions check it against the mask amdgpu sets
+  (`gmc_v12_0.c:918`, `dma_set_mask_and_coherent`), and fail if it is outside.
+- **`struct page`, folios and scatter lists:** *to design in part 1.* They depend on which
+  of RenkuOS's private page interfaces a kernel add-on can use safely. This needs care: it
+  is the memory that the GPU writes to.
+
+### 3.5 Floating point
+
+- amdgpu's display code wraps its floating-point work in `kernel_fpu_begin` and
+  `kernel_fpu_end` (`amd/display/amdgpu_dm/dc_fpu.c:102`, `:124`; R3 §8.3). The layer maps
+  those onto `generic/gpu`'s `fpu_begin` and `fpu_end`. That pair was run under load in P4
+  and M0 (M0 §7).
+- **Only the files Linux builds with floating point are built with it.** Linux sets
+  `CC_FLAGS_FPU` per directory, for example `display/dc/dml/Makefile:28` and
+  `display/dc/dml2_0/Makefile:27`. The build copies Linux's per-file flags. Every other file
+  is built with `-mgeneral-regs-only`, as the M0 module is.
+
+## 4. The driver on RenkuOS
+
+### 4.1 Loading, and doing nothing until asked
+
+- **It is a legacy driver,** installed as a non-packaged add-on (AGENTS.md §6). devfs loads
+  a legacy driver when its directory is scanned (`renkuos-source/src/system/kernel/device_manager/devfs.cpp:236-251`).
+  A new file in a watched driver folder is loaded as well, which is why M0's node appeared
+  a few seconds after install. A driver stays loaded while it publishes a node
+  (`legacy_drivers.cpp:280-360`, `:1300-1320`).
+- **On load it only looks for the card:** a display-class device with vendor 0x1002 and
+  device 0x7590, read from the PCI module's list. It touches no register, and publishes one
+  node, `/dev/gpu/amdgpu_m1/control`.
+- **A test program starts amdgpu** with an ioctl on that node, giving the IP block mask
+  (§6.1). The driver then:
+  - reserves the PCI device for itself (`reserve_device`, R4 §1). If another driver holds
+    it, it stops;
+  - runs amdgpu's own PCI probe, as Linux's PCI core would call it, with the mask set first.
+  The ioctl returns amdgpu's result, and amdgpu's log goes to the syslog.
+- **A second ioctl stops it** through amdgpu's own remove path
+  (`amdgpu_drv.c:2547`, `amdgpu_pci_remove`), as unloading the module does on Linux.
+- **So a boot is never affected by an installed test driver.** If a run hangs the machine,
+  the next boot loads the driver only if something scans `/dev/gpu`, and it then waits for
+  an ioctl. "Disable user add-ons" stays the way back (AGENTS.md §6).
+- **No other driver claims the card.** radeon_hd doesn't list 0x7590 and refuses every
+  DCN-class card (`src/add-ons/kernel/drivers/graphics/radeon_hd/driver.cpp:686-731`). The
+  screen is driven through the firmware's framebuffer (R8 §8).
+
+### 4.2 Reboot
+
+- **RenkuOS's reboot calls no driver.** It kills every team, syncs, and resets
+  (`renkuos-source/src/system/kernel/shutdown.cpp:10-33`).
+- **On Linux, amdgpu runs a shutdown hook at every reboot** (`amdgpu_drv.c:2577-2600`). It
+  tells the SMU the driver is unloading (`PP_MP1_STATE_UNLOAD`), then suspends the device.
+  The comment there says it is done for virtual machines, which may not reset the device.
+- **So each M1 run stops amdgpu through its remove path before the reboot.** Whether the
+  card then comes back cleanly at the next boot is checked every run: the firmware's picture
+  at boot, and the next start.
+- A reboot hook for drivers in RenkuOS is a possible later proposal. M1 doesn't need one.
+
+### 4.3 Interrupts
+
+amdgpu asks for one vector of any type (`amdgpu_irq.c:315-321`, R3 §2.4). The card lists
+MSI and no MSI-X (R3 §1.1). So the layer's `pci_alloc_irq_vectors` gives one MSI vector,
+through the PCI module's `configure_msi` and `enable_msi`, and
+`install_io_interrupt_handler` (R4 §1, §5). *How amdgpu's handler, which runs in a hard
+interrupt on Linux, maps onto a RenkuOS interrupt handler: to design in part 1.*
+
+## 5. Firmware
+
+- **Only from `linux-firmware-20261124`.** The 12 files loaded by default for this card are
+  in R3 §2.3: 3,158,960 bytes. The test install copies them into the non-packaged firmware
+  folder, after checking each one's SHA-256 against the pinned clone. Each load is logged
+  with its path, size and SHA-256 (M0 §3.6).
+- **They are newer than what the other OS loads** on this machine: ME, PFP, MEC, VCN and the
+  display firmware differ (R3 §1.4). The pinned set is the one tested. If a block fails, the
+  firmware is one thing to compare.
+- **amdgpu parses each file as untrusted data,** in its own unchanged code (M0 §3.5).
+- **The PSP loads every other block's firmware into the card,** and the SMU's first: on PSP
+  14.0.2 `autoload_supported` stays true (`amdgpu_psp.c:184`, `:268-272`) and
+  `pmfw_centralized_cstate_management` is false (`:117-134`), so `psp_load_non_psp_fw`
+  loads the SMU's firmware before the rest (`:3515-3526`).
+
+## 6. Bring-up on the card
+
+### 6.1 Stages
+
+amdgpu's `ip_block_mask` turns off blocks by their position in the order they were added
+(`amdgpu_drv.c:167`, `:406-413`; `amdgpu_device.c:2096-2104`). On this card, from the order
+Linux used (R3 §1.4):
+
+| Bit | Block |
+|---|---|
+| 0 | soc24 common |
+| 1 | GMC 12 |
+| 2 | IH 7 |
+| 3 | PSP 14 |
+| 4 | SMU 14 |
+| 5 | display |
+| 6 | GFX 12 |
+| 7 | SDMA 7 |
+| 8 | VCN 5 |
+| 9 | JPEG 5 |
+| 10 | MES 12 |
+
+The stages, a choice of this design:
+
+| Stage | Mask | Adds | Firmware loaded |
+|---|---|---|---|
+| A | `0x007` | common, memory controller, interrupts | none |
+| B | `0x00f` | PSP | SOS, TA |
+| C | `0x01f` | SMU | SMU |
+| D | `0x03f` | display | display (DMCUB) |
+| E | `0x4ff` | GFX, SDMA, MES: the gate | the rest of R3 §2.3's list but VCN |
+
+- Each stage is one run, and a reboot. Stage E is the gate, and runs three times.
+- **Whether amdgpu starts cleanly with blocks masked is not verified,** on Linux either. The
+  parameter is marked unsafe (`module_param_named_unsafe`, `amdgpu_drv.c:413`). If a stage
+  fails, the code is read to tell masking from a layer fault before anything is changed.
+  The person may choose to give a baseline: the same mask on Linux, added at the boot menu
+  of the other OS for one boot. That needs root there, which is theirs.
+- Disabled blocks log "disabled ip block: <n> <name>" (`amdgpu_device.c:2101-2102`). So each
+  run shows that the bits match the blocks.
+
+### 6.2 Keeping the hardware safe
+
+- **amdgpu's defaults, unchanged.** Overclocking is off: the default `ppfeaturemask`,
+  `0xfff7bfff` (`amdgpu_drv.c:202`), lacks `PP_OVERDRIVE_MASK`, `0x4000`
+  (`amd/include/amd_shared.h:230`). The test sets no other parameter but `ip_block_mask`.
+  It never touches clocks, voltages, power limits or fan control.
+- **The start-up is the one Linux runs on this card at every boot** of the other OS (R3
+  §1.4), with the same code. The difference is the layer underneath, which is why each stage
+  runs alone first.
+- **Load:** amdgpu's start-up runs its own ring and buffer tests, which are a few commands.
+  On Linux the whole start took about 0.8 s (R3 §1.4). The GPU is otherwise idle. A run is
+  seconds, then the remove, then a reboot.
+- **Temperature:** RenkuOS can't read the GPU's temperature before the SMU runs. From stage
+  C on, the test driver logs the GPU's temperature through amdgpu's own sensor read, the
+  call Linux's hwmon makes. Whether that read works in the masked stages is not verified.
+- **Unknown:** what controls the fans and thermal limits between the moment the driver
+  loads the SMU firmware and the moment the SMU is started, and in a run that stops
+  between the two. It is the same window as on Linux. The runs keep it short.
+
+### 6.3 The screen (P5, by reading)
+
+- **amdgpu doesn't take a discrete card's picture over seamlessly.**
+  `amdgpu_device_seamless_boot_supported` is false for any card that isn't an APU
+  (`amdgpu_device.c:1269-1270`). So the display block's start blanks every DisplayPort
+  display (`display/dc/hwss/dcn401/dcn401_hwseq.c:235`) and powers the pipes down
+  (`:243-250`).
+- **Expected from stage D on:** the screen goes black when the display block starts, and
+  stays black until the reboot. Before stage D the picture is expected to stay. What GMC's
+  start does to the firmware's framebuffer is not known. P5 watches both, with the person
+  at the machine.
+- On Linux the console moves to amdgpu's framebuffer (R3 §1.4). The layer has no fbdev, so
+  that doesn't happen on RenkuOS. M2 brings the picture back through the display path.
+- **The firmware framebuffer handover** (`aperture_remove_conflicting_pci_devices`): *to
+  design in part 1,* with R8 §8's two jobs: the kernel console, and app_server's use of the
+  framebuffer device. In M1, app_server keeps writing to the firmware's framebuffer in VRAM.
+  amdgpu's memory manager may place its own buffers there. That gives a corrupted or black
+  screen, and harms nothing, but the design is to stop it rather than accept it.
+
+## 7. Building
+
+- **On the VM, with GCC 13.3,** as M0 (M0 §11). The kernel add-on rules for x86_64 are
+  `-fno-pic -mcmodel=kernel` (`renkuos-source/build/jam/ArchitectureRules:449`) and
+  `-mno-red-zone -fno-omit-frame-pointer` (`:454-455`). Linux 7.3's own flags that matter
+  for this code are carried over where they don't conflict; the list is part 1.
+- **Size:** P1's amdgpu with its display code had 11.7 MB of code (R3 §8.2), plus about
+  1 MB for DRM and the rest. RenkuOS reserves the add-on's whole size in kernel address
+  space (`src/system/kernel/elf.cpp:2410-2415`), and refuses an image whose memory size
+  exceeds its file size by more than 8 KiB (`:2403-2408`). The build checks both.
+- **Where the source lives:** *open, for the person* (§10). The parts are the pinned Linux
+  files, the patch series, the layer, the RenkuOS driver, and a build file.
+
+## 8. Threats and answers
+
+| Threat | Answer |
+|---|---|
+| A program reaches amdgpu through M1's driver | M1 publishes no DRM node. The control node exists only while the test driver is installed for a run. Every program is uid 0 on RenkuOS (S1), so while it is installed any program can start or stop amdgpu. That is accepted for a test build, and never shipped |
+| The layer turns a failing check into success | §3.2's rules; each stub that succeeds is listed |
+| The GPU writes outside the memory given to it (no IOMMU, S4) | DMA addresses come only from the layer's `dma_map_*` and page allocations, checked against the DMA mask. amdgpu's GPU page tables are its own code, unchanged |
+| Firmware that isn't AMD's | only the pinned files, checked by SHA-256 at install, and logged with SHA-256 at each load (§5) |
+| A hang leaves the machine unbootable | the driver does nothing at boot (§4.1); "Disable user add-ons" |
+| Overheating | §6.2 |
+
+R9's checklist items M1 touches: C12 (firmware), and the shim rule. The items about ioctls
+and handles start at M2 and M3.
+
+## 9. Tests
+
+*To write per part.* The gate and the stages are in §6.1. Each run records:
+
+- the RenkuOS build (`uname -a`), the card from `listdev`, the mask;
+- amdgpu's log from the syslog: each block's start and firmware version, and every warning;
+- the temperature reads (§6.2);
+- what the person saw on the screen;
+- that the remove ran, and what the next boot showed.
+
+## 10. Parts, and what the person decides
+
+**Parts** (a choice of this design):
+
+1. **Build.** The layer's headers and functions, until the ported files compile and the
+   add-on links with no unresolved symbol beyond RenkuOS's kernel. This part designs what
+   is marked *to design in part 1* above, in this note, before the code. Nothing runs.
+2. **The layer alone, on the test machine.** A test driver exercising locks, waits, timers,
+   work queues, memory and pages, without the GPU. The VM is never used for kernel add-ons.
+3. **Stages A to D on the card,** one run each, each with the person's yes.
+4. **Stage E, the gate,** three runs.
+
+**For the person:**
+
+- **The layer's base:** Linux 7.3's files unchanged, on a layer written here with OpenBSD's
+  public-domain and ISC code as a start (recommended, §3.1). The alternative is OpenBSD's
+  own patched copy of the DRM tree, which follows a Linux release that isn't recorded
+  (R3 §4).
+- **Where the package's source lives** (§7).
+- **The staged runs** (§6.1): five reboots before the gate, each asked for.
+
+## 11. Not verified
+
+- amdgpu starting with blocks masked (§6.1).
+- What controls the fans between the SMU firmware's load and the SMU's start (§6.2).
+- What the screen shows before stage D (§6.3).
+- Whether the card comes back cleanly after a reboot without amdgpu's shutdown hook (§4.2).
+- Whether each configuration option turned off in §2 leaves amdgpu what it needs.
+- OpenBSD's `dma_fence` against Linux 7.3's, call by call (§3.3).
+
+## Licences of the sources drawn on
+
+- **Linux amdgpu, DRM, TTM, the scheduler:** as each file says; amdgpu's is the MIT
+  permission notice (R3, licences). The DRM core is mixed. Of the 128 `.c` files in
+  `linux-7.3`'s `drivers/gpu/drm`, `display`, `ttm` and `scheduler` (the clone's sparse
+  checkout):
+  - 87 are MIT, or GPL-2.0 or MIT;
+  - 21 are GPL-2.0 only or GPL-2.0-or-later;
+  - 19 have no notice in their first 30 lines. Each one's licence is read in part 1.
+
+  So the add-on as a whole carries GPL-2.0 code. RenkuOS's rule D3 allows that only as a
+  loadable add-on in a package of its own (R4 §10), which is this design (ARCHITECTURE.md
+  §9). The layer's own code is MIT and goes in that package.
+- **Linux's shared code used:** `dma-resv.c`, `buddy.c`, `aperture.c` MIT; `hdmi.c` its MIT
+  permission notice (R3 §8.5).
+- **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
+- **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
+- **RenkuOS:** MIT.

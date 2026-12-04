@@ -4,3 +4,8 @@ One note per feature, written before its kernel code (AGENTS.md §9; R9 §8, C15
 what is built, what a hostile program could do with it and how the design stops that, how it
 is tested, and what is not verified. Facts are cited as in the research notes
 ([../research/README.md](../research/README.md)); choices of the design are marked as such.
+
+- [M0](M0-shared-core.md): the shared GPU core, `generic/gpu`: firmware loading, nodes,
+  clients, mappings into a team, kernel floating point.
+- [M1](M1-amdgpu-bringup.md): the compatibility layer, and amdgpu starting on the
+  RX 9060 XT.
