@@ -757,8 +757,8 @@ so it is asked for separately, or recorded as not tested.
     checks, and 7 "client … freed" lines;
   - no panic. The driver and the module unloaded on removal; the module logged no clients or
     firmware left.
-- **Seen by:** the agent, over ssh, in the probe's output and the syslog. The person was asked
-  to watch the screen during the run.
+- **Seen by:** the agent, over ssh, in the probe's output and the syslog; the person at the
+  machine watched the screen, and nothing on it changed during the runs.
 - **Load:** the GPU was not touched. Each run wrote one 128 MiB file and deleted it; the
   runs took a few seconds each.
 - **Afterwards** every file the test added was removed.
