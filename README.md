@@ -24,6 +24,7 @@ work starts once a design is chosen.
 
 ```
 AGENTS.md            rules for anyone working here, person or coding agent
+docs/ARCHITECTURE.md the design options, with evidence, and the bring-up plan
 docs/SOURCES.md      the reference sources, each pinned to a release tag or a commit
 docs/SETUP.md        what a RenkuOS machine for this work needs
 docs/research/       one note per research question, with its sources
