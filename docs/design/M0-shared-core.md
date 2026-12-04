@@ -512,8 +512,11 @@ descriptors (S5), which come later.
     No panic. The machine stayed up, with ssh and Wi-Fi working throughout (a DHCP renewal
     during the run succeeded). The add-on unloaded cleanly when it was removed.
   - **Seen by:** the agent, over ssh, in the programs' output and the syslog. The person at
-    the machine was asked to watch the screen from run 1's second phase; what they saw is
-    to be added.
+    the machine watched its screen from run 1's second phase to the end, with the Pulse CPU
+    monitor open: the screen stayed normal throughout.
+  - **The load:** all 12 CPU threads busy for about 14 minutes in seven 2-minute blocks. CPU
+    temperature was not read: RenkuOS showed no sensor for it. Later load tests are kept as
+    short as their purpose needs (AGENTS.md §6).
   - **Not tested:** floating point in an interrupt handler (not allowed by the design);
     AVX state (the workload uses SSE2 and x87 only); NVIDIA's machine.
 
@@ -673,7 +676,8 @@ could hang the machine: P2's register access, and P4's load.
 
 ## 12. Not verified
 
-- **Nothing here is built or run.** P2, P4 and the gate are designs.
+- **The module is not built or run yet.** P2 (§8) and P4 (§7) ran as separate probes on
+  hrev60072+1745; the gate is a design.
 - **The non-shared device-mapping case of §6.2** was read in the source, not run. The test only
   checks the shared case, which is the one used.
 - **The nightly-to-commit mapping** (§11) is by commit count and build date.

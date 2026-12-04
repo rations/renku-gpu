@@ -82,5 +82,7 @@ After building, check that:
 2. Run `run-p4.sh <path to p4_load> <seconds> 0 <dir>`. With `1` in place of `0`, the hostile
    programs also unmask invalid and divide-by-zero. Then a leak would panic the kernel, rather
    than give a wrong result.
+   Every CPU thread is busy for the whole phase. The script refuses more than 120 s; pause
+   between phases. The 2026-12-04 run used 120 s phases, seven blocks in about 14 minutes.
 3. Read the lines starting `p4_fpu:` in the syslog.
 4. Remove both files from `$D`. With no device open, the add-on is unloaded.

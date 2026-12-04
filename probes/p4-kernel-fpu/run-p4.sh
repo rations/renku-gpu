@@ -20,6 +20,15 @@ SECS=$2
 UNMASK=$3
 OUT=$4
 
+# Keep the load short: every CPU thread is busy for the whole run (AGENTS.md §6).
+case "$SECS" in
+	''|*[!0-9]*) echo "seconds must be a number" >&2; exit 2 ;;
+esac
+if [ "$SECS" -gt 120 ]; then
+	echo "at most 120 s per phase; pause between phases" >&2
+	exit 2
+fi
+
 mkdir -p "$OUT" || exit 2
 cd "$OUT" || exit 2
 

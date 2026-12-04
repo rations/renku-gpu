@@ -91,6 +91,14 @@ and a deadline conflict, the rule wins.
     can open a password window and wait for someone;
   - **check which OS is running** (`uname -a`) before a command, when the machine also boots
     another OS (SETUP.md, *A machine with another operating system*).
+- **Don't wear out or overheat the hardware.** Test machines can't be replaced. So:
+  - a load test runs only as long, and as hard, as its purpose needs, in short phases with
+    pauses between;
+  - temperatures are read during the test where the system can read them. Where it can't,
+    say so, and keep the load short;
+  - GPU tests never raise clocks, voltages, power limits or fan curves, and never take
+    over the card's own thermal protection;
+  - when asking to run a test, say how hard and for how long it loads the machine.
 - **Root on another OS is the person's.** Commands that need `sudo` there are given to them to
   run, not typed by an agent.
 
