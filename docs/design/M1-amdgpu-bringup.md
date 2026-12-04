@@ -225,7 +225,7 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
     inline helpers that only touch data (lists, `kref`, atomics on the compiler's
     `__atomic` builtins, barriers). They never include a RenkuOS header. Where a type holds a
     RenkuOS object, a mutex for example, it holds storage of a fixed size and alignment.
-  - **The RenkuOS side:** C files that include RenkuOS's headers and no Linux header. They
+  - **The RenkuOS side:** C and C++ files that include RenkuOS's headers and no Linux header. They
     implement what touches the kernel: locks, waits, threads, timers, memory, PCI,
     interrupts, firmware. They are called through functions with C linkage.
   - **A bridge header** that includes neither side's headers. It gives each shared size and
@@ -576,6 +576,32 @@ and handles start at M2 and M3.
 - the temperature reads (§6.2);
 - what the person saw on the screen;
 - that the remove ran, and what the next boot showed.
+
+**Host tests of the layer's Linux side** (dev tree `tests/host/`, `make run`) check its
+logic on a host's threads. A harness stands in for the RenkuOS side with pthreads, under
+the same contract. So they say nothing about the layer on RenkuOS; part 2 tests that.
+
+- **`ww_mutex`** (§3.7). The scenarios are those of Linux's
+  `kernel/locking/test-ww_mutex.c:124-580`, written here:
+  - one context locking a lock twice;
+  - ABBA with and without backing off;
+  - cycles of 2 to 8 threads;
+  - stress in order, reordered, and on one lock, 6 threads on 16 locks, each lock
+    checked for two holders at once.
+
+  Then the rules §3.7 names, each for both classes:
+  - who dies in wait-die;
+  - wound-wait's wound, seen at the next contended lock and not at an uncontended one,
+    and waking a wounded holder asleep on another lock;
+  - a holder without a context makes nobody die;
+  - trylock records the context;
+  - `-EINTR` from an interruptible wait only.
+
+  **Result, 2026-12-05, on the desktop host (x86_64 Linux, GCC 14):** 4 runs of about
+  45 million checks each, 0 failures. Three deliberately broken variants were each caught:
+  - no death on a wound: wound-wait ABBA hangs, ended by the test's time limit;
+  - trylock not recording the context: the two-lock test fails;
+  - dying with no locks held: the stress test fails.
 
 ## 10. Parts, and what the person decides
 
