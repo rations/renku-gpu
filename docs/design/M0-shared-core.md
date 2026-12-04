@@ -468,6 +468,49 @@ descriptors (S5), which come later.
 - **The numbers are a choice made when the module is written.** radeon_hd allows 16,384
   mappings and 256 MiB of GTT per client (R5 §2, §3.3). They are recorded with the pull request.
 
+### 6.5 As built (part 3)
+
+Settled while writing the module's third part, at `ba6f37a4`:
+
+- **The interface:** `map_area(client, kernelArea, protection, &address, &area, &mapping)`,
+  `map_physical(client, physical, size, memoryType, protection, &address, &area, &mapping)`,
+  `unmap(client, mapping)`, and `client_set_limits(client, maxMappings, maxBytes)`. The
+  area is returned as well as the address, for the driver to pass to the program, as
+  radeon_hd does (`render_node.cpp:1570-1572`).
+- **Protection** is `B_READ_AREA`, with or without `B_WRITE_AREA`, and nothing else
+  (`B_BAD_VALUE`). The module adds `B_KERNEL_AREA`, and for physical ranges
+  `B_SHARED_AREA`.
+- **Into the calling team only.** Both map calls run `client_check` first, so a mapping is
+  always made in the client's own team, never through a passed or inherited descriptor.
+- **`map_area` takes only a kernel area.** `get_area_info` must name the kernel team
+  (`team_get_kernel_team_id`), so a driver bug can't clone one program's area into another.
+- **`map_physical` requires a named memory type:** uncached, write-combining,
+  write-through or write-back. With none, `vm_map_physical_memory` picks uncached unless an
+  existing range overrides it (`vm.cpp:2012-2017`).
+- **A mapping of RAM must use the RAM's own type, write-back.** Every physical mapping
+  registers a memory-type range (`src/system/kernel/arch/x86/arch_vm.cpp:835-840`).
+  - **A different type over a range of another type is refused,** and on a `KDEBUG` kernel
+    it panics (`:592-597`). The kernel registers all RAM as write-back at boot (`:776-777`).
+  - **Write-back ranges take no MTRR.** They are the default type and are skipped
+    (`:495-497`). A write-back range inside write-back RAM merges with it (`:421-430`).
+  - **Each mapping and unmapping still calls `set_mtrrs()`,** which rewrites the same MTRRs
+    on every CPU, as every write-combined frame buffer mapping already does.
+- **Limits:**
+  - by default 16,384 mappings, radeon_hd's number (§6.4), and 64 GiB per client;
+  - a driver sets its own in its open hook, from the card's memory sizes;
+  - at a limit, mappings whose area is gone (after `exec()`) are forgotten first, so they
+    don't count;
+  - past a limit: `B_NO_MEMORY`.
+- **Close and free both delete what is left.** Close sets the closed flag under the
+  client's lock, and the map calls check it under the same lock, so no mapping is added
+  after close. Free deletes any mapping an ioctl made before the close.
+- **A stale mapping can't delete another area.** `vm_delete_area(team, area, true)` deletes
+  only an area in that team's address space
+  (`src/system/kernel/vm/VMAddressSpaceLocking.cpp:273-284`), and the module first checks
+  the area's team, address and size.
+- **The calls used:** `vm_clone_area`, `vm_map_physical_memory` and `vm_delete_area`, which
+  radeon_hd already calls. The built module imports them from the kernel (`nm -u`).
+
 ## 7. Floating point in the kernel (P4)
 
 - **amdgpu's display code needs it** (R8 §4). Linux brackets it with
@@ -681,6 +724,37 @@ and what was seen (AGENTS.md §5).
   without it;
 - killing a probe while another thread of it is inside an ioctl.
 
+**Third part, mappings (built, not run yet):**
+- **What is built:** §6.5. The test driver gains buffers per descriptor:
+  - system memory: a `B_FULL_LOCK` kernel area, mapped with `map_area`;
+  - "device" memory: a `B_CONTIGUOUS` kernel area, mapped with `map_physical` as write-back,
+    the type of the kernel's own mapping. It stands in for VRAM; the GPU is not used.
+
+  Ops create, map, unmap, free, read and write a value from the kernel side, and set the
+  limits.
+- **What the probe checks** (26 checks, run with all of part 1's and part 2's):
+  - for both kinds:
+    - the program's writes reach the kernel, and the kernel's reach the program;
+    - the area is the team's, `B_KERNEL_AREA`, not executable or cloneable;
+    - the program can't clone, delete, reprotect, resize, `munmap` or `mprotect` it;
+    - unmapping deletes it;
+    - a read-only mapping reads, and a write faults, caught in the program;
+  - bad sizes and kinds, every protection but read and read-write, mapping twice, unmapping
+    twice, offsets outside the buffer, unknown and freed handles, another descriptor's
+    handle, wrong lengths and NULL;
+  - the count limit and the size limit, for both kinds;
+  - close: the areas are gone;
+  - C9: the parent frees both kinds after `fork()`, then fills fresh memory of both kinds.
+    The child must still read the old system memory, and its device mapping must fault;
+  - the gate: a child maps both kinds, writes and reads back, and is killed. Its client and
+    mappings must be freed;
+  - `exec()`: the area is gone in the new image, the descriptor still unmaps and maps.
+- **Not covered:**
+  - transferring a mapping (`_kern_transfer_area` is a private call; the refusal is read
+    at `vm.cpp:5630-5632`);
+  - the non-shared device case of §6.2, which the module never creates;
+  - real VRAM through a BAR, which waits for a driver (M1).
+
 **"Disable user add-ons"** (§3.3) needs a boot from the boot menu by the person at the machine,
 so it is asked for separately, or recorded as not tested.
 
@@ -811,8 +885,8 @@ could hang the machine: P2's register access, and P4's load.
 
 ## 12. Not verified
 
-- **The module's mappings (§6) are not built yet.** Its first two parts, clients and
-  firmware loading, ran (§10).
+- **The module's mappings (§6) are built, not run yet** (§6.5, §10). Its first two parts,
+  clients and firmware loading, ran (§10).
 - **The non-shared device-mapping case of §6.2** was read in the source, not run. The test only
   checks the shared case, which is the one used.
 - **The nightly-to-commit mapping** (§11) is by commit count and build date.
