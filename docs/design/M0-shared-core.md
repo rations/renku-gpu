@@ -655,7 +655,22 @@ could hang the machine: P2's register access, and P4's load.
 - **Building one component on RenkuOS:** `configure --target-arch …` uses the installed
   compiler (`ReadMe.Compiling.md:145-149`), and `jam -q <target>` builds one add-on
   (`:217-235`). This is done on the build machine (`RENKU_BUILD_HOST`), in a dev tree, never
-  in the reference clone. Not tried yet.
+  in the reference clone.
+- **Use the nightly's compiler, GCC 13.3 (tried 2026-12-04, at `ba6f37a4`):**
+  - The +1826 nightly's `libroot.so` and `radeon_hd` say `GCC: … 13.3.0` in their `.comment`
+    section. The kernel has no such section.
+  - With `--target-arch x86_64` and the installed GCC 15.3 (from HaikuPorts), the kernel's
+    `src/system/kernel/slab/Slab.cpp:366` fails: GCC 15 warns `-Wformat-overflow`, and the
+    kernel is built with `-Werror` (`build/jam/ArchitectureRules:792`).
+  - The Renku repository's `gcc-13.3.0_2023_08_10-6` package was unpacked into a private
+    folder with `package extract`, not installed, so the build machine's own compiler stays
+    as it is. Then `configure --cross-tools-prefix <folder>/x86_64-unknown-haiku-` was run,
+    with links to that GCC and to the installed binutils (2.46.1).
+  - `jam -q radeon_hd` then built cleanly. Its `.text`, `.rodata`, `.data` and `.bss` sizes
+    equal the nightly's `radeon_hd`. The label differs: the nightly says `GCC: (GNU) 13.3.0`,
+    this build `GCC: (2023_08_10) 13.3.0`.
+  - The package's sha256 is recorded locally. It was fetched over HTTPS from the repository;
+    the repository's own checksum for it was not read.
 - **The nightly's commit is found from its version:**
   - nightly `hrev60072+N` is N commits after tag `hrev60072` (`2ffb9aef`) on `main`;
   - on 2026-12-04 the test machine ran `+1680`, which is `2b9cf5a1` (2026-12-01 23:05 UTC,
