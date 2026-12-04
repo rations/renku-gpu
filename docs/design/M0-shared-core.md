@@ -248,6 +248,49 @@ before M9.
 
 A missing optional file logs nothing (Linux's `FW_OPT_NO_WARN`, `main.c:554-562`).
 
+### 3.7 As built (part 2)
+
+Settled while writing the module's second part, at `ba6f37a4`:
+
+- **The interface:** `request_firmware(name, flags, &firmware)` hands out a
+  `const gpu_firmware*` (data, size, SHA-256); `release_firmware()` frees it. The one flag is
+  `GPU_FIRMWARE_OPTIONAL`. The ceiling is `GPU_FIRMWARE_MAX_SIZE`, 128 MiB (§3.4).
+- **A refused file doesn't end the search.** Linux logs a failed read and tries the next
+  folder (`linux-7.3/drivers/base/firmware_loader/main.c:554-565`); a path too long for a
+  folder ends the search (`:533-536`). The module does the same. A bad file in a user folder
+  therefore falls through to the system's file, and the log shows the refusal. If no folder
+  has a usable file, the first refusal is returned, otherwise `B_ENTRY_NOT_FOUND`.
+- **Refusals are logged even for an optional file.** Only a missing file is silent (§3.6).
+  Linux's `FW_OPT_NO_WARN` silences both (`main.c:554-562`); a FIFO or device node in a
+  firmware folder is unusual enough to be worth a line.
+- **Return codes:** a bad name, an unknown flag: `B_BAD_VALUE`; not a regular file:
+  `B_BAD_TYPE`; empty: `B_BAD_DATA`; over the ceiling: `B_FILE_TOO_LARGE`; a different node
+  at `fstat` than at `stat`: `B_BUSY`; a short read: `B_IO_ERROR`; path too long:
+  `B_NAME_TOO_LONG`.
+- **The calls used** are those other drivers already make from the kernel:
+  - `find_directory` (brcmfmac, `src/add-ons/kernel/drivers/network/wlan/brcmfmac/brcmf.cpp:1127`);
+  - `open`, `fstat` and `read` (radeon_hd, `gfx8/Gpu.cpp:153-181`).
+
+  `stat` is the same `kernel_lib_posix.o` file as `fstat` (`src/system/kernel/lib/Jamfile`,
+  `stat.c`; `src/system/libroot/posix/sys/stat.c:29-49`). The built module imports
+  `stat@KERNEL_1_ALPHA1`, `fstat@KERNEL_1_ALPHA1` and `find_directory@KERNEL_1_ALPHA5`. The
+  hrev60072+1826 kernel exports all three at those versions (`readelf --dyn-syms`).
+- **In kernel mode, `find_directory` puts the user folders under `/boot/home`.**
+  `get_user_home_path` skips the password database and `HOME` in the kernel
+  (`src/system/libroot/os/find_directory.cpp:236-264`).
+- **The safe-mode check** is `get_safemode_boolean(B_SAFEMODE_DISABLE_USER_ADD_ONS, false)`,
+  as add-ons already call it (`src/add-ons/kernel/generic/bios/bios.cpp:354`).
+- **Read-only memory works against the kernel itself.** The kernel's `set_area_protection`
+  passes `kernel = true` (`src/system/kernel/vm/vm.cpp:5604-5608`), which is allowed on
+  kernel areas (`:3188-3197`), and rewrites the mappings with `ProtectArea` (`:3311-3329`).
+  CR0.WP is set on every CPU (`src/system/kernel/arch/x86/arch_cpu.cpp:1422-1424`), so a
+  kernel write to a read-only page faults.
+- **SHA-256:** libroot's `SHA256.cpp` is built into the module with `SEARCH on
+  [ FGristFiles SHA256.cpp ]`, as libppp builds another folder's file
+  (`src/add-ons/kernel/network/ppp/shared/libppp/Jamfile:22`). No other kernel add-on builds
+  it in yet. It is integer code, and the module stays `-mgeneral-regs-only`: the only x87 or
+  SSE instructions in the built module are `fpu_begin`'s and `fpu_end`'s (`objdump -d`).
+
 ## 4. Device nodes and the common first ioctl
 
 - **Render nodes: `/dev/gpu/<driver>/<n>`,** as radeon_hd publishes them
@@ -674,6 +717,34 @@ so it is asked for separately, or recorded as not tested.
 - **Not tested yet:** firmware loading and mappings (not written yet); `fpu_begin`/`fpu_end`
   through the module (the same code as P4, run there); "Disable user add-ons".
 
+**Second part, firmware loading (built, not run yet):**
+- **What is built:** `request_firmware`/`release_firmware` (§3.7). The test driver gains
+  `M0TEST_FIRMWARE`, which loads a file and reports its size, SHA-256 and area protection,
+  never its contents. Built at `ba6f37a4` with GCC 13.3.
+- **The gate's file:** `amdgpu/psp_14_0_2_ta.bin` from linux-firmware-20261124 (R3 §2.3),
+  278,764 bytes, SHA-256 `21b8898e…c3b1bddd`. Its size is not a whole number of pages.
+- **What the probe checks** (25 checks, 27 with the real file):
+  - the real file's size and SHA-256, and that its memory is kernel read-only and not
+    cloneable;
+  - two made-up files, whose SHA-256 was worked out separately: one in each non-packaged
+    folder, the same name in both (the user's comes first), a link to a file, a `.`
+    component;
+  - names: empty, `..` in every position, absolute: `B_BAD_VALUE`. Names that only
+    contain `..` (`..x`, `x..`) are looked up;
+  - an unterminated name, a name too long for the path, a missing file (plain and optional),
+    an unknown flag;
+  - a folder, a FIFO (answered at once), a link to `/dev/zero`, an empty file, a file one byte
+    over 128 MiB;
+  - a FIFO in the user's folder with a good file in the system's: the system's is loaded. A
+    FIFO and an empty file: the first refusal;
+  - wrong lengths and NULL; and no firmware left loaded at the end.
+- **Not covered by the probe:**
+  - the two packaged folders, which only a package fills; the system's has no `amdgpu/`
+    files on the test machine;
+  - a file exactly at the ceiling, which would put 128 MiB in kernel memory;
+  - a file replaced between `stat` and `open` (`B_BUSY`), which needs a race;
+  - "Disable user add-ons".
+
 **Before each step on the test machine:** `uname -a`; the pkgman rollback state is noted;
 every add-on is installed non-packaged (AGENTS.md §6). The person is told before anything that
 could hang the machine: P2's register access, and P4's load.
@@ -722,8 +793,8 @@ could hang the machine: P2's register access, and P4's load.
 
 ## 12. Not verified
 
-- **The module is not built or run yet.** P2 (§8) and P4 (§7) ran as separate probes on
-  hrev60072+1745; the gate is a design.
+- **The module's mappings (§6) are not built yet.** Its first part ran (§10); firmware
+  loading is built and waits for its run.
 - **The non-shared device-mapping case of §6.2** was read in the source, not run. The test only
   checks the shared case, which is the one used.
 - **The nightly-to-commit mapping** (§11) is by commit count and build date.
