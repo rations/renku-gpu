@@ -717,13 +717,13 @@ so it is asked for separately, or recorded as not tested.
 - **Not tested yet:** firmware loading and mappings (not written yet); `fpu_begin`/`fpu_end`
   through the module (the same code as P4, run there); "Disable user add-ons".
 
-**Second part, firmware loading (built, not run yet):**
+**Second part, firmware loading, run 2026-12-04 (done):**
 - **What is built:** `request_firmware`/`release_firmware` (§3.7). The test driver gains
   `M0TEST_FIRMWARE`, which loads a file and reports its size, SHA-256 and area protection,
   never its contents. Built at `ba6f37a4` with GCC 13.3.
 - **The gate's file:** `amdgpu/psp_14_0_2_ta.bin` from linux-firmware-20261124 (R3 §2.3),
   278,764 bytes, SHA-256 `21b8898e…c3b1bddd`. Its size is not a whole number of pages.
-- **What the probe checks** (25 checks, 27 with the real file):
+- **What the probe checks** (22 checks, 24 with the real file, after part 1's 27):
   - the real file's size and SHA-256, and that its memory is kernel read-only and not
     cloneable;
   - two made-up files, whose SHA-256 was worked out separately: one in each non-packaged
@@ -744,6 +744,24 @@ so it is asked for separately, or recorded as not tested.
   - a file exactly at the ceiling, which would put 128 MiB in kernel memory;
   - a file replaced between `stat` and `open` (`B_BUSY`), which needs a race;
   - "Disable user add-ons".
+- **The run:** the module, the test driver and the probe at `ba6f37a4` (GCC 13.3), installed
+  non-packaged on the RX 9060 XT machine at hrev60072+1826. The real file was put in the
+  user's non-packaged firmware folder. Three runs, 10 s apart.
+- **Result: 51 of 51 in each run,** part 1's 27 and the 24 firmware checks. Each run loaded
+  the real file at 278,764 bytes with SHA-256 `21b8898e…c3b1bddd`, the same as `sha256sum` of
+  the pinned file, in memory with protection `0x10` (`B_KERNEL_READ_AREA` only).
+- **Syslog:**
+  - each run logged every load (path, size, SHA-256) and every refusal;
+  - the missing optional file logged nothing, the missing plain one "not found";
+  - the same three handled `user_memcpy` faults per run as in part 1, from its bad-pointer
+    checks, and 7 "client … freed" lines;
+  - no panic. The driver and the module unloaded on removal; the module logged no clients or
+    firmware left.
+- **Seen by:** the agent, over ssh, in the probe's output and the syslog. The person was asked
+  to watch the screen during the run.
+- **Load:** the GPU was not touched. Each run wrote one 128 MiB file and deleted it; the
+  runs took a few seconds each.
+- **Afterwards** every file the test added was removed.
 
 **Before each step on the test machine:** `uname -a`; the pkgman rollback state is noted;
 every add-on is installed non-packaged (AGENTS.md §6). The person is told before anything that
@@ -793,8 +811,8 @@ could hang the machine: P2's register access, and P4's load.
 
 ## 12. Not verified
 
-- **The module's mappings (§6) are not built yet.** Its first part ran (§10); firmware
-  loading is built and waits for its run.
+- **The module's mappings (§6) are not built yet.** Its first two parts, clients and
+  firmware loading, ran (§10).
 - **The non-shared device-mapping case of §6.2** was read in the source, not run. The test only
   checks the shared case, which is the one used.
 - **The nightly-to-commit mapping** (§11) is by commit count and build date.
