@@ -155,7 +155,7 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | Linux service | On RenkuOS | Source |
 |---|---|---|
 | spinlocks, `spin_lock_irqsave` | `spinlock` with interrupts disabled | R4 §5 |
-| mutexes, rw semaphores, `ww_mutex` | `mutex`, `rw_lock`; `ww_mutex` from OpenBSD's | *to design in part 1* |
+| mutexes, rw semaphores, `ww_mutex` | `mutex`, `rw_lock`; `ww_mutex` the layer's own, from Linux's rules | §3.7; rw semaphores *to design in part 1* |
 | wait queues, completions | `ConditionVariable` | R4 §5 |
 | `jiffies`, ktime, sleeps | `system_time()`, `snooze` | *to cite in part 1* |
 | timers, hrtimers | `add_timer`, `cancel_timer` | R4 §5 |
@@ -249,10 +249,23 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   rule is the same.
 - **A mutex is never taken with interrupts disabled.** `_mutex_lock` panics if it is,
   outside kernel start-up (`src/system/kernel/locks/lock.cpp:1030-1031`).
-- **Both are valid when filled with zeros.** `B_SPINLOCK_INITIALIZER` is `{ 0 }`, or all
-  zeros in the contention-debugging build (`headers/os/drivers/KernelExport.h:20-44`).
-  `MUTEX_INITIALIZER` is `{ name, NULL, B_SPINLOCK_INITIALIZER, 0, 0 }`
-  (`headers/private/kernel/lock.h:100-101`), so a zeroed mutex is unlocked and unnamed.
+- **A spinlock is valid when filled with zeros.** `B_SPINLOCK_INITIALIZER` is `{ 0 }`, or
+  all zeros in the contention-debugging build (`headers/os/drivers/KernelExport.h:20-44`).
+- **A zeroed mutex is not safe on a `KDEBUG` kernel.** `MUTEX_INITIALIZER` is
+  `{ name, NULL, B_SPINLOCK_INITIALIZER, 0, 0 }` (`headers/private/kernel/lock.h:100-101`),
+  so under `KDEBUG` its holder is 0. `_mutex_lock` takes a holder of 0 or -1 as free
+  (`lock.cpp:1048-1049`). But `mutex_trylock` (`:1243-1250`) and
+  `_mutex_lock_with_timeout` panic on a holder of 0, "using uninitialized lock". Only
+  `mutex_init_etc` sets the holder to -1 (`:907-908`). So a mutex filled with zeros panics
+  if a trylock comes first.
+  - **The test kernel is a `KDEBUG` kernel.** The build's default is `KDEBUG_LEVEL` 2,
+    which sets `KDEBUG` (`build/config_headers/kernel_debug_config.h:12-25`). Only arm64
+    nightlies lower it (`build/jam/DefaultBuildProfiles:147-151`). The RX 9060 XT machine's
+    kernel (hrev60072+1826) contains the `_mutex_trylock(): using uninitialized lock`
+    message, read with `strings` on 2026-12-05. That message is only compiled under
+    `KDEBUG`.
+  - **To raise with RenkuOS:** the static initialiser and the debug trylock disagree. That
+    is RenkuOS's to fix. The layer doesn't depend on a fix.
 - **A mutex has the same size with and without `KDEBUG`:** an `int32` holder or count in
   the same place (`lock.h:21-30`). Its inline fast path differs, so the layer's RenkuOS
   side is built with the kernel's own debug configuration, as M0's module is.
@@ -272,13 +285,92 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   count. Linux code never sleeps while holding a spinlock, so interrupts are off only as
   long as Linux would have preemption off.
 - **A Linux `mutex` is a RenkuOS `mutex`,** in storage of fixed size inside the Linux
-  structure. `DEFINE_MUTEX` and `mutex_init` give zeroed storage, which is RenkuOS's
-  initialiser. The bridge header fixes the size, and both sides check it.
-- **`ww_mutex`,** the wound-wait mutex that TTM and `drm_exec` use to lock many buffers
-  without deadlock: from OpenBSD's implementation, BSD-2-Clause (Michael Neumann,
-  `openbsd-src/sys/dev/pci/drm/include/linux/ww_mutex.h:1-25`), on the layer's mutex and
-  wait primitives. It is checked against Linux 7.3's `-EDEADLK` and `-EALREADY` rules
-  before use.
+  structure. The bridge header fixes the size, and both sides check it.
+  - `mutex_init` calls RenkuOS's `mutex_init`.
+  - `DEFINE_MUTEX` and `__MUTEX_INITIALIZER` can't run code, so they fill the storage with
+    the state `mutex_init_etc` leaves: zeros, except the holder (`KDEBUG`) or count field.
+    That field's offset, and the value `mutex_init_etc` gives it (-1 under `KDEBUG`, 0
+    without), come from the bridge header. The RenkuOS side checks both with
+    `_Static_assert` against `offsetof(mutex, holder)` or `count`, and checks that the
+    kernel's `KDEBUG` matches the one the Linux side was built for. The name stays `NULL`,
+    as in `MUTEX_INITIALIZER(NULL)`.
+  - `__mutex_init` takes Linux's three arguments (`linux-7.3/include/linux/mutex.h:60-76`),
+    and ignores the lock class.
+- **`ww_mutex`,** the mutex that DRM and TTM use to lock many objects without deadlock.
+  Both of Linux's algorithms are used: `dma-resv`'s `reservation_ww_class` is wait-die
+  (`DEFINE_WD_CLASS`, `drivers/dma-buf/dma-resv.c:57`), and the modeset locks'
+  `crtc_ww_class` is wound-wait (`DEFINE_WW_CLASS`, `drivers/gpu/drm/drm_modeset_lock.c:81`).
+  - **Not OpenBSD's.** Its version (BSD-2-Clause, Michael Neumann,
+    `openbsd-src/sys/dev/pci/drm/include/linux/ww_mutex.h`) differs from Linux 7.3:
+    - its two class macros are the same (`:61-71`), so wound-wait is never used;
+    - `-EALREADY` is decided by the process (`:152`), not by the acquire context
+      (Linux: `kernel/locking/mutex.c:628-630`);
+    - a holder without a context makes every locker with one get `-EDEADLK` (`:175-198`).
+      Linux returns `-EDEADLK` only to a context that already holds locks
+      (`kernel/locking/ww_mutex.h:475-490`);
+    - `ww_mutex_trylock` never records the context (`:115-119`), so
+      `dma_resv_locking_ctx` (`include/linux/dma-resv.h:450-453`) would read `NULL`.
+
+    So the layer writes its own, from Linux 7.3's rules. A wrong deadlock rule fails
+    quietly, as a hang or as a buffer used under two owners.
+  - **Linux's rules, which the layer follows:**
+    - **The lock and the waiters.** `__mutex_lock_common` (`mutex.c:608-814`), with
+      `__ww_mutex_add_waiter`, `__ww_mutex_check_kill`, `__ww_mutex_check_waiters`, `__ww_mutex_die`
+      and `__ww_mutex_wound` (`kernel/locking/ww_mutex.h:311-623`).
+    - **Ordering.** `__ww_ctx_less` compares stamps only (`:262-301`; the priority part is
+      `PREEMPT_RT`'s).
+    - **Trylock.** `ww_mutex_trylock` (`mutex.c:845-866`) never returns `-EALREADY`.
+    - **The rest.** `ww_acquire_init`, `done` and `fini` follow `include/linux/ww_mutex.h:143-221`
+      with `DEBUG_WW_MUTEXES` and `DEBUG_LOCK_ALLOC` off, as in Linux's own build
+      (port-config.tsv). The debug-only fields are left out.
+  - **Callers hold spinlocks.** TTM's LRU walk calls `dma_resv_trylock` and
+    `dma_resv_unlock` with `lru_lock` held (`drivers/gpu/drm/ttm/ttm_bo_util.c:985-1008`).
+    In the layer, a spinlock means interrupts are off, and a RenkuOS mutex can't be locked
+    then. So:
+    - **One layer spinlock guards all `ww_mutex` state:** each lock's context, each
+      lock's waiter list, each context's counts. A wound reaches a context that may be
+      waiting on another lock, which a per-lock spinlock would not cover. Linux expects
+      little contention here (`Documentation/locking/ww-mutex-design.rst:360-362`).
+    - **`base` is a RenkuOS mutex that is only ever trylocked and unlocked,** under that
+      spinlock. Neither blocks, and both run with interrupts off: they take the mutex's
+      own spinlock with `InterruptsSpinLocker` (`lock.cpp:1095-1133`, `:1239-1254`). So
+      `mutex_is_locked(&ww->base)` stays true. On a `KDEBUG` kernel RenkuOS still panics
+      on an unlock by a thread that isn't the holder (`:1099-1106`).
+  - **Waiting** uses the layer's wait primitive (below). Each waiter has its own condition
+    variable, so a wake reaches one thread, as Linux's `wake_q_add` does. The waiter arms
+    it under the spinlock, drops the spinlock, then sleeps. Every state change happens
+    under the spinlock, and a waker wakes only armed waiters. A waiter re-checks the lock
+    and its kill condition each time it wakes, so no wake is lost.
+  - **Who is woken, as in Linux:**
+    - **On unlock:** the lock's first waiter (`mutex.c:1057`). A newcomer may take the lock
+      first, as Linux's fast path allows.
+    - **When a waiter joins:** younger wait-die waiters that hold locks, so that they back off.
+    - **When a wound-wait holder is wounded:** the holder, if it is waiting on another
+      `ww_mutex`. The context records the waiter it is sleeping in.
+  - **Two layer fields Linux doesn't have:**
+    - `struct ww_mutex` holds its waiter list, where Linux keeps it in the mutex;
+    - `struct ww_acquire_ctx` holds the waiter it sleeps in.
+
+    No imported code depends on either structure's size. `ww_mutex_init` is the only
+    initialiser, as in Linux (`include/linux/ww_mutex.h:98-108`).
+  - **`ctx->task`** is kept but set to `NULL`. Only `PREEMPT_RT`'s priority order reads it
+    (`kernel/locking/ww_mutex.h:270-297`), and no imported file does.
+  - **The `_interruptible` forms can be interrupted,** unlike the layer's
+    `mutex_lock_interruptible`. A pending signal ends the wait with `-EINTR`, as in Linux:
+    the waiter sleeps with `B_CAN_INTERRUPT`, which RenkuOS checks before blocking
+    (`headers/private/kernel/thread.h:194-201`, `src/system/kernel/thread.cpp:3083-3090`).
+- **The wait primitive,** for `ww_mutex` now and for wait queues and completions later. It
+  is a RenkuOS `ConditionVariable` and a `ConditionVariableEntry`, in storage whose size
+  the bridge header fixes.
+  - `arm` builds the entry, and adds it with `ConditionVariable::Add`.
+  - `sleep` runs `ConditionVariableEntry::Wait`, interruptible or not.
+  - `wake` runs `NotifyAll`.
+
+  This follows the same order as `ConditionVariable::Wait(mutex*)`
+  (`src/system/kernel/condition_variable.cpp:305-313`), with the layer's spinlock in place
+  of the mutex. `Wait` panics on a `KDEBUG` kernel if interrupts are off
+  (`condition_variable.cpp:167-172`). So `sleep` is only called after the spinlock is
+  dropped.
 
 ## 4. The driver on RenkuOS
 
@@ -518,6 +610,8 @@ and handles start at M2 and M3.
 - Whether the card comes back cleanly after a reboot without amdgpu's shutdown hook (§4.2).
 - Whether each configuration option turned off in §2 leaves amdgpu what it needs.
 - OpenBSD's `dma_fence` against Linux 7.3's, call by call (§3.3).
+- The layer's `ww_mutex` under contention (§3.7). Its rules are read from Linux, but none
+  has run.
 
 ## Licences of the sources drawn on
 
