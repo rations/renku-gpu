@@ -71,7 +71,8 @@ Sources are as pinned in [SOURCES.md](SOURCES.md), on 2026-12-03.
   - for AMD, a native driver in the style of idumych's render node.
 - **K3. New native drivers.**
   - For NVIDIA, a client of the GSP firmware, which does most of the GPU's management on
-    Turing and newer. nouveau's GSP code is the reference.
+    Turing and newer, written from NVIDIA's own released code: the GSP interface headers in
+    open-gpu-kernel-modules (`src/nvidia/inc/kernel/gpu/gsp/`), not nouveau.
   - For AMD, a native bring-up of the card's firmware engines (PSP, SMU, MES and the others
     RDNA 4 needs).
 
@@ -82,6 +83,34 @@ Sources are as pinned in [SOURCES.md](SOURCES.md), on 2026-12-03.
   releases easily.
 - **U2. RenkuOS's own interfaces,** with a Mesa back end (winsys) per driver. These are
   changes to Mesa that must be carried forward with every release.
+
+**NVIDIA without nouveau (the user's direction, 2026-12-04).** Linux's nouveau is not the
+way for NVIDIA. Neither its kernel driver nor its uapi is used; the driver is built from what
+NVIDIA has released. That leaves K2 or K3 for NVIDIA, and U2 for NVK:
+- **What NVIDIA has released:**
+  - open-gpu-kernel-modules is MIT, except when linked into a Linux module
+    (`open-gpu-kernel-modules-620.85.02/COPYING:2-26`);
+  - it supports the RTX 4060, `2882` (`README.md:928`);
+  - its OS-agnostic RM is under `src/`, apart from the Linux layer `kernel-open/`
+    (`README.md:155-164`);
+  - its client interface is RM alloc, control and free (`NV_ESC_RM_*`,
+    `src/nvidia/arch/nvalloc/unix/include/nv_escape.h:33-35`), with the class and control
+    headers in `src/common/sdk/nvidia/inc/`;
+  - NVK already writes its GPU commands with NVIDIA's class headers
+    (`mesa-26.3.1/src/nouveau/headers/nvidia/classes/`, 129 files).
+- **The GSP firmware is NVIDIA's binary on every route.** The RM must load the GSP firmware
+  of its own release (`README.md:18-20`), from `nvidia/<version>/gsp_ga10x.bin`; Ada uses
+  the GA10x file (`kernel-open/nvidia/nv.c:27`, `kernel-open/common/inc/nv-firmware.h:103-108`).
+  linux-firmware has only the 535.113.01 and 570.144 GSP builds, which are taken from NVIDIA's
+  `.run` (`linux-firmware-20261124/WHENCE:6428`, `:6463`), so 620.85.02's comes from NVIDIA's
+  driver package. Its licence is "Redistributable. See LICENCE.nvidia" (`WHENCE:6486-6487`).
+- **NVK reaches the kernel only through nouveau.** Mesa 26.3.1's `nvkmd` has a single back
+  end, `src/nouveau/vulkan/nvkmd/nouveau` (R1 §2). Without nouveau, NVK needs a new `nvkmd`
+  back end, for example over the RM's alloc and control calls. That is U2 for NVIDIA.
+- **Nova does the same in Linux** (`linux-7.3/drivers/gpu/nova-core`): it is a GSP client whose
+  bindings come from the r570.144 headers (`gsp/fw.rs:5-8`), and it cites OpenRM for hardware
+  behaviour (`regs.rs:137`, `falcon/hal/ga102.rs:165`). It is GPL-2.0, so it is useful for
+  how-to but not for code.
 
 The two sides are mostly independent: K2 or K3 can still offer U1's interfaces. What is shared
 between vendors is part of the question (R5).
@@ -128,9 +157,14 @@ the pinned clones.
     PRIME and dma-buf, device queries, and what is optional.
   - Which of those the WSI path (R6) needs.
 - **R2. NVIDIA, the kernel side.**
-  - nouveau's GSP code: its size, and its dependencies on Linux.
-  - NVIDIA's open RM 620.x: the size of its OS interface layer, and what it needs of the
-    kernel.
+  - NVIDIA's open RM 620.x: the size of its OS interface layer (`os-interface.h`, about
+    170 `os_*` calls), what it needs of the kernel, which parts of `src/` an RTX 4060 needs,
+    and whether it builds outside Linux.
+  - A GSP client written from the RM's GSP headers (K3): what the boot and the RPC queue
+    need, and how much changes between firmware releases.
+  - The RM client API (`NV_ESC_RM_*`, the class and control headers) as a target for a new
+    NVK `nvkmd` back end.
+  - nouveau's GSP code only as a size and scope comparison, not as a reference.
   - Nova: what it does today, and where it is going.
   - How FreeBSD and OpenBSD run NVIDIA GPUs, if at all.
   - The AD107's firmware files in linux-firmware (GSP and the others), and which versions
