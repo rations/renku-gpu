@@ -1,6 +1,6 @@
 # R1. What NVK and RADV ask of the kernel
 
-**Question** ([PLAN.md](../PLAN.md) §4, R1): every kernel call NVK and RADV make, with their
+**Question** (research plan §4, R1): every kernel call NVK and RADV make, with their
 call sites, what each is for, what is optional, and which of them the WSI path needs.
 
 **Answer, in short.**
@@ -278,12 +278,12 @@ It does not need dma-buf, sync files or `DRM_CAP_ADDFB2_MODIFIERS`. Those are us
 DRM image path (`wsi_common_drm.c:54`, `:76`, `:507-532`), and only by the DRM-based
 platforms (X11 DRI3, Wayland, KMS).
 
-This corrects [PLAN.md](../PLAN.md) §2. That section says a GPU driver needs the buffer-blit
+This corrects §2 of the research plan. That section says a GPU driver needs the buffer-blit
 path "instead" of `wsi_configure_cpu_image`. In Mesa 26.3.1 the CPU-image path *is* the
 buffer-blit path for a GPU driver, so the RenkuOS back end may need no change for it. That is
 untested; R6 checks it.
 
-## 6. What this means for U1 and U2 ([PLAN.md](../PLAN.md) §3)
+## 6. What this means for U1 and U2 (research plan §3)
 
 These are observations for R5 and R7, not a recommendation.
 

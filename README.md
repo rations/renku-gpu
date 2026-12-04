@@ -16,15 +16,14 @@ Wine's Vulkan, DXVK and vkd3d-proton.
 
 ## Status
 
-**Research.** No driver code yet. [docs/PLAN.md](docs/PLAN.md) is the research plan. Its
-outcome is `docs/ARCHITECTURE.md`, which compares the possible designs with evidence. Driver
+**Research.** No driver code yet. The research plan, `docs/PLAN.md`, is local and not
+tracked. Its outcome is `docs/ARCHITECTURE.md`, which compares the possible designs with evidence. Driver
 work starts once a design is chosen.
 
 ## Layout
 
 ```
 AGENTS.md            rules for anyone working here, person or coding agent
-docs/PLAN.md         the research plan, tasks R0-R7
 docs/SOURCES.md      the reference sources, each pinned to a release tag or a commit
 docs/SETUP.md        what a RenkuOS machine for this work needs
 docs/research/       one note per research question, with its sources
@@ -53,4 +52,4 @@ tools/fetch-refs.sh --dry-run                  # what would be cloned, and where
 tools/fetch-refs.sh                            # clone the reference sources
 ```
 
-Then read [AGENTS.md](AGENTS.md) and [docs/PLAN.md](docs/PLAN.md).
+Then read [AGENTS.md](AGENTS.md).

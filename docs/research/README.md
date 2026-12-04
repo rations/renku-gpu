@@ -1,6 +1,6 @@
 # Research notes
 
-One note per question from [../PLAN.md](../PLAN.md) §4, named after the task, for example
+One note per research task (R0-R7, in the local research plan), named after the task, for example
 `R1-nvk-radv-kernel-interface.md` and `R3-amdgpu-rdna4.md`.
 
 Each note:

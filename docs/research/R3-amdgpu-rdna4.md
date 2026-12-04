@@ -1,6 +1,6 @@
 # R3. AMD, the kernel side: amdgpu on the RX 9060 XT
 
-**Question** ([PLAN.md](../PLAN.md) §4, R3): what amdgpu does for the RX 9060 XT (IP versions,
+**Question** (research plan §4, R3): what amdgpu does for the RX 9060 XT (IP versions,
 firmware, start-up order, first supporting releases); how FreeBSD and OpenBSD carry amdgpu;
 how far idumych's design could go.
 

@@ -1,8 +1,8 @@
 # Working on the RenkuOS GPU drivers
 
 Rules for anyone working here, person or coding agent. They bind every change.
-[README.md](README.md) says what the project is. [docs/PLAN.md](docs/PLAN.md) says what is
-being done now.
+[README.md](README.md) says what the project is. `docs/PLAN.md` says what is being done now;
+it is kept on the working machine and is not tracked.
 
 A plausible guess about a GPU or a kernel does not fail loudly. It gives a driver that loads
 and then corrupts memory, or a design built on an interface that does not exist. If a rule

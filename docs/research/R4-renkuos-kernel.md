@@ -1,6 +1,6 @@
 # R4. What RenkuOS's kernel offers a GPU driver
 
-**Question** ([PLAN.md](../PLAN.md) §4, R4): for each thing a GPU driver needs from the
+**Question** (research plan §4, R4): for each thing a GPU driver needs from the
 kernel, what RenkuOS/Source provides, cited.
 
 **Answer, in short.**
@@ -191,7 +191,7 @@ radeon_hd's fences are signalled from its interrupt handler. That design is in t
   `B_GET_ACCELERANT_SIGNATURE` (`:310`) and loads that accelerant (`:333-338`).
 - **So a render node must not be published under `/dev/graphics/`,** or app_server tries it
   as a display. radeon_hd keeps its render nodes in `/dev/gpu/` for this reason.
-  [PLAN.md](../PLAN.md) §1 keeps the display on the existing driver at first, which this
+  The research plan's §1 keeps the display on the existing driver at first, which this
   allows.
 
 ## 9. Conventions that differ from Linux
@@ -232,7 +232,7 @@ From RenkuOS/Source `AGENTS.md`:
   - if a copyleft exception is granted, the code lands as a loadable kernel add-on in its
     own package, never statically linked into the kernel.
 
-  Recorded as PLAN.md §3 asks: this shapes how pull requests are made. Code taken from
+  Recorded as §3 of the research plan asks: this shapes how pull requests are made. Code taken from
   GPL-only Linux files would need that council decision.
 
 ## 11. The existing GPU work, as of this pin
@@ -241,7 +241,7 @@ From RenkuOS/Source `AGENTS.md`:
   `main` between 2026-12-01 and 2026-12-03 (`git log` on the renkuos clone, e.g.
   `08868b19` for #739, `9bb99527` for #749). `main`'s radeon_hd driver and
   `headers/private/graphics/radeon_hd/` are identical to idumych-radeon-gfx8 at `f19d32da`
-  (`diff -rq`, no differences). [PLAN.md](../PLAN.md) §2 still calls it open.
+  (`diff -rq`, no differences). §2 of the research plan still calls it open.
 - **atomozero's PowerVR driver (#712, #719) is not in `main`.** There is no
   `src/add-ons/kernel/drivers/gpu/`, and no merge of either PR in the last 200 commits.
 

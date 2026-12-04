@@ -16,3 +16,6 @@ START-PROMPT.md
 # Build output, if anything is built in place
 build/
 *.hpkg
+
+# The research plan is kept locally, not tracked
+docs/PLAN.md
