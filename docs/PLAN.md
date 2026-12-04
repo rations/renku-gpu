@@ -25,15 +25,10 @@ Sources are as pinned in [SOURCES.md](SOURCES.md), on 2026-12-03.
 
 - **RenkuOS's Vulkan presentation.** `VK_RENKU_surface` (Khronos extension number 735) is in
   RenkuOSPorts' Vulkan headers, loader and Mesa recipes (SETUP.md has the packages). Its Mesa
-  WSI back end renders into CPU images only:
-  - `src/vulkan/wsi/wsi_common_renku.cpp`, the header comment, uses
-    `wsi_configure_cpu_image`;
-  - a GPU driver needs Mesa's buffer-blit path instead: `wsi_configure_buffer_image` in
-    `src/vulkan/wsi/wsi_common.c`, which renders on the GPU and copies to a linear,
-    host-visible buffer.
-
-  (The back end is in RenkuOSPorts' Mesa patches. The line numbers are to be cited from a
-  patched tree, R6.)
+  WSI back end uses Mesa's CPU-image swapchain (`wsi_configure_cpu_image`). For a GPU driver,
+  that path is already the buffer blit: the GPU renders, then copies into a linear,
+  host-visible buffer. So the back end may need no change for NVK and RADV (R1 §5;
+  untested, R6).
 - **NVK talks to the kernel through Linux's nouveau interface** (`mesa-26.3.1/src/nouveau`):
   `DRM_IOCTL_NOUVEAU_GETPARAM`, the `VM_BIND` and `EXEC` interface
   (`include/drm-uapi/nouveau_drm.h`), sync objects through libdrm (`drmSyncobjCreate`, `Wait`,
@@ -41,13 +36,15 @@ Sources are as pinned in [SOURCES.md](SOURCES.md), on 2026-12-03.
 - **RADV talks to the kernel through Linux's amdgpu interface,** through libdrm_amdgpu (to be
   confirmed and listed, R1).
 - **RenkuOS's existing GPU work:**
-  - **idumych's radeon_hd series**, RenkuOS/Source #739–#749 (open). A render node,
+  - **idumych's radeon_hd series**, RenkuOS/Source #739–#749, merged into `main`
+    2026-12-01 to 2026-12-03 (R4 §11). A render node,
     `/dev/gpu/radeon_hd/<n>`, beside the display node, with RenkuOS-specific ioctls
     (`headers/private/graphics/radeon_hd/radeon_gpu.h`): buffer objects, per-client GPU
     address spaces, command submission, and fences signalled by interrupt.
     - It covers GFX8 Stoney Ridge (1002:98e4) only.
     - radeonsi runs on it in idumych/mesa-renku, branch `renku/haiku-amdgpu`.
-  - **atomozero's PowerVR driver** for the JH7110, #712 and #719 (open), with Mesa's pvr
+  - **atomozero's PowerVR driver** for the JH7110, #712 and #719 (open; not in `main` at
+    2026-12-04), with Mesa's pvr
     Vulkan driver, and Mesa 26.2.8 recipes in #725–#730.
   - **radeon_hd's device table ends at Navi 10** (`radeon_hd/driver.cpp`, the "Navi" block).
     No RDNA 4 entry is listed (to be confirmed, R3).
@@ -174,6 +171,30 @@ the pinned clones.
   - **The decision is made by a person,** not by the agent.
   - Then the bring-up plan: milestones, each with a probe and a gate.
 
+### Progress
+
+- **R0: done 2026-12-04.**
+  - Pins checked; four branch pins moved. All 16 sources are cloned; the 15 cloned this
+    session take 3.0 GB.
+  - Sources added: FreeBSD ports, for what FreeBSD offers for NVIDIA; RenkuOS/PlanAndGovernance,
+    for the licence rule.
+  - **FreeBSD and NVIDIA:** drm-kmod builds no nouveau. Its modules are `dmabuf ttm drm
+    dummygfx i915 amd radeon linuxkpi_video` (`drm-kmod-6.14/Makefile:6`). FreeBSD's NVIDIA
+    support is NVIDIA's own FreeBSD driver: the "official NVidia binary drivers"
+    (`freebsd-ports/x11/nvidia-kmod/pkg-descr:1`), version 620.85.02
+    (`x11/nvidia-driver/Makefile.version:4`), plus a port of Linux's `nvidia-drm.ko`
+    (`graphics/nvidia-drm-kmod/pkg-descr:1`). No NVIDIA driver code was cloned.
+  - **drm-kmod:** FreeBSD ports ship drm-kmod tag `drm_v6.12.85_3` as
+    `drm-latest-kmod` (`graphics/drm-latest-kmod/Makefile.version:4-5`), not `drm_v6.14`.
+    That is for R3.
+  - **The AMD test machine** has the graphics packages (SETUP.md, *Installing them on a
+    machine with RenkuOS's Mesa 22*).
+- **R1: written** ([research/R1-nvk-radv-kernel-interface.md](research/R1-nvk-radv-kernel-interface.md)).
+- **R4: written** ([research/R4-renkuos-kernel.md](research/R4-renkuos-kernel.md)).
+- **R3: started.** The card's identity is in
+  [research/R3-amdgpu-rdna4.md](research/R3-amdgpu-rdna4.md) §1; its IP versions are still
+  to be read on hardware.
+
 ## 5. Milestones after the decision (tentative)
 
 AMD first: its test machine can stay up and reachable while the work machine runs.
@@ -204,6 +225,5 @@ card.
   (AGENTS.md §6, SETUP.md).
 - **The AMD test machine is ready first** (2026-12-03): RenkuOS on its own disk, reached over
   ssh as `RENKU_AMD_HOST`, beside another OS that boots RenkuOS once on request
-  (`RENKU_AMD_OTHER_OS`, SETUP.md). It has no graphics packages yet, and its card's PCI ID is
-  still to be confirmed with `listdev` and recorded in a research note. The NVIDIA machine
-  follows.
+  (`RENKU_AMD_OTHER_OS`, SETUP.md). It has the graphics packages since 2026-12-04, and its
+  card is recorded in R3 §1 (1002:7590, revision c0). The NVIDIA machine follows.

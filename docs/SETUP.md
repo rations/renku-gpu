@@ -44,14 +44,32 @@ has no `VK_RENKU_surface`. Until it serves these, install them as one of the fol
 
   Then install the `.hpkg` files from its `packages/` directory with `pkgman install`.
 
+**Installing them on a machine with RenkuOS's Mesa 22.** A fresh install has `mesa_swpipe`
+22.0.5, which requires `mesa==22.0.5`. Then `pkgman install -y` stops with "Encountered
+problems" and installs nothing. Run the same `pkgman install` without `-y`, and choose
+pkgman's solution "allow deinstallation of mesa_swpipe": `mesa_lavapipe` replaces it.
+
+pkgman also pulls in Mesa 26's dependencies from the repositories. On 2026-12-04, on hrev60072+1680,
+that was:
+
+- new: `llvm21_libs` 21.1.8;
+- upgraded: `gcc` and `gcc_syslibs` 13.3.0 to 15.3.0, `expat` 2.8.2 to 2.11.0, `mpfr` 4.2.0
+  to 4.2.2.
+
+Note the rollback state first: pkgman backs the old state up as
+`administrative/state_<date>` when it applies the change.
+
 **Checking them.** Run:
 
 ```sh
 tools/graphics-pkgs.sh check <host>
 ```
 
-It compares the installed versions with the table. On the machine itself,
-`vulkaninfo | grep VK_RENKU_surface` should list the instance extension.
+It compares the installed versions with the table. On the machine itself, the Vulkan loader
+should list `VK_RENKU_surface` among the instance extensions. There is no `vulkaninfo`
+package for RenkuOS: Vulkan-Tools is in none of the repositories and has no recipe in
+RenkuOSPorts. Instead, use a probe that calls `vkEnumerateInstanceExtensionProperties` and
+prints the names.
 
 When RenkuOSPorts serves x86_64 packages, this section shrinks to `pkgman install` and the
 table moves to whatever versions the repository has.
