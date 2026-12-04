@@ -643,6 +643,37 @@ so it is asked for separately, or recorded as not tested.
 
 **P2 and P4** as in §8 and §7.
 
+**First part run, 2026-12-04 (done):**
+- **What ran:** the module's first part (clients, `copy_in`/`copy_out`, `GPU_GET_DEVICE_INFO`,
+  `fpu_begin`/`fpu_end`). With it ran the test driver `gpu_m0test` and the probe
+  `gpu_m0probe` (`src/tests/add-ons/kernel/drivers/gpu/`). All three were built at
+  `ba6f37a4` with GCC 13.3 (§11), and installed non-packaged on the RX 9060 XT machine
+  running hrev60072+1826, the same commit.
+- **What was checked:** 27 checks:
+  - the common ioctl's fields, with its unused bytes zero;
+  - wrong lengths (0, one short, one over, `SIZE_MAX`): `B_BAD_VALUE`;
+  - NULL, below userland, a kernel address, past the top of userland, unmapped, read-only,
+    and a range running into an unmapped page: `B_BAD_ADDRESS`;
+  - an unaligned argument works;
+  - an unknown op;
+  - a `fork()` child, and a team given the descriptor over a Unix socket (`SCM_RIGHTS`):
+    `B_NOT_ALLOWED`, except `GPU_GET_DEVICE_INFO`, while their own new descriptors work;
+  - `exec()`: a descriptor without `O_CLOEXEC` still works, one with it is gone;
+  - client counts return to where they started after close, after a `SIGKILL`, and after a
+    `SIGKILL` while a thread sleeps inside an ioctl (the team died within 2 s).
+- **Result:**
+  - The first three runs failed one check: an unknown op reaches the program as `ENOTTY`,
+    because `fd_ioctl` turns `B_DEV_INVALID_IOCTL` into it
+    (`src/system/kernel/fs/fd.cpp:527-528`). The test expected the wrong code; it was fixed.
+  - Three more runs then passed 27 of 27.
+- **Syslog:** no panic. Each run logged the three kernel `user_memcpy` faults that its
+  bad-pointer checks cause, each answered with an error, and 7 "client … freed" lines. The
+  driver unloaded when it was removed.
+- **Seen by:** the agent, over ssh, in the probe's output and the syslog. The screen was not
+  watched.
+- **Not tested yet:** firmware loading and mappings (not written yet); `fpu_begin`/`fpu_end`
+  through the module (the same code as P4, run there); "Disable user add-ons".
+
 **Before each step on the test machine:** `uname -a`; the pkgman rollback state is noted;
 every add-on is installed non-packaged (AGENTS.md §6). The person is told before anything that
 could hang the machine: P2's register access, and P4's load.
