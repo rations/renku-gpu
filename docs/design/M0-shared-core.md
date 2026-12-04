@@ -482,6 +482,40 @@ descriptors (S5), which come later.
 
   **P4 runs no floating-point arithmetic without `fpu_begin`.** That is the case the reset
   exists for, and it isn't tried on the test machine.
+- **P4 run, 2026-12-04 (done):** `probes/p4-kernel-fpu` (commit `1ffd844`), built on
+  hrev60072+1745 and installed as a non-packaged driver on the RX 9060 XT machine
+  (Ryzen 5 5600X, 12 threads) running that nightly. The GPU was not touched.
+  - **What the add-on sees on entry:** the caller's values. A program that set MXCSR 0xff80
+    and x87 control word 0x0c7f had them reported back unchanged from inside the ioctl,
+    before `fpu_begin`. So the reset is needed, as the reading above says.
+  - **The selftest passed on this CPU,** with the same results as on the build VM's CPU. Each
+    non-default value alone (SSE and x87 rounding, flush-to-zero, denormals-are-zero, x87
+    24-bit precision) changed 3 to 11 of the 72 results, so a leak of any of them would show.
+  - **Three runs, each of two 2-minute phases,** all at once:
+    - 8 kernel threads, sleeping inside the bracket now and then;
+    - 12 user threads running the same workload;
+    - two hostile programs calling the add-on: one with no sleep, one sleeping 1 ms inside
+      the bracket;
+    - a 256 MiB file written, synced and read back in a loop (17 to 21 passes a phase);
+    - an ssh stream to the machine over Wi-Fi (about 83 MB a phase; not counted in the first).
+
+    In the first phase the hostile programs set rounding toward zero, flush-to-zero,
+    denormals-are-zero and x87 24-bit precision. In the second they also unmasked invalid and
+    divide-by-zero, which the workload raises on purpose, so a leak would have panicked the
+    kernel.
+  - **Result:** all 24 checks passed (4 a phase), with no mismatch, no state error and no
+    ioctl error. Totals over the six phases:
+    - about 1.005 billion hostile calls with no sleep, and 604,096 with one;
+    - 18.3 million kernel-thread iterations, 4.58 million of them sleeping inside the bracket;
+    - 26.2 billion user-space iterations.
+
+    No panic. The machine stayed up, with ssh and Wi-Fi working throughout (a DHCP renewal
+    during the run succeeded). The add-on unloaded cleanly when it was removed.
+  - **Seen by:** the agent, over ssh, in the programs' output and the syslog. The person at
+    the machine was asked to watch the screen from run 1's second phase; what they saw is
+    to be added.
+  - **Not tested:** floating point in an interrupt handler (not allowed by the design);
+    AVX state (the workload uses SSE2 and x87 only); NVIDIA's machine.
 
 ## 8. P2: the IP discovery table under RenkuOS
 
