@@ -4,8 +4,8 @@
 firmware, start-up order, first supporting releases); how FreeBSD and OpenBSD carry amdgpu;
 how far idumych's design could go.
 
-**Status: first pass written 2026-12-04.** From sources, and the card's IP discovery table
-read on the hardware (§1.3). Which firmware Linux loads on it is still to be read (§6).
+**Status: first pass written 2026-12-04.** From sources, and from Linux 7.1.8 on the card:
+its IP discovery table (§1.3), and its kernel log and loaded firmware versions (§1.4).
 
 ## 0. Answers in short
 
@@ -13,11 +13,12 @@ read on the hardware (§1.3). Which firmware Linux loads on it is still to be re
   14.0.2, display (DMU) 4.1.0, which Linux treats as DCN 4.0.1, VCN 5.0.0, IH 7.0.0, MMHUB
   4.1.0, NBIF 6.3.1, HDP 7.0.0 (§1.3). They match Linux's documentation table (§2.1).
 - **Start-up:** common (soc24), GMC 12, IH 7, PSP 14, SMU 14, display, GFX 12, SDMA 7,
-  VCN/JPEG 5, MES 12 (§2.2). The PSP loads the other blocks' firmware, and MES maps even the
+  VCN/JPEG 5, MES 12 (§2.2), as Linux's log on the card shows (§1.4). The PSP loads the other blocks' firmware, and MES maps even the
   kernel's own queues.
 - **Firmware:** 15 files are declared for these versions, 4.4 MB, all in linux-firmware
-  20261124. With Linux's default settings, 12 of them are loaded (§2.3). Their licence allows
-  redistribution in binary form, with no limit on the operating system.
+  20261124. With Linux's default settings, 12 of them are loaded (§2.3), and Linux 7.1.8 on
+  the card reported a version for each (§1.4). Their licence allows redistribution in binary
+  form, with no limit on the operating system.
 - **First releases:** Mesa 25.0.0 (2025-02-19) has "initial GFX12 (RDNA4) support on RADV".
   The first Linux release is not known yet (§2.5).
 - **FreeBSD:** drm-kmod's newest tag carries Linux 6.14's amdgpu, which builds every block
@@ -127,7 +128,60 @@ root (§6). One boot, one reading. amdgpu was loaded and drove the card's displa
 - "What it is" is filled in only where this note uses the block.
 - The 127.127.63 entries look like placeholders. What they mean was not read.
 
-### 1.4 Not known yet
+### 1.4 What Linux did on the card
+
+The same boot as §1.3: the kernel log's amdgpu lines (saved by the person at the machine, who
+has root there), and amdgpu's `fw_version` files in sysfs, read without root
+(`amdgpu_ucode.c:777-802`, group `fw_version`, `:836`). One boot.
+
+- **The blocks, in this order:** soc24_common, gmc_v12_0, ih_v7_0, psp, smu, dm, gfx_v12_0,
+  sdma_v7_0, vcn_v5_0_0, jpeg_v5_0_0, mes_v12_0. That is §2.2's order, read from the source.
+- **The VBIOS came from ACPI's VFCT table.** For a discrete card, amdgpu tries ACPI's ATRM
+  method, then the VFCT table, then the VRAM BAR, then the ROM BAR or the platform, then
+  the ROM (`amdgpu_bios.c:521-566`). VBIOS 113-44TC6SHB1-P03, dated 2025/04/01.
+- **Memory:** 16,304 MiB of GDDR6, 128 bits wide, all visible through a 16,384 MiB BAR. A
+  512 MiB GART. A 4-level GPU page table, 9-bit blocks and fragments.
+- **Graphics:** 2 shader engines, 2 shader arrays each, 8 CUs per array: 32 CUs.
+- **Rings set up:** one graphics, four compute, two SDMA, one VCN and one JPEG.
+- **The PSP loaded the display firmware too** ("Loading DMUB firmware via PSP").
+- **Optional PSP parts were missing,** without error: the RAS, RAP and secure display TAs.
+- **The SMU's interface version differs from the driver's:** driver 0x2e, firmware 0x33.
+  amdgpu went on, and "SMU is initialized successfully!".
+- **Display:** "Display Core v3.2.378 initialized on DCN 4.0.1". Two "REG_WAIT timeout …
+  optc401_disable_crtc" warnings came while amdgpu took over the outputs. The console then
+  moved to amdgpu's framebuffer. Nobody checked the screen during this reading.
+- **amdgpu reported KMS 3.64.0**, as Linux 7.3's source does (§3). Start-up took about 0.8 s
+  of the log, of which the PSP's firmware loading was about 0.23 s.
+
+**The firmware versions loaded,** against the `ucode_version` field of each file's
+`common_firmware_header` (`amdgpu_ucode.h:30-41`):
+
+| sysfs file | Loaded | The machine's file | linux-firmware 20261124 |
+|---|---|---|---|
+| `sos_fw_version` | 0x003b0f0d | same | same |
+| `smc_fw_version` | 0x00664700 (102.71.0) | same | same |
+| `imu_fw_version` | 0x0c2c2500 | same | same |
+| `rlc_fw_version` | 0x00bde160 | same | same |
+| `sdma_fw_version`, `sdma2_fw_version` | 0x00798e96 | same | same |
+| `me_fw_version` | 0x00000c12 | same | 0x00000c26 |
+| `pfp_fw_version` | 0x00000c76 | same | 0x00000c94 |
+| `mec_fw_version` | 0x00000d7a | same | 0x00000da2 |
+| `vcn_fw_version` | 0x0910c01a | same | 0x0910d021 |
+| `dmcub_fw_version` | 0x0a004b00 | same | 0x0a001400 |
+| `mes_fw_version`, `mes_kiq_fw_version` | 0x00000093 | not in this header field | |
+| `asd_fw_version` | 0x21000118 | not in this header field | |
+
+- So the machine loaded the files its own Linux installed, from a firmware package dated
+  2026-09-16. They are not the pinned files. linux-firmware 20261124 has newer ME, PFP, MEC,
+  VCN and display firmware, and the same for the rest.
+- Every file group of §2.3 marked "loaded by default" shows a version. `toc`, `mes` and
+  `mes1` have no sysfs entry, so this doesn't show whether they were loaded. Whether MES came
+  from `uni_mes.bin` was not checked: its version is in the MES header, which wasn't read.
+- The display firmware's comparison is odd: the pinned file's version is lower, though the
+  release is later. Not looked into.
+- debugfs's `amdgpu_firmware_info` was not read: debugfs is not mounted on that system.
+
+### 1.5 Not known yet
 
 - **The chip's name.** The other OS's `lspci` calls it "Navi 44". That comes from the PCI ID
   database there, which is not a pinned source.
@@ -246,7 +300,8 @@ Declared with `MODULE_FIRMWARE` for these IP versions, and present in
 
 - 15 files, 4,406,944 bytes; the 12 loaded by default are 3,158,960 bytes.
 - **"Loaded by default" is from reading the code,** with Linux's default module parameters.
-  Which files Linux really loads on this card is checked on the hardware (§6).
+  On the card, Linux 7.1.8 had these defaults, and every file group marked "yes" reported a
+  version (§1.4).
 - `gfx_v12_0.c:626-633` loads `gc_12_0_0_rlc_kicker.bin` instead of `rlc.bin` on "kicker"
   parts. linux-firmware has no such file for 12.0.0, and when a card counts as one was not
   read.
@@ -393,9 +448,9 @@ and R7.
   `:1449`, `:1388`, `:1269`). Each instance has read-only files `hw_id`, `num_instance`,
   `major`, `minor`, `revision`, `harvest`, `num_base_addresses` and `base_addr`
   (`:1025-1033`; `__ATTR_RO`). `tools/amd-ip-discovery.sh <host>` prints them over ssh.
-- **Under Linux, with root (not done yet):**
-  - the kernel log's amdgpu lines;
-  - the firmware versions loaded, in debugfs `amdgpu_firmware_info`.
+- **Under Linux, the kernel log (done, §1.4)** needs root there, so the person at the machine
+  saves it. The loaded firmware versions are in sysfs, readable without root (§1.4); debugfs's
+  `amdgpu_firmware_info` has more, but needs root and a mounted debugfs.
 - **Under RenkuOS (not done):** read the discovery table from the top of VRAM through BAR0
   (`amdgpu_discovery.c:323`; `DISCOVERY_TMR_OFFSET`, `amdgpu_discovery.h:30`). This needs a
   probe that maps BAR0, which is not written.
@@ -404,7 +459,9 @@ and R7.
 
 - **The IP discovery table** was read once, under Linux 7.1.8, not 7.3 (§1.3). The meaning of
   hw_ids 273, 282, 286 and 293, and of the 127.127.63 versions, was not read.
-- **Which firmware files Linux actually loads** on this card (§2.3).
+- **Whether MES was loaded from `uni_mes.bin`,** and whether `toc` was loaded (§1.4).
+- **The SMU interface mismatch** (driver 0x2e, firmware 0x33) and the display `REG_WAIT`
+  warnings: seen once, not looked into (§1.4).
 - **The first Linux release** to support it (§2.5), and whether FreeBSD's default
   drm-612-kmod does.
 - **drm-kmod and OpenBSD on this card:** read, not built or run.
