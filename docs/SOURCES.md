@@ -33,7 +33,7 @@ freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebs
 drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
 freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod,graphics/drm-612-kmod,graphics/gpu-firmware-amd-kmod
 openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm
-renkuos           renkuos-source               https://github.com/RenkuOS/Source                       ba6f37a4c548216c868964c02fbd6b35e9a00f04  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/kits/interface,src/kits/app,src/tests/add-ons,build/jam,docs
+renkuos           renkuos-source               https://github.com/RenkuOS/Source                       ba6f37a4c548216c868964c02fbd6b35e9a00f04  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/kits/interface,src/kits/app,src/tests/add-ons,build/jam,docs,src/kits/game
 renkuos-gov       renkuos-planandgovernance    https://github.com/RenkuOS/PlanAndGovernance            9ed3893ac76274e3c1b63c8a9909dfd96ebb84e9  branch:main                              -
 renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 c26460486f23602b6725afa0105cfe7ec2fc958d  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
 idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       f19d32dac7f264baf7d54984a16b63d6b7af9297  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
@@ -84,7 +84,8 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   to a commit.
 - **RenkuOS/Source and RenkuOSPorts:** `main` at the date checked.
   RenkuOS/Source's `src/kits/interface` and `src/kits/app` were added to the sparse checkout
-  on 2026-12-04, for `BBitmap` and app_server's client memory (R6).
+  on 2026-12-04, for `BBitmap` and app_server's client memory (R6). `src/kits/game` was
+  added the same day, for `BWindowScreen`'s use of the accelerant (R8).
 - **RenkuOS/PlanAndGovernance:** `main` at 2026-12-04. RenkuOS/Source's `AGENTS.md` defers
   to its `DECISIONS.md` on which licences are accepted, and to `REVIEW.md` on reviews. It has
   no releases.

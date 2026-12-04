@@ -23,7 +23,7 @@ Linux (R3 §1.3–1.4).
 | 5 | Sync objects | **Kernel timeline sync objects with Linux's `drm_syncobj` semantics, written fresh or from MIT and ISC sources** | Mesa's emulated timelines |
 | 6 | Presenting | **Mesa's buffer copy with R6's fixes first, then zero-copy into app_server (Z1); OpenGL through zink's Vulkan swapchain path** | Exporting the driver's own mappings to app_server (Z2) |
 | 7 | idumych's and atomozero's drivers | **radeon_hd keeps GFX8 and the older cards' display. pvr moves to the shared sync objects and area import, and gets the surface.** | Shape the new design to fit their current interfaces |
-| 8 | Display | **The GPU drivers drive the screen from the start: modes and refresh rates, several monitors with hotplug, vsync, frames scanned out from GPU memory. One accelerant over Linux's mode-setting interface for amdgpu; app_server learns several screens and hotplug.** To be confirmed by R8. | A RenkuOS display interface of its own in each driver |
+| 8 | Display | **The GPU drivers drive the screen from the start: modes and refresh rates, several monitors with hotplug, vsync, frames scanned out from GPU memory. app_server speaks Linux's mode-setting interface (KMS) itself, one screen per output, for amdgpu and NVIDIA (through `nvidia-drm`); accelerants stay for drivers without KMS.** From R8. | One accelerant over KMS; or a RenkuOS display interface of its own in each driver |
 
 **Why, in short:** the project has to carry every recent card. Only K1 gets AMD there
 without writing new hardware code for each GPU generation. FreeBSD and OpenBSD run amdgpu this
@@ -129,8 +129,10 @@ driver would have to express each set again:
     built only with `DRM_AMD_DC_FP`, "Floating point support, required for DCN-based SoCs"
     (`display/Kconfig:28-31`; `display/dc/Makefile:27-35`). It calls
     `kernel_fpu_begin`/`kernel_fpu_end` with preemption off (R3 §8.3). Both BSDs map these
-    calls onto their own kernel's floating-point functions. A quick search of RenkuOS's x86
-    kernel headers found nothing like them. *Not checked properly;* probe P4 (§10.1).
+    calls onto their own kernel's floating-point functions. RenkuOS has no such API, but on
+    x86_64 it seems not to need one: its kernel and add-ons aren't built with `-mno-sse`, and
+    it saves FPU state on entry from user mode and around interrupts (R8 §4). *Read, not
+    run;* probe P4 (§10.1) checks it on the card.
   - **Linux never keeps the firmware's framebuffer once amdgpu starts.** amdgpu removes it
     from every display-class device before it initializes, display code or not
     (`amdgpu/amdgpu_device.c:3962-3973`). Whether the firmware's picture survives amdgpu's
@@ -406,7 +408,8 @@ The design isn't shaped to fit either. What follows for each, under the recommen
 ## 8. Decision 8: display
 
 The goal of §1, for every recent card. Read for this document from `renkuos-source` and
-`linux-7.3`; a research note of its own (R8) is still needed, see the end of this section.
+`linux-7.3`, then researched in [R8](research/R8-display.md) (2026-12-04); §8.3 and §8.4
+take R8's results.
 
 ### 8.1 What RenkuOS has
 
@@ -436,15 +439,21 @@ The goal of §1, for every recent card. Read for this document from `renkuos-sou
 - **AMD under K1:** amdgpu's display code (§2.2). It is a KMS driver: it plugs into Linux's
   atomic mode-setting core (`linux-7.3/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c:93`,
   `:2125`). So the layer also carries Linux's KMS core: P1 measured the DRM core at 51,585
-  lines of `.c`, the KMS helpers at 12,512 and the display helpers at 14,440 (R3 §8.2). Which outputs,
-  hotplug, vblank and plane features it gives on each card is for R8 to read.
+  lines of `.c`, the KMS helpers at 12,512 and the display helpers at 14,440 (R3 §8.2). On the
+  RX 9060 XT's DCN 4.0.1, it gives:
+  - 4 CRTCs and 4 hotplug lines;
+  - per CRTC, a primary plane and a cursor plane, and up to 3 overlays;
+  - GFX12 scanout modifiers;
+  - variable refresh and HDR properties (R8 §3).
 - **NVIDIA:** NVIDIA's display code is `src/nvidia-modeset` (NVKMS), 110,109 lines (R2 §1.1),
   under ogkm's licence. R2 left it out as "not needed for rendering". With display in the
   goal, it goes into the NVIDIA package. On Linux, programs reach it through `nvidia-drm`, a
   KMS driver in the same release (`open-gpu-kernel-modules-620.85.02/kernel-open/nvidia-drm/`,
   MIT notice at `nvidia-drm-drv.c:4`), which FreeBSD ports as well
-  (`freebsd-ports/graphics/nvidia-drm-kmod/pkg-descr:1`). How a RenkuOS accelerant would talk
-  to NVKMS is not read.
+  (`freebsd-ports/graphics/nvidia-drm-kmod/pkg-descr:1`). NVKMS is MIT, and has a kernel
+  API that `nvidia-drm` builds on (R8 §5). R8 recommends carrying `nvidia-drm` on the
+  layer's DRM core, so NVIDIA speaks the same KMS interface as amdgpu (option N1). Its Linux
+  needs are to be measured first.
 
 ### 8.3 The options
 
@@ -455,27 +464,45 @@ The goal of §1, for every recent card. Read for this document from `renkuos-sou
 - **A RenkuOS display interface per driver,** with an accelerant for each, as radeon_hd has
   today.
 
-**Recommended: the KMS accelerant,** for one display path across vendors, and because amdgpu's
-display code already speaks KMS. To be confirmed by R8.
+- **app_server speaking KMS itself** (added by R8): a new `HWInterface` over libdrm, one
+  `Screen` per output, vblank and hotplug read from the card's descriptor, framebuffers and
+  planes for scanout.
 
-**In app_server, whichever option** (RenkuOS/Source pull requests):
+**Recommended (R8 §7): app_server speaks KMS itself.**
+
+- **Why not one accelerant over KMS:** the accelerant hooks describe one display with its
+  own frame buffer, and have nothing for outputs, hotplug or scanout of other buffers
+  (R8 §1.1). Each of these would go through private hooks, which would make the accelerant
+  an RPC layer over libdrm inside app_server's own team.
+- **What app_server already has:** a list of screens, screen-change messages to windows, and
+  a compositor that waits for the retrace (R8 §1.2-1.3).
+- **What stays an accelerant:**
+  - drivers without KMS: VESA, the EFI framebuffer, radeon_hd's older cards, intel_extreme;
+  - a small KMS accelerant for `BWindowScreen`, which loads and clones app_server's
+    accelerant (R8 §1.5).
+- **NVIDIA joins** through NVKMS and `nvidia-drm` on the same DRM core (R8 §5, option N1).
+
+**In app_server** (RenkuOS/Source pull requests; R8 §7 has the list):
 
 - several screens: one `Screen` per output, and windows across them (`ScreenManager.cpp:197-211`);
-- hotplug: the driver reports a change, app_server adds or removes the screen (`:257`);
+- hotplug: the driver reports a change, app_server adds or removes the screen (`:257`). Linux
+  signals hotplug with a uevent; the layer needs a RenkuOS replacement, as both BSDs made
+  (R8 §2.3);
+- vsync per screen, from each output's vblank event, instead of the compositor's fixed
+  16,667 µs (R8 §1.3);
 - scanout from GPU memory: the compositor shows a full-screen Vulkan swapchain image, or a
   window's buffer on a hardware plane, without copying it. That needs swapchain images in
   memory the display can scan out, which ties back to Decision 6.
 
-### 8.4 Still to research (R8)
+### 8.4 Researched in R8 (2026-12-04); still open
 
-- Which KMS calls the accelerant needs, and how vblank events reach a semaphore.
-- How app_server's `Screen`, `Desktop` and compositor would handle several outputs, and what
-  idumych's compositor work already prepares for it.
-- Kernel floating point on RenkuOS (P4), and what the screen shows while amdgpu takes the
-  display over from the firmware's framebuffer (P5).
-- NVIDIA: NVKMS's interface, and whether `nvidia-drm` belongs in the package.
-- Scanning out a swapchain image: which memory, which format and tiling, and how Mesa's WSI
-  would hand it to app_server.
+R8 answers §8.4's questions from sources ([R8](research/R8-display.md)). Open after it:
+
+- **How an application hands a GPU buffer to app_server** for scanout. app_server's ports
+  carry no descriptors (R8 §6.2).
+- **`nvidia-drm`'s Linux needs** on RenkuOS, to be measured like P1 (R8 §5).
+- **When RenkuOS loads a graphics driver** relative to app_server's start (R8 §8).
+- **P4 and P5,** on the card.
 
 ## 9. Delivery
 
@@ -483,11 +510,11 @@ display code already speaks KMS. To be confirmed by R8.
 |---|---|---|
 | `generic/gpu` core | RenkuOS/Source | a pull request series (R4 §10) |
 | amdgpu and the compatibility layer (K1) | its own package | a kernel add-on package, built from a pinned Linux release; how RenkuOSPorts packages kernel add-ons is not checked (R2 §7) |
-| NVIDIA's RM, NVKMS and the OS layer | its own package (the user's direction, R2 §5) | built from NVIDIA's release, with that release's GSP firmware |
+| NVIDIA's RM, NVKMS, `nvidia-drm` and the OS layer | its own package (the user's direction, R2 §5) | built from NVIDIA's release, with that release's GSP firmware; `nvidia-drm` uses the DRM core of amdgpu's layer (R8 §5) |
 | AMD firmware | linux-firmware's `amdgpu/` under `data/firmware/` | a package (R3 §2.3) |
 | libdrm with a RenkuOS port (U1) | RenkuOSPorts | a new recipe |
 | Mesa changes | RenkuOSPorts' Mesa patches | the WSI fixes and the surface gates (R6); the NVK back end; kopper |
-| The KMS accelerant | RenkuOS/Source, or the amdgpu package | an accelerant add-on, loaded by app_server |
+| app_server's KMS `HWInterface`, and a small KMS accelerant for `BWindowScreen` | RenkuOS/Source | pull requests; app_server links the RenkuOS libdrm (R8 §7) |
 | app_server: several screens, hotplug, scanout | RenkuOS/Source | a pull request series, beside idumych's compositor work |
 | pvr and radeon_hd changes | RenkuOS/Source | offered to their authors |
 
@@ -508,7 +535,7 @@ AMD first: its test machine is ready.
 | **P1** | Build Linux 7.3's amdgpu, with its display code, as a module on the Linux build host, in a scratch copy. List its undefined symbols with `nm -u`, grouped by provider: the DRM core, KMS, TTM, the scheduler, the fence core, and the Linux kernel. Compare them with OpenBSD's layer. **Done 2026-12-04** (R3 §8): about 735 kernel symbols and 231 headers; OpenBSD has 211 of the headers. | Decision 1: the real size of K1's layer |
 | **P2** | A RenkuOS probe that maps BAR0 and reads the IP discovery table from the top of VRAM (R3 §6) | nothing; both routes need it, and it is the first code to run on the card |
 | **P3** | Read how OpenBSD's ISC fence code carries amdgpu's `dma_fence` and `dma_resv` use | Decision 5: the fence core's source |
-| **P4** | Read whether and how RenkuOS's kernel lets a driver use floating point, and what it would take | Decisions 1 and 8: amdgpu's display code needs it |
+| **P4** | Whether RenkuOS's kernel lets a driver use floating point. **Read 2026-12-04** (R8 §4): on x86_64, FPU state is saved on entry from user mode and around interrupts, and the kernel isn't built with `-mno-sse`. Still to run: a kernel add-on computing with SSE in a thread under load. | Decisions 1 and 8: amdgpu's display code needs it |
 | **P5** | On the card, under RenkuOS: watch the screen as amdgpu, with its display code, takes the display over from the firmware's framebuffer. Does a picture stay, or is the screen black until the accelerant attaches? | the bring-up path: whether the machine keeps a screen before the accelerant works |
 
 ### 10.2 Milestones (for the recommended design)
@@ -517,7 +544,7 @@ AMD first: its test machine is ready.
 |---|---|---|---|
 | **M0** | `generic/gpu` core: firmware loading, node convention, team mapping | a test driver loads a firmware file and maps a buffer into a probe program | the file found is named in the syslog; the mapping is gone after the probe is killed |
 | **M1** | The compatibility layer, and amdgpu attaching to the RX 9060 XT, its display code built in | amdgpu's own start-up log | the syslog shows soc24, GMC 12, IH 7, PSP 14, SMU 14, display, GFX 12, SDMA 7 and MES 12 started, each with the version of its firmware file. The machine reboots cleanly. |
-| **M2** | Display, one monitor: the KMS accelerant | app_server on the new accelerant | the desktop comes up at the monitor's preferred mode from EDID; every mode the monitor lists can be set from Screen preferences, and back |
+| **M2** | Display, one monitor: app_server's KMS `HWInterface` | app_server on amdgpu's KMS | the desktop comes up at the monitor's preferred mode from EDID; every mode the monitor lists can be set from Screen preferences, and back |
 | **M3** | Buffer objects and GPU VM, through the RenkuOS libdrm | a libdrm_amdgpu probe: allocate VRAM and GTT, map, write, read back, bind a GPU address | the data matches; a killed probe's memory is freed (`AMDGPU_INFO_VRAM_USAGE`, `linux-7.3/include/uapi/drm/amdgpu_drm.h:1177`, back to where it started) |
 | **M4** | Submission, sync objects, recovery | a probe submits a copy on GFX and on SDMA, signals and waits on a timeline sync object, and submits a bad command buffer | the copies match; the timeline waits return at the right points; the bad submission is reset and the next one runs |
 | **M5** | RADV | `vulkaninfo`; an offscreen render | `vulkaninfo` lists the card with `timelineSemaphore`; the image matches a lavapipe reference |
@@ -539,10 +566,13 @@ through U2.
 
 - **P1 finds a large Linux API surface.** It didn't (R3 §8). It would have made K2 for
   RDNA 4 alone the fallback.
-- **RenkuOS's kernel can't give a driver floating point** (P4). Then amdgpu's display code
-  needs that kernel change first, or doesn't run.
-- **R8 finds the KMS accelerant a poor fit for app_server.** Then each driver gets a RenkuOS
-  display interface of its own (§8.3).
+- **RenkuOS's kernel can't give a driver floating point** (P4). R8 §4 reads that x86_64
+  already allows it. If the run shows otherwise, amdgpu's display code needs that kernel
+  change first, or doesn't run.
+- **R8 found one accelerant over KMS a poor fit** for several monitors, hotplug and
+  scanout, and recommends that app_server speak KMS itself (§8.3). If app_server's
+  maintainers don't want libdrm in app_server, the fallback is the KMS accelerant with
+  private hooks.
 - **RenkuOSPorts can't package kernel add-ons.** Then K1 and NVIDIA both need another way to be
   delivered (§9).
 - **The RM's client sequences don't work from user space.** No open client was found to check
@@ -577,4 +607,6 @@ As in R1–R6 for the sources they cite. Added here:
 - **NVIDIA's open modules' README:** part of ogkm, MIT except where noted (R2).
 - **RenkuOS's `unistd.h`, `Accelerant.h` and app_server:** MIT, as RenkuOS/Source's
   Haiku-derived code (R4); `Compositor.h` carries an MIT SPDX line.
-- **Linux's KMS core files:** not checked yet (R8).
+- **Linux's KMS core files:** read for facts in R8. Their licences were not checked file by
+  file; amdgpu's display code carries the MIT permission notice. NVKMS and `nvidia-drm` are
+  MIT (R8 §5).
