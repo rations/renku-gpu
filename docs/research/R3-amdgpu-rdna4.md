@@ -466,6 +466,35 @@ and R7.
   BAR0, which it uses this early only for an SR-IOV virtual function
   (`amdgpu_device.c:774-775`, `:880-893`, `:717-752`). Probe P2 does the same.
 
+### 6.1 Probe P2: the table read under RenkuOS (done, 2026-12-04)
+
+- **What ran:** `probes/p2-ip-discovery` (commit `6e82aaa`, design in the
+  [M0 note](../design/M0-shared-core.md) §8), built on RenkuOS hrev60072+1745 and installed as
+  a non-packaged legacy driver on the RX 9060 XT machine running that nightly. It ran three
+  times in one boot: on install, on devfs's reload, and after copying the file again. Then it
+  was removed.
+- **What was seen, the same each run:**
+  - `reserve_device` succeeded: no RenkuOS driver holds the card. Memory decoding was on.
+    BAR5 is a 32-bit memory BAR of 512 KiB.
+  - `C2PMSG_33` had bit 31 set on the first read.
+  - `RCC_CONFIG_MEMSIZE` reads 16304 MiB. The table's signature was at the default offset,
+    64 KiB below that (`0x3faff0000`), so the `DRIVER_SCRATCH` fallback wasn't needed.
+  - The binary: version 1.3, 1444 bytes of the 10 KiB read. Its checksum, and the signature
+    and checksum of the IP discovery, GC, harvest and VCN tables, were all correct. The MALL
+    table is present; amdgpu doesn't check it. The same bytes each run (FNV-1a `0xe9656deb`).
+  - The IP discovery table: version 3, one die, 42 entries, 32-bit base addresses.
+  - **All 42 entries match §1.3**, read under Linux: the same hw_ids, versions and instance
+    numbers (compared by script).
+  - The harvest table has no entries. VCN's entry (hw_id 12) has variant 2 in the nibble
+    byte that table version 3 uses for sub-revision and variant (`include/discovery.h:123-139`).
+    Linux's sysfs `harvest` (§1.3) is worked out from driver state instead
+    (`amdgpu_discovery.c:1189-1222`), so the two aren't compared.
+  - No panic or error in the syslog. The machine stayed up, and ssh and Wi-Fi kept working.
+- **Seen by:** the agent, over ssh, in the syslog. Nobody watched the screen during the runs.
+- **What this settles:** RenkuOS's PCI and mapping calls are enough to reach the card's
+  registers and VRAM the way amdgpu does before it sets up its aperture. The IP versions in
+  §2.1 hold for this card under RenkuOS too.
+
 ## 7. Not verified
 
 - **The IP discovery table** was read once, under Linux 7.1.8, not 7.3 (§1.3). The meaning of
