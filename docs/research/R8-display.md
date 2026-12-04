@@ -362,6 +362,7 @@ both test cards are on x86_64.
   - **N2: NVKMS's own ioctls,** with an NVIDIA-only display path in app_server.
   - *Recommended: N1,* for one display path. It is to be measured before the NVIDIA
     milestone (M9).
+  - **Decided 2026-12-04: N2** (the user; ARCHITECTURE.md §12, 8a).
 
 ## 6. Scanning out swapchain images
 
@@ -390,6 +391,11 @@ both test cards are on x86_64.
   - a kernel call that passes a descriptor to another team through a port message;
   - a buffer handle that the layer's DRM device resolves for the master, as GEM's old
     `flink` names do. That last one is a weaker security model.
+- **NVKMS passes surfaces the same way.** A client grants a surface to a descriptor of
+  `/dev/nvidia-modeset` and "should pass the file descriptor over a UNIX domain socket" to
+  the client that acquires it (`open-gpu-kernel-modules-620.85.02/src/nvidia-modeset/interface/nvkms-api.h:2650-2672`;
+  the request structures carry an `fd`, `:2714-2730`). So with N2 (§5), NVIDIA's buffers
+  also travel as descriptors.
 - **app_server as the KMS master,** to make a framebuffer of the buffer and put it on a plane
   (§2.1).
 - **Waiting for the render to finish** before the flip: atomic commits take an in-fence per

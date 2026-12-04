@@ -23,7 +23,7 @@ Linux (R3 §1.3–1.4).
 | 5 | Sync objects | **Kernel timeline sync objects with Linux's `drm_syncobj` semantics, written fresh or from MIT and ISC sources** | Mesa's emulated timelines |
 | 6 | Presenting | **Mesa's buffer copy with R6's fixes first, then zero-copy into app_server (Z1); OpenGL through zink's Vulkan swapchain path** | Exporting the driver's own mappings to app_server (Z2) |
 | 7 | idumych's and atomozero's drivers | **radeon_hd keeps GFX8 and the older cards' display. pvr moves to the shared sync objects and area import, and gets the surface.** | Shape the new design to fit their current interfaces |
-| 8 | Display | **The GPU drivers drive the screen from the start: modes and refresh rates, several monitors with hotplug, vsync, frames scanned out from GPU memory. app_server speaks Linux's mode-setting interface (KMS) itself, one screen per output, for amdgpu and NVIDIA (through `nvidia-drm`); accelerants stay for drivers without KMS.** From R8. | One accelerant over KMS; or a RenkuOS display interface of its own in each driver |
+| 8 | Display | **The GPU drivers drive the screen from the start: modes and refresh rates, several monitors with hotplug, vsync, frames scanned out from GPU memory. app_server speaks Linux's mode-setting interface (KMS) itself, one screen per output, for amdgpu; NVIDIA gets its own display path in app_server through NVKMS's interface (8a, the user's choice); accelerants stay for drivers without KMS.** From R8. | One accelerant over KMS; or a RenkuOS display interface of its own in each driver |
 
 **Why, in short:** the project has to carry every recent card. Only K1 gets AMD there
 without writing new hardware code for each GPU generation. FreeBSD and OpenBSD run amdgpu this
@@ -451,9 +451,10 @@ take R8's results.
   KMS driver in the same release (`open-gpu-kernel-modules-620.85.02/kernel-open/nvidia-drm/`,
   MIT notice at `nvidia-drm-drv.c:4`), which FreeBSD ports as well
   (`freebsd-ports/graphics/nvidia-drm-kmod/pkg-descr:1`). NVKMS is MIT, and has a kernel
-  API that `nvidia-drm` builds on (R8 §5). R8 recommends carrying `nvidia-drm` on the
-  layer's DRM core, so NVIDIA speaks the same KMS interface as amdgpu (option N1). Its Linux
-  needs are to be measured first.
+  API that `nvidia-drm` builds on (R8 §5). R8 recommended carrying `nvidia-drm` on the
+  layer's DRM core (option N1). **The user chose N2 (2026-12-04):** NVKMS's own ioctl
+  interface, with an NVIDIA-only display path in app_server. `nvidia-drm` is not carried,
+  and the NVIDIA package doesn't depend on amdgpu's DRM core.
 
 ### 8.3 The options
 
@@ -480,7 +481,10 @@ take R8's results.
   - drivers without KMS: VESA, the EFI framebuffer, radeon_hd's older cards, intel_extreme;
   - a small KMS accelerant for `BWindowScreen`, which loads and clones app_server's
     accelerant (R8 §1.5).
-- **NVIDIA joins** through NVKMS and `nvidia-drm` on the same DRM core (R8 §5, option N1).
+- **NVIDIA** gets a second display `HWInterface` in app_server, over NVKMS's ioctls
+  (`nvkms-api.h:208-267`, R8 §5; option N2, the user's choice). It needs the same things
+  from NVKMS that the KMS one needs from KMS: outputs, modes, flips, vblank and
+  display-change events.
 
 **In app_server** (RenkuOS/Source pull requests; R8 §7 has the list):
 
@@ -500,7 +504,8 @@ R8 answers §8.4's questions from sources ([R8](research/R8-display.md)). Open a
 
 - **How an application hands a GPU buffer to app_server** for scanout. app_server's ports
   carry no descriptors (R8 §6.2).
-- **`nvidia-drm`'s Linux needs** on RenkuOS, to be measured like P1 (R8 §5).
+- **NVKMS's OS interface** (32 `nvkms_*` functions) on RenkuOS, for the NVIDIA package
+  (R8 §5).
 - **When RenkuOS loads a graphics driver** relative to app_server's start (R8 §8).
 - **P4 and P5,** on the card.
 
@@ -510,11 +515,11 @@ R8 answers §8.4's questions from sources ([R8](research/R8-display.md)). Open a
 |---|---|---|
 | `generic/gpu` core | RenkuOS/Source | a pull request series (R4 §10) |
 | amdgpu and the compatibility layer (K1) | its own package | a kernel add-on package, built from a pinned Linux release; how RenkuOSPorts packages kernel add-ons is not checked (R2 §7) |
-| NVIDIA's RM, NVKMS, `nvidia-drm` and the OS layer | its own package (the user's direction, R2 §5) | built from NVIDIA's release, with that release's GSP firmware; `nvidia-drm` uses the DRM core of amdgpu's layer (R8 §5) |
+| NVIDIA's RM, NVKMS and the OS layer | its own package (the user's direction, R2 §5) | built from NVIDIA's release, with that release's GSP firmware; NVKMS's ioctls for app_server's NVIDIA display path (8a) |
 | AMD firmware | linux-firmware's `amdgpu/` under `data/firmware/` | a package (R3 §2.3) |
 | libdrm with a RenkuOS port (U1) | RenkuOSPorts | a new recipe |
 | Mesa changes | RenkuOSPorts' Mesa patches | the WSI fixes and the surface gates (R6); the NVK back end; kopper |
-| app_server's KMS `HWInterface`, and a small KMS accelerant for `BWindowScreen` | RenkuOS/Source | pull requests; app_server links the RenkuOS libdrm (R8 §7) |
+| app_server's KMS `HWInterface` and NVKMS `HWInterface`, and small accelerants for `BWindowScreen` | RenkuOS/Source | pull requests; app_server links the RenkuOS libdrm (R8 §7) |
 | app_server: several screens, hotplug, scanout | RenkuOS/Source | a pull request series, beside idumych's compositor work |
 | pvr and radeon_hd changes | RenkuOS/Source | offered to their authors |
 
@@ -587,14 +592,16 @@ and any condition, such as "K1, if P1 shows …".
 
 | # | Decision | Chosen | Date | Notes |
 |---|---|---|---|---|
-| 1 | AMD kernel driver | | | |
-| 2 | How RADV reaches it | | | |
-| 3 | NVIDIA | K2 with U2 preferred (R2) | 2026-12-04 | form to confirm |
-| 4 | Shared kernel core | | | |
-| 5 | Sync objects | | | |
-| 6 | Presenting | | | |
-| 7 | idumych's and atomozero's drivers | | | |
-| 8 | Display | | | display is in the goal (the user's direction, 2026-12-04); the form is open |
+| 1 | AMD kernel driver | K1: Linux's amdgpu on a compatibility layer, with its display code, in its own package | 2026-12-04 | P1 found the layer bounded (R3 §8) |
+| 2 | How RADV reaches it | U1: a RenkuOS port of libdrm; RADV unchanged | 2026-12-04 | |
+| 3 | NVIDIA | K2 with U2: NVIDIA's open RM in its own package, a new NVK `nvkmd` back end | 2026-12-04 | confirmed |
+| 4 | Shared kernel core | a `generic/gpu` kernel module | 2026-12-04 | |
+| 5 | Sync objects | kernel timeline sync objects with `drm_syncobj` semantics, fresh or from MIT and ISC sources | 2026-12-04 | |
+| 6 | Presenting | buffer copy with R6's fixes, then Z1; OpenGL through zink | 2026-12-04 | |
+| 7 | idumych's and atomozero's drivers | radeon_hd keeps GFX8 and older cards' display; pvr moves to the shared core and gets the surface | 2026-12-04 | |
+| 8 | Display | app_server speaks KMS itself, one screen per output; accelerants stay for drivers without KMS and for `BWindowScreen` | 2026-12-04 | display is in the goal |
+| 8a | NVIDIA's display path | N2: NVKMS's own ioctls, an NVIDIA-only display path in app_server | 2026-12-04 | R8 had recommended N1 (`nvidia-drm`) |
+| 8b | Handing a GPU buffer to app_server | | | open; needed by M8 (R8 §6.2) |
 
 ## Licences of the sources drawn on
 
