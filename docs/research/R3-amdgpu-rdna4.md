@@ -4,14 +4,14 @@
 firmware, start-up order, first supporting releases); how FreeBSD and OpenBSD carry amdgpu;
 how far idumych's design could go.
 
-**Status: first pass written 2026-12-04, from sources only.** The card's IP versions come from
-Linux's documentation table (§2.1), not yet from the card itself. §6 says how to read them on
-the hardware.
+**Status: first pass written 2026-12-04.** From sources, and the card's IP discovery table
+read on the hardware (§1.3). Which firmware Linux loads on it is still to be read (§6).
 
 ## 0. Answers in short
 
-- **IP versions, by Linux's table:** GC 12.0.0, SDMA 7.0.0, PSP (MP0) and SMU (MP1) 14.0.2,
-  DCN 4.0.1, VCN 5.0.0 (§2.1). IH, MMHUB, NBIO and the rest are not in the table.
+- **IP versions, read off the card:** GC 12.0.0, SDMA 7.0.0 (two), PSP (MP0) and SMU (MP1)
+  14.0.2, display (DMU) 4.1.0, which Linux treats as DCN 4.0.1, VCN 5.0.0, IH 7.0.0, MMHUB
+  4.1.0, NBIF 6.3.1, HDP 7.0.0 (§1.3). They match Linux's documentation table (§2.1).
 - **Start-up:** common (soc24), GMC 12, IH 7, PSP 14, SMU 14, display, GFX 12, SDMA 7,
   VCN/JPEG 5, MES 12 (§2.2). The PSP loads the other blocks' firmware, and MES maps even the
   kernel's own queues.
@@ -85,22 +85,53 @@ One boot's syslog, `/boot/system/var/log/syslog`.
 
   Which set this card loads follows from its IP versions.
 
-### 1.3 Not known yet
+### 1.3 The IP discovery table, read on the hardware
 
-- **The IP versions** (GC, PSP, SMU, SDMA, VCN, DCN, and the rest). Mesa's comment makes
-  the RX 9060 a `GFX1200`. Neither the mapping from `GFX1200` to a GC version, nor the
-  card's discovery table, has been read. Ways to read them:
-  - under Linux, from the `ip_discovery/die/…` directory amdgpu creates under the PCI device
-    in sysfs (`amdgpu_discovery.c:1439-1449`). That needs the machine's other OS, and
-    possibly root;
-  - under RenkuOS, from the discovery table at the end of VRAM, through BAR0. That needs a
-    probe, which is not written.
+Read on 2026-12-04 under Linux 7.1.8, booted on the same machine, with
+`tools/amd-ip-discovery.sh`. That reads amdgpu's `ip_discovery` files in sysfs, without
+root (§6). One boot, one reading. amdgpu was loaded and drove the card's display outputs.
+
+- **Device `0000:2d:00.0`, `1002:7590`, revision `c0`,** as RenkuOS saw it (§1.1).
+- **One die, and every block reports `harvest` 0x0.**
+- **Linux 7.1 also names the directories.** Next to the numeric ones (`die/0/11/0`) there
+  are named ones (`die/0/GC/0`), with the same values.
+
+| Block (Linux's name) | hw_id | Version | Instances | What it is |
+|---|---|---|---|---|
+| GC | 11 | 12.0.0 | 1 | graphics and compute |
+| SDMA0, SDMA1 | 42, 43 | 7.0.0 | 1 each | DMA engines |
+| MP0 | 255 | 14.0.2 | 1 | the PSP |
+| MP1 | 1 | 14.0.2 | 1 | the SMU |
+| DMU | 271 | 4.1.0 | 1 | display (DCN) |
+| UVD (also VCN) | 12 | 5.0.0 | 1 | video |
+| OSSSYS | 40 | 7.0.0 | 1 | the interrupt handler (IH) |
+| MMHUB | 34 | 4.1.0 | 1 | memory hub |
+| ATHUB | 35 | 4.1.0 | 1 | |
+| HDP | 41 | 7.0.0 | 1 | host data path |
+| NBIF | 108 | 6.3.1 | 1 | the PCIe bus interface |
+| SMUIO | 4 | 14.0.2 | 1 | |
+| LSDMA | 91 | 7.0.0 | 1 | |
+| DF | 46 | 4.15.0 | 1 | data fabric |
+| UMC | 150 | 8.14.0 | 4 | memory controllers |
+| CLKA | 6 | 14.0.2 | 9 | clocks |
+| THM, FUSE | 3, 5 | 14.0.2 | 1 each | |
+| PWR | 10 | 9.0.0 | 1 | |
+| PCIE | 70 | 6.1.0 | 1 | |
+| SYSTEMHUB | 128 | 2.3.0 | 1 | |
+| DBGU_NBIO, DFX, DFX_DAP | 36, 37, 49 | 3.0.0, 5.0.0, 2.0.0 | 1 each | debug |
+| DIO, DAZ | 272, 274 | 127.127.63 | 1 each | |
+| no name in Linux 7.3 | 273, 282, 286, 293 | 1.0.3, 14.0.2, 5.0.0, 1.0.0 | 1 each | |
+
+- The hw_id numbers are Linux's (`linux-7.3/drivers/gpu/drm/amd/include/soc15_hw_ip.h:25-105`).
+  273, 282, 286 and 293 have no define there.
+- "What it is" is filled in only where this note uses the block.
+- The 127.127.63 entries look like placeholders. What they mean was not read.
+
+### 1.4 Not known yet
+
 - **The chip's name.** The other OS's `lspci` calls it "Navi 44". That comes from the PCI ID
   database there, which is not a pinned source.
-- **Which Linux and Mesa releases first supported it.** Not looked up yet. The clones are
-  shallow, so this needs history.
-- **MSI or MSI-X.** The card lists only MSI (§1.1). Which one amdgpu uses on it is not read
-  yet.
+- **The first Linux release that supported it** (§2.5). Mesa's is known: 25.0.0.
 
 ## 2. What amdgpu does on this card
 
@@ -123,14 +154,17 @@ Linux's documentation lists the RX 9060 XT
 The RX 9070 (XT) is the other RDNA 4 card listed: GC 12.0.1, SDMA 7.0.1, MP0 and MP1 14.0.3,
 the same DCN and VCN (`:29`).
 
-- The table is documentation, not the card. AGENTS.md §1 wants hardware facts read off the
-  hardware, so §6 confirms these.
-- **The discovery table names the display 4.1.0.** Linux records a DCN 4.1.0 as 4.0.1
-  (`amdgpu_discovery.c:2684`, `:2689-2690`). So the card is expected to report 4.1.0.
-- **Not in the table:** the versions of IH (`OSSSYS`), MMHUB, NBIO, HDP, SMUIO, LSDMA, ATHUB
-  and the others. They choose code too: for example IH 7.0.0 and 7.1.0 use `ih_v7_0`
-  (`amdgpu_discovery.c:2488-2490`), and GMC 12 has code for MMHUB 4.1.0 and 4.2.0
-  (`gmc_v12_0.c:606-611`). They come only from the card (§6).
+- **The card agrees** (§1.3): GC, SDMA, MP0, MP1 and VCN match.
+- **The card reports its display as 4.1.0.** Linux records a DCN 4.1.0 as 4.0.1
+  (`amdgpu_discovery.c:2684`, `:2689-2690`), which is the table's value.
+- **The blocks the table leaves out** come from the card (§1.3). They choose code too:
+  - IH 7.0.0: `ih_v7_0` (`amdgpu_discovery.c:2488-2490`);
+  - MMHUB 4.1.0: `mmhub_v4_1_0` (`gmc_v12_0.c:606-608`);
+  - NBIF 6.3.1: `nbif_v6_3_1` (`amdgpu_discovery.c:3502-3505`);
+  - HDP 7.0.0: `hdp_v7_0` (`:3547`);
+  - DF 4.15.0: `df_v4_15` (`:3572-3574`);
+  - SMUIO 14.0.2: `smuio_v14_0_2` (`:3622-3623`);
+  - LSDMA 7.0.0: `lsdma_v7_0` (`:3645`).
 
 ### 2.2 The blocks, and the order they start in
 
@@ -141,7 +175,7 @@ outside SR-IOV); amdgpu then starts them in that order. For these versions:
 |---|---|---|---|
 | 1 | common | `soc24` | `amdgpu_discovery.c:2377-2379` |
 | 2 | memory controller | `gmc_v12_0` | `:2440-2443` |
-| 3 | interrupt handler | `ih_v7_0`, if the IH is 7.0.0 or 7.1.0 | `:2488-2490` |
+| 3 | interrupt handler | `ih_v7_0` (IH 7.0.0) | `:2488-2490` |
 | 4 | PSP | `psp_v14_0` | `:2552-2555` |
 | 5 | SMU | `smu_v14_0` | `:2620-2626` |
 | 6 | display | `dm` | `:2684-2695` |
@@ -352,25 +386,24 @@ hardware layer would be written again for RDNA 4. That needs a split between the
 and the hardware code that the current code doesn't have. How the design should go is for R5
 and R7.
 
-## 6. Reading the IP versions on the hardware
+## 6. Reading the card on the hardware
 
-Two ways, both not done yet:
-
-- **Under the machine's other OS (Linux), without root.** amdgpu publishes the discovery
-  table under the PCI device: `ip_discovery/die/<die>/<hw_id>/<instance>/`
-  (`amdgpu_discovery.c:1440`, `:1449`, `:1388`, `:1269`). Each instance has read-only files
-  `hw_id`, `num_instance`, `major`, `minor`, `revision`, `harvest`, `num_base_addresses` and
-  `base_addr` (`:1025-1033`; `__ATTR_RO`). The directory names are numeric hardware IDs.
-  Also useful there, as a person with root:
+- **Under Linux, without root (done, §1.3).** amdgpu publishes the discovery table under the
+  PCI device: `ip_discovery/die/<die>/<hw_id>/<instance>/` (`amdgpu_discovery.c:1440`,
+  `:1449`, `:1388`, `:1269`). Each instance has read-only files `hw_id`, `num_instance`,
+  `major`, `minor`, `revision`, `harvest`, `num_base_addresses` and `base_addr`
+  (`:1025-1033`; `__ATTR_RO`). `tools/amd-ip-discovery.sh <host>` prints them over ssh.
+- **Under Linux, with root (not done yet):**
   - the kernel log's amdgpu lines;
   - the firmware versions loaded, in debugfs `amdgpu_firmware_info`.
-- **Under RenkuOS:** read the discovery table from the top of VRAM through BAR0
+- **Under RenkuOS (not done):** read the discovery table from the top of VRAM through BAR0
   (`amdgpu_discovery.c:323`; `DISCOVERY_TMR_OFFSET`, `amdgpu_discovery.h:30`). This needs a
   probe that maps BAR0, which is not written.
 
 ## 7. Not verified
 
-- **The IP versions on this card,** including the blocks not in Linux's table (§2.1, §6).
+- **The IP discovery table** was read once, under Linux 7.1.8, not 7.3 (§1.3). The meaning of
+  hw_ids 273, 282, 286 and 293, and of the 127.127.63 versions, was not read.
 - **Which firmware files Linux actually loads** on this card (§2.3).
 - **The first Linux release** to support it (§2.5), and whether FreeBSD's default
   drm-612-kmod does.
