@@ -4,8 +4,29 @@
 firmware, start-up order, first supporting releases); how FreeBSD and OpenBSD carry amdgpu;
 how far idumych's design could go.
 
-**Status: started.** Only §1, the card's identity, is written. The rest of R3 comes after R1
-and R4.
+**Status: first pass written 2026-12-04, from sources only.** The card's IP versions come from
+Linux's documentation table (§2.1), not yet from the card itself. §6 says how to read them on
+the hardware.
+
+## 0. Answers in short
+
+- **IP versions, by Linux's table:** GC 12.0.0, SDMA 7.0.0, PSP (MP0) and SMU (MP1) 14.0.2,
+  DCN 4.0.1, VCN 5.0.0 (§2.1). IH, MMHUB, NBIO and the rest are not in the table.
+- **Start-up:** common (soc24), GMC 12, IH 7, PSP 14, SMU 14, display, GFX 12, SDMA 7,
+  VCN/JPEG 5, MES 12 (§2.2). The PSP loads the other blocks' firmware, and MES maps even the
+  kernel's own queues.
+- **Firmware:** 15 files are declared for these versions, 4.4 MB, all in linux-firmware
+  20261124. With Linux's default settings, 12 of them are loaded (§2.3). Their licence allows
+  redistribution in binary form, with no limit on the operating system.
+- **First releases:** Mesa 25.0.0 (2025-02-19) has "initial GFX12 (RDNA4) support on RADV".
+  The first Linux release is not known yet (§2.5).
+- **FreeBSD:** drm-kmod's newest tag carries Linux 6.14's amdgpu, which builds every block
+  this card needs. FreeBSD 15 installs drm-kmod 6.12.110 by default. The port is LinuxKPI
+  (about 71,000 lines) plus 54 `#ifdef __FreeBSD__` lines in amdgpu (§3).
+- **OpenBSD:** its amdgpu has the RDNA 4 blocks too, at the same interface version as Linux
+  7.3 (§4).
+- **idumych's radeon_hd:** its render node and Mesa layer could carry over. Its hardware
+  layer is GFX8 APU code, and every block of it would be new for RDNA 4 (§5).
 
 ## 1. The card
 
@@ -81,13 +102,282 @@ One boot's syslog, `/boot/system/var/log/syslog`.
 - **MSI or MSI-X.** The card lists only MSI (§1.1). Which one amdgpu uses on it is not read
   yet.
 
-## 2. to 5. To come
+## 2. What amdgpu does on this card
 
-- the firmware blocks and their start-up order (amdgpu's IP-block list for these IP
-  versions);
-- drm-kmod and LinuxKPI;
-- OpenBSD;
-- idumych's design and RDNA 4.
+From Linux 7.3, `drivers/gpu/drm/amd/amdgpu/` unless another path is given.
+
+### 2.1 The IP versions, from Linux's table
+
+Linux's documentation lists the RX 9060 XT
+(`Documentation/gpu/amdgpu/dgpu-asic-info-table.csv:30`, columns from `:1`):
+
+| Block | What it is | Version |
+|---|---|---|
+| GC | graphics and compute | 12.0.0 |
+| SDMA | DMA engines | 7.0.0 |
+| MP0 | the PSP, the security processor that loads firmware | 14.0.2 |
+| MP1 | the SMU, power management | 14.0.2 |
+| DCN | display | 4.0.1 |
+| VCN | video decode and encode | 5.0.0 |
+
+The RX 9070 (XT) is the other RDNA 4 card listed: GC 12.0.1, SDMA 7.0.1, MP0 and MP1 14.0.3,
+the same DCN and VCN (`:29`).
+
+- The table is documentation, not the card. AGENTS.md §1 wants hardware facts read off the
+  hardware, so §6 confirms these.
+- **The discovery table names the display 4.1.0.** Linux records a DCN 4.1.0 as 4.0.1
+  (`amdgpu_discovery.c:2684`, `:2689-2690`). So the card is expected to report 4.1.0.
+- **Not in the table:** the versions of IH (`OSSSYS`), MMHUB, NBIO, HDP, SMUIO, LSDMA, ATHUB
+  and the others. They choose code too: for example IH 7.0.0 and 7.1.0 use `ih_v7_0`
+  (`amdgpu_discovery.c:2488-2490`), and GMC 12 has code for MMHUB 4.1.0 and 4.2.0
+  (`gmc_v12_0.c:606-611`). They come only from the card (§6).
+
+### 2.2 The blocks, and the order they start in
+
+`amdgpu_discovery_set_ip_blocks` adds the blocks in this order (`amdgpu_discovery.c:3654-3733`,
+outside SR-IOV); amdgpu then starts them in that order. For these versions:
+
+| # | Block | Linux code | Chosen at |
+|---|---|---|---|
+| 1 | common | `soc24` | `amdgpu_discovery.c:2377-2379` |
+| 2 | memory controller | `gmc_v12_0` | `:2440-2443` |
+| 3 | interrupt handler | `ih_v7_0`, if the IH is 7.0.0 or 7.1.0 | `:2488-2490` |
+| 4 | PSP | `psp_v14_0` | `:2552-2555` |
+| 5 | SMU | `smu_v14_0` | `:2620-2626` |
+| 6 | display | `dm` | `:2684-2695` |
+| 7 | GFX | `gfx_v12_0` | `:2772-2774` |
+| 8 | SDMA | `sdma_v7_0` | `:2833-2835` |
+| 9 | video | `vcn_v5_0_0` and `jpeg_v5_0_0` | `:2948-2951` |
+| 10 | MES, the hardware queue scheduler | `mes_v12_0` | `:2994-3001` |
+
+The family is `AMDGPU_FAMILY_GC_12_0_0` (`:3407`). No RAS, VPE, UMSCH or ISP block applies
+(`:2850-2862`, `:3031-3066`; the ISP list is under `CONFIG_DRM_AMD_ISP`, `:3069-3070`).
+
+What this means for a driver:
+
+- **The PSP loads the firmware.** Without a module parameter, `amdgpu_fw_load_type` is -1
+  (`amdgpu_drv.c:164`), which gives `AMDGPU_FW_LOAD_PSP` for every chip not listed by name
+  (`amdgpu_ucode.c:591-597`). So the PSP must start before the SMU and the engines, and it
+  takes the other blocks' images. The PSP itself boots from the SOS and TA images
+  (`psp_v14_0.c:72-75`).
+- **MES is needed even for the kernel's own rings.** On GC 12, `mes_v12_0` turns on MES and
+  MES-owned KIQ (`amdgpu_discovery.c:2997-2998`) and sets `enable_legacy_queue_map`
+  (`mes_v12_0.c:1827`). The kernel's graphics queues are then mapped by asking MES
+  (`amdgpu_gfx.c:812-825`), not by writing ring registers directly.
+- **The SMU is a dGPU SMU** (`smu_v14_0`, with `smu_v14_0_2_ppt.c`), not the APU SMU 8 that
+  idumych's driver uses (§5).
+
+Sizes of the Linux code for these blocks, in lines:
+
+| File | Lines |
+|---|---|
+| `gfx_v12_0.c` | 5,664 |
+| `amdgpu_psp.c` (common PSP code) | 5,075 |
+| `mes_v12_0.c` | 2,157 |
+| `sdma_v7_0.c` | 1,830 |
+| `gmc_v12_0.c` | 1,175 |
+| `ih_v7_0.c` | 875 |
+| `psp_v14_0.c` | 705 |
+| `mmhub_v4_1_0.c` | 644 |
+| `soc24.c` | 589 |
+| `gfxhub_v12_0.c` | 519 |
+| `imu_v12_0.c` | 407 |
+| `pm/swsmu/amdgpu_smu.c`, `smu14/smu_v14_0.c`, `smu14/smu_v14_0_2_ppt.c` | 9,051 |
+
+That is about 29,000 lines before the shared amdgpu core, display and video. They are counted
+with `wc -l`, including comments.
+
+### 2.3 Firmware
+
+Declared with `MODULE_FIRMWARE` for these IP versions, and present in
+`linux-firmware-20261124/amdgpu/`:
+
+| File | Bytes | Declared at | Loaded by default |
+|---|---|---|---|
+| `psp_14_0_2_sos.bin` | 421,216 | `psp_v14_0.c:34` | yes |
+| `psp_14_0_2_ta.bin` | 278,764 | `psp_v14_0.c:35` | yes |
+| `smu_14_0_2.bin` | 333,236 | `pm/swsmu/smu14/smu_v14_0.c:63` | yes |
+| `gc_12_0_0_pfp.bin` | 159,616 | `gfx_v12_0.c:73` | yes |
+| `gc_12_0_0_me.bin` | 267,568 | `gfx_v12_0.c:74` | yes |
+| `gc_12_0_0_mec.bin` | 259,584 | `gfx_v12_0.c:75` | yes |
+| `gc_12_0_0_rlc.bin` | 150,704 | `gfx_v12_0.c:76` | yes |
+| `gc_12_0_0_toc.bin` | 2,048 | `gfx_v12_0.c:77` | no: only for RLC backdoor loading (`gfx_v12_0.c:652-653`) |
+| `gc_12_0_0_imu.bin` | 132,352 | `imu_v12_0.c:35` | yes |
+| `gc_12_0_0_uni_mes.bin` | 299,408 | `mes_v12_0.c:38` | yes: `amdgpu_uni_mes` is 1 (`amdgpu_drv.c:227`; `amdgpu_mes.c:780-782`) |
+| `gc_12_0_0_mes.bin` | 636,048 | `mes_v12_0.c:36` | no: only without unified MES (`amdgpu_mes.c:789-792`) |
+| `gc_12_0_0_mes1.bin` | 609,840 | `mes_v12_0.c:37` | no, as above |
+| `sdma_7_0_0.bin` | 47,872 | `sdma_v7_0.c:48` | yes |
+| `vcn_5_0_0.bin` | 440,400 | `amdgpu_vcn.c:65`, `:94` | yes |
+| `dcn_4_0_1_dmcub.bin` | 368,288 | `display/amdgpu_dm/amdgpu_dm_dmub.h:62`; `amdgpu_dm_dmub.c:63` | yes |
+
+- 15 files, 4,406,944 bytes; the 12 loaded by default are 3,158,960 bytes.
+- **"Loaded by default" is from reading the code,** with Linux's default module parameters.
+  Which files Linux really loads on this card is checked on the hardware (§6).
+- `gfx_v12_0.c:626-633` loads `gc_12_0_0_rlc_kicker.bin` instead of `rlc.bin` on "kicker"
+  parts. linux-firmware has no such file for 12.0.0, and when a card counts as one was not
+  read.
+- **Licence:** `LICENSES/LICENSE.amdgpu` allows anyone to "install, reproduce, copy and
+  distribute copies, in binary form only", with no licence fee (`:3-7`). Conditions: no
+  reverse engineering, decompiling or disassembly (`:9-10`); the copyright notice,
+  permission notice and disclaimers go with it (`:12-15`). Unlike NVIDIA's (R2 §4), it does
+  not limit which operating system. This is a reading of the text, not legal advice.
+
+### 2.4 Interrupts
+
+amdgpu asks for exactly one vector, of any type (`PCI_IRQ_ALL_TYPES`), unless MSI is turned
+off (`amdgpu_irq.c:315-321`). This card lists MSI and no MSI-X (§1.1), so it would get one
+MSI vector. R4 covers what RenkuOS offers for MSI.
+
+### 2.5 First supporting releases
+
+- **Mesa 25.0.0**, released 2025-02-19 (`mesa-26.3.1/docs/relnotes/25.0.0.rst:1`), lists
+  "initial GFX12 (RDNA4) support on RADV" among its new features (`:70`). RenkuOS's Mesa,
+  26.3.1, is later.
+- **Linux: not known yet.** The linux-7.3 clone is shallow, so its history can't be read.
+  Two facts bound it: drm-kmod's Linux 6.14 import has all the blocks (§3), and FreeBSD's
+  6.12 port's support was not read. Finding it needs a clone with history, or the tags of
+  `amdgpu_discovery.c`.
+
+## 3. amdgpu on FreeBSD: drm-kmod and LinuxKPI
+
+- **drm-kmod's newest tag, `drm_v6.14`, carries Linux 6.14's DRM.** Its LinuxKPI version is
+  61400 (`drm-kmod-6.14/linuxkpi_version.mk:7`). Its amdgpu reports KMS interface 3.61
+  (`drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c:131-132`); Linux 7.3's reports 3.64.
+- **It builds every block this card needs** (`amd/amdgpu/Makefile`):
+  - `gfx_v12_0.c` (`:435`), `gmc_v12_0.c` (`:451`), `ih_v7_0.c` (`:462`), `imu_v12_0.c`
+    (`:465`), `jpeg_v5_0_0.c` (`:475`), `mes_v12_0.c` (`:484`), `psp_v14_0.c` (`:518`),
+    `sdma_v7_0.c` (`:527`), `soc24.c` (`:535`), `vcn_v5_0_0.c` (`:568`);
+  - `smu_v14_0.c` and `smu_v14_0_2_ppt.c` (`:1233-1235`);
+  - DCN 4.0.1's display code, `display/dc/*/dcn401` (`:112`, and others).
+
+  Its `amdgpu_discovery.c` handles GC 12.0.0, PSP 14.0.2 and DCN 4.1.0 as Linux 7.3 does
+  (`:1869`, `:2030`, `:2140-2142`; first lines of each case). It was not built or run here.
+- **What FreeBSD actually installs is older.** The `graphics/drm-kmod` metaport picks
+  `drm-612-kmod` on FreeBSD 15 amd64 from `OSVERSION` 1500509 (`freebsd-ports`,
+  `graphics/drm-kmod/Makefile:18-19`). That is tag `drm_v6.12.110_1`
+  (`graphics/drm-612-kmod/Makefile.version:4-5`). `drm-latest-kmod` is `drm_v6.12.85_3`
+  (`graphics/drm-latest-kmod/Makefile.version:4-5`). Whether 6.12 supports this card was not
+  read.
+- **How big the port is:**
+
+  | Part | Lines (`.c` and `.h`) |
+  |---|---|
+  | LinuxKPI in FreeBSD 15.1.0 (`sys/compat/linuxkpi`) | 70,855 |
+  | drm-kmod's own `linuxkpi` additions | 2,773 |
+  | drm-kmod `drivers/gpu/drm/amd/amdgpu` | 337,047 |
+  | drm-kmod `amd/display` | 529,511 |
+  | drm-kmod `amd/pm` | 174,487 |
+  | drm-kmod `amd/include` (mostly register headers) | 4,718,180 |
+  | drm-kmod DRM core (`drivers/gpu/drm/*.[ch]`) | 70,784 |
+  | drm-kmod `ttm` | 6,222 |
+
+  - FreeBSD's changes inside amdgpu are small: 54 `__FreeBSD__` lines in 28 files under
+    `drivers/gpu/drm/amd`, and 309 in all of drm-kmod's `drivers/gpu/drm`.
+  - drm-kmod leaves out amdkfd, the compute (ROCm) interface: 277 lines there against
+    Linux's full directory.
+  - For comparison, Linux 7.3: `amd/amdgpu` 383,524, `amd/display` 686,582, `amd/pm` 186,150,
+    `amd/include` 5,190,951, `ttm` 11,618.
+- **Firmware:**
+  - FreeBSD packages each firmware file as a kernel module. `gpu-firmware-amd-kmod` has a
+    flavour per IP version, including `gc_12_0_0`, `psp_14_0_2`, `sdma_7_0_0`, `smu_14_0_2`,
+    `vcn_5_0_0` and `dcn_4_0_1` (`graphics/gpu-firmware-amd-kmod/Makefile:35-131`), with
+    modules such as `amdgpu_gc_12_0_0_imu_bin.ko` (`pkg-plist:178-186`). They come from
+    FreeBSD's `drm-kmod-firmware` repository, tag 20260519 (`Makefile:149-151`).
+  - LinuxKPI's `request_firmware` asks `firmware_get` for the name as given, then the part
+    after the last `/`, then with `/`, `.` and `-` turned into `_`
+    (`freebsd-src-15.1.0/sys/compat/linuxkpi/common/src/linux_firmware.c:86-121`).
+
+## 4. amdgpu on OpenBSD
+
+- **OpenBSD's drm has the RDNA 4 blocks.** `files.drm` builds `gfx_v12_0.c` (`:740`),
+  `psp_v14_0.c` (`:822`), `sdma_v7_0.c` (`:832`), `soc24.c` (`:845`), `vcn_v5_0_0.c`
+  (`:868`) and the `dcn401` display code (`:985` and on), all under
+  `openbsd-src/sys/dev/pci/drm/`.
+- **Its amdgpu reports KMS interface 3.64,** the same as Linux 7.3
+  (`amd/amdgpu/amdgpu_drv.c:130-131`). Which Linux release it came from isn't recorded in the
+  tree: `include/linux/version.h` is empty, and the clone has no history.
+- **It matches this card as Linux does.** The PCI table ends with the same catch-all class
+  entries (`amdgpu_drv.c:2208-2220`). OpenBSD's match function accepts a catch-all entry only
+  for display class VGA or "misc" (`:3344-3355`).
+- **Its compatibility code is smaller than LinuxKPI:** `drm_linux.c` (4,186 lines) and
+  `include/` (461 headers, 64,437 lines). In `amd/`, OpenBSD marks its changes with
+  `__linux__` (122 lines), `notyet` (173) and `__OpenBSD__` (6).
+- **Firmware:** `request_firmware` calls OpenBSD's `loadfirmware()` with the Linux name
+  (`include/linux/firmware.h:22-28`). How the files are installed (OpenBSD's `fw_update`) is
+  outside this clone.
+
+## 5. idumych's design and RDNA 4
+
+idumych's radeon_hd work (RenkuOS/Source #739–#749, merged; R4 §11) drives a GFX8 APU,
+Stoney Ridge. From `idumych-radeon-gfx8`:
+
+- **Two layers.**
+  - The render node, `/dev/gpu/radeon_hd/<n>`: one client per open file descriptor, freed
+    on close. It has 16 operations, 7 of them debug ones
+    (`headers/private/graphics/radeon_hd/radeon_gpu.h:47-66`): buffer objects, CPU mapping,
+    GPU VA map and unmap, command submission, waits, queries. It is
+    `render_node.cpp` (2,642 lines).
+  - The hardware layer, `gfx8/`: `Gmc`, `GpuVm`, `IhRing`, `GfxRing`, `Smu8`, `Engine`,
+    `Fence`. 6,935 lines, plus 2,804 lines of register and firmware headers taken from Linux
+    v6.12 (`gfx8/amd/README:1-2`).
+- **The two layers are joined directly, without an interface between them.** The render
+  node includes `gfx8/Engine.h` (`render_node.cpp:52`), holds a `gfx8::Engine*` and a
+  `gfx8::GpuVm*` (`:102`, `:184`), creates the engine (`:549`) and each client's address
+  space (`:1170-1185`).
+- **It assumes an APU's memory.** "VRAM" is the carve-out of system memory. The first 32 MiB
+  stay with the display, and the last 2 MiB hold the engine's firmware and rings
+  (`radeon_gpu.h:28-37`). The RX 9060 XT has 16 GiB of its own VRAM behind a 16 GiB BAR
+  (§1.1).
+- **Firmware:** it reads files from `data/firmware/amdgpu` under the system, the system's
+  non-packaged and the user's non-packaged folders
+  (`src/add-ons/kernel/drivers/graphics/radeon_hd/gfx8/Gpu.cpp:214-216`). On Stoney the SMU
+  loads them (`GfxRing.cpp:30`).
+- **The Mesa side:** idumych's Mesa reimplements `ac_drm_*`, the layer RADV and radeonsi
+  share, over the render node (R1 §3.1).
+
+What carries over to RDNA 4, and what doesn't, as far as the sources show:
+
+| Part | For RDNA 4 |
+|---|---|
+| The render node's shape: a client per fd, freed on close, BOs, per-client VA, submit and wait | carries over; the ioctls would need RDNA 4's needs added (R1) |
+| `ac_drm_*` over the render node (Mesa) | carries over in principle. RADV on it was not tried (R1) |
+| `Smu8` (APU SMU loading firmware) | replaced by PSP 14 loading and SMU 14 power management (§2.2) |
+| `Gmc`, `GpuVm` (GMC 8.1, carve-out VRAM) | replaced by GMC 12 with GFXHUB 12 and MMHUB 4.x, and real VRAM |
+| `IhRing` (OSS 3.0) | replaced by IH 7 |
+| `GfxRing` (rings written directly) | replaced by GFX 12 with MES mapping the queues (§2.2) |
+| SDMA, video, display | not in radeon_hd's GFX8 work; SDMA 7 would be new |
+
+So the render node and the Mesa layer are a starting point for the interface, and the
+hardware layer would be written again for RDNA 4. That needs a split between the render node
+and the hardware code that the current code doesn't have. How the design should go is for R5
+and R7.
+
+## 6. Reading the IP versions on the hardware
+
+Two ways, both not done yet:
+
+- **Under the machine's other OS (Linux), without root.** amdgpu publishes the discovery
+  table under the PCI device: `ip_discovery/die/<die>/<hw_id>/<instance>/`
+  (`amdgpu_discovery.c:1440`, `:1449`, `:1388`, `:1269`). Each instance has read-only files
+  `hw_id`, `num_instance`, `major`, `minor`, `revision`, `harvest`, `num_base_addresses` and
+  `base_addr` (`:1025-1033`; `__ATTR_RO`). The directory names are numeric hardware IDs.
+  Also useful there, as a person with root:
+  - the kernel log's amdgpu lines;
+  - the firmware versions loaded, in debugfs `amdgpu_firmware_info`.
+- **Under RenkuOS:** read the discovery table from the top of VRAM through BAR0
+  (`amdgpu_discovery.c:323`; `DISCOVERY_TMR_OFFSET`, `amdgpu_discovery.h:30`). This needs a
+  probe that maps BAR0, which is not written.
+
+## 7. Not verified
+
+- **The IP versions on this card,** including the blocks not in Linux's table (§2.1, §6).
+- **Which firmware files Linux actually loads** on this card (§2.3).
+- **The first Linux release** to support it (§2.5), and whether FreeBSD's default
+  drm-612-kmod does.
+- **drm-kmod and OpenBSD on this card:** read, not built or run.
+- **Whether the display stays up** when a RenkuOS driver starts the PSP and SMU on a card
+  whose screen is the firmware's framebuffer. Not read.
+- **Whether RADV runs on idumych's `ac_drm_*` layer** (R1).
 
 ## Licences of the sources drawn on
 
@@ -96,5 +386,11 @@ One boot's syslog, `/boot/system/var/log/syslog`.
 - **Mesa `src/amd/common`:** MIT.
 - **linux-firmware's amdgpu files:** "Redistributable. See LICENSE.amdgpu for details",
   `SPDX-License-Identifier: LicenseRef-LICENSE.amdgpu`
-  (`linux-firmware-20261124/WHENCE:2267`, `:3012-3013`). The licence file,
-  `LICENSES/LICENSE.amdgpu`, is checked out since 2026-12-04 but not read yet.
+  (`linux-firmware-20261124/WHENCE:2267`, `:3012-3013`). `LICENSES/LICENSE.amdgpu` allows
+  redistribution in binary form, unmodified, without reverse engineering (§2.3).
+- **drm-kmod:** BSD-2-Clause, MIT and GPLv2 together, as its port says
+  (`freebsd-ports/graphics/drm-latest-kmod/Makefile:11-12`). FreeBSD's LinuxKPI: read for
+  facts only.
+- **OpenBSD's drm:** read for facts only.
+- **idumych's radeon_hd:** MIT (`radeon_gpu.h:1-4`); the GFX8 register headers keep Linux's
+  licence (`gfx8/amd/README`).
