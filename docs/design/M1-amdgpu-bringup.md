@@ -94,8 +94,8 @@ Sources, as pinned in [SOURCES.md](../SOURCES.md):
 | `CONFIG_X86_PAT` | off | system memory stays cached (§3.4) |
 | `DRM_AMDGPU_USERPTR` | off | designed at M3 |
 | `HSA_AMD` (KFD), SI, CIK, ACP, ISP | off | as in P1 |
-| `DRM_DISPLAY_DP_AUX_CEC` | off | CEC tunnelled over DisplayPort (`drivers/gpu/drm/display/Kconfig:25-33`). It drops the `cec` module and its character devices (R3 §8.3) |
-| `DEBUG_FS` | off | no debugfs on RenkuOS |
+| CEC (`CEC_CORE`, `CEC_NOTIFIER`) | on, and can't be off | the display code selects both (`drivers/gpu/drm/amd/display/Kconfig:11-12`). amdgpu itself calls only the notifier (`cec_notifier_conn_register`, `_unregister`, `cec_notifier_set_phys_addr`, `cec_fill_conn_info_from_drm`; P1's undefined symbols) and registers no CEC adapter, so no CEC device exists. The `cec` module is ported as Linux builds it. *Corrected:* the first version turned off `DRM_DISPLAY_DP_AUX_CEC`, which P1's build never had on |
+| `DEBUG_FS` | off | no debugfs on RenkuOS. Linux's own stubs then return `-ENODEV` (`include/linux/debugfs.h`), and the DRM debugfs objects aren't built. Block tracing (`BLK_DEV_IO_TRACE`) selects it (`kernel/trace/Kconfig:736`), so that is off too; it isn't part of the port |
 
 What each option turns off is checked when the build is set up in part 1. Where turning an
 option off changes behaviour amdgpu needs, the option stays on and the layer provides it.
@@ -212,6 +212,31 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   `CC_FLAGS_FPU` per directory, for example `display/dc/dml/Makefile:28` and
   `display/dc/dml2_0/Makefile:27`. The build copies Linux's per-file flags. Every other file
   is built with `-mgeneral-regs-only`, as the M0 module is.
+
+### 3.6 Two sides, kept apart
+
+- **RenkuOS's headers and Linux code can't meet in one file.** They use the same names for
+  different things. RenkuOS defines `atomic_set(int32* value, int32 newValue)` and
+  `atomic_add(int32* value, int32 addValue)`
+  (`renkuos-source/headers/os/support/SupportDefs.h:262`, `:285`). Linux code calls
+  `atomic_set` and `atomic_add` on an `atomic_t`, with its arguments the other way round.
+- **So the layer has two sides** (a choice of this design):
+  - **The Linux side:** headers under Linux's names. They define Linux's types, and the
+    inline helpers that only touch data (lists, `kref`, atomics on the compiler's
+    `__atomic` builtins, barriers). They never include a RenkuOS header. Where a type holds a
+    RenkuOS object, a mutex for example, it holds storage of a fixed size and alignment.
+  - **The RenkuOS side:** C files that include RenkuOS's headers and no Linux header. They
+    implement what touches the kernel: locks, waits, threads, timers, memory, PCI,
+    interrupts, firmware. They are called through functions with C linkage.
+  - **A bridge header** that includes neither side's headers. It gives each shared size and
+    alignment as a constant. Each side checks them with `_Static_assert`, so a wrong size
+    fails the build rather than corrupting memory.
+- **Semantics follow Linux, and are read from Linux.** Where a Linux header is only a
+  self-contained helper, it is taken unchanged and listed. Otherwise the layer's version is
+  written against Linux 7.3's header, and its notes cite the lines it follows.
+  For example, Linux's atomic operations that return a value are fully ordered, and those
+  that don't are unordered (`linux-7.3/Documentation/atomic_t.txt:165-172`). Getting such a
+  detail wrong does not fail loudly.
 
 ## 4. The driver on RenkuOS
 
@@ -356,15 +381,42 @@ The stages, a choice of this design:
 
 ## 7. Building
 
-- **On the VM, with GCC 13.3,** as M0 (M0 §11). The kernel add-on rules for x86_64 are
-  `-fno-pic -mcmodel=kernel` (`renkuos-source/build/jam/ArchitectureRules:449`) and
-  `-mno-red-zone -fno-omit-frame-pointer` (`:454-455`). Linux 7.3's own flags that matter
-  for this code are carried over where they don't conflict; the list is part 1.
+- **On the VM, with GCC 13.3,** as M0 (M0 §11).
+- **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
+  the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
+  - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
+    -fno-delete-null-pointer-checks -fno-tree-vectorize -mno-red-zone
+    -fno-omit-frame-pointer -D_KERNEL_MODE`, and RenkuOS's header paths;
+  - linked `-shared -nostdlib --no-undefined` against `kernel.so` and
+    `libgcc-kernel.a`, with `crtbeginS.o`, `crtendS.o` and `haiku_version_glue.o`.
+
+  So every symbol must come from the add-on itself or from the kernel. `generic/gpu` is
+  reached with `get_module`, not linked.
+  - *Corrected:* the first version of this note gave `-fno-pic -mcmodel=kernel`
+    (`ArchitectureRules:449`). Those are the flags for the kernel itself, not for add-ons.
+- **Linux 7.3's flags, file by file,** from P1's build (each object's `.o.cmd`). They are
+  sorted into three groups:
+  - **Kept, because they change what the code means:** `-std=gnu11`, `-fno-strict-overflow`,
+    `-funsigned-char`, `-fshort-wchar`, `-fno-common`, `-fms-extensions`,
+    `-fstrict-flex-arrays=3`, `-fno-builtin-wcslen`. Also kept: `-ftrivial-auto-var-init=zero`,
+    which zeroes uninitialised stack variables, a hardening the code is written with.
+    Each file's own `-D` and `-I` flags are kept too.
+  - **Floating point exactly as Linux:** 93 of the 1,076 objects under `drivers/gpu/drm`
+    are built with `CC_FLAGS_FPU`, `-msse -msse2 -mhard-float`
+    (`linux-7.3/arch/x86/Makefile:87-89`). Every other object gets `-mgeneral-regs-only`.
+  - **Dropped, as Linux's own machinery:** `-mcmodel=kernel` and `-fno-PIE` (RenkuOS's
+    model applies), the retpoline and return thunks, `-fpatchable-function-entry` (ftrace),
+    `-fcf-protection=branch`, and the stack protector guard in `%gs`. These are
+    build artefacts in P1's count too (R3 §8.3).
+    - Dropping the thunks means this code has the same Spectre v2 exposure as the rest of
+      RenkuOS's kernel. RenkuOS's add-on flags have none.
+    - Dropping `-fstack-protector-strong` with it: whether RenkuOS's kernel offers a stack
+      protector to add-ons is not read yet.
 - **Size:** P1's amdgpu with its display code had 11.7 MB of code (R3 §8.2), plus about
   1 MB for DRM and the rest. RenkuOS reserves the add-on's whole size in kernel address
   space (`src/system/kernel/elf.cpp:2410-2415`), and refuses an image whose memory size
   exceeds its file size by more than 8 KiB (`:2403-2408`). The build checks both.
-- **Where the source lives:** *open, for the person* (§10). The parts are the pinned Linux
+- **Where the source lives:** a dev tree of its own (§10). The parts are the pinned Linux
   files, the patch series, the layer, the RenkuOS driver, and a build file.
 
 ## 8. Threats and answers
@@ -403,14 +455,18 @@ and handles start at M2 and M3.
 3. **Stages A to D on the card,** one run each, each with the person's yes.
 4. **Stage E, the gate,** three runs.
 
-**For the person:**
+**Decided by the person, 2026-12-04** ("yes 4 reboots is fine continue"):
 
-- **The layer's base:** Linux 7.3's files unchanged, on a layer written here with OpenBSD's
-  public-domain and ISC code as a start (recommended, §3.1). The alternative is OpenBSD's
-  own patched copy of the DRM tree, which follows a Linux release that isn't recorded
-  (R3 §4).
-- **Where the package's source lives** (§7).
-- **The staged runs** (§6.1): five reboots before the gate, each asked for.
+- **The staged runs** (§6.1): four runs, stages A to D, each with a reboot and asked for
+  first, then the gate. Agreed in so many words.
+- **The layer's base:** Linux 7.3's files unchanged, on a layer written here (§3.1). The
+  person said to continue after the recommendation without naming it, so it is taken as
+  agreed and can still be changed. The alternative was OpenBSD's own patched copy of the
+  DRM tree, which follows a Linux release that isn't recorded (R3 §4).
+- **Where the package's source lives:** likewise taken from the recommendation. It is a
+  local dev tree beside the RenkuOS one, `amdgpu-linux-7.3` in the dev-tree folder (the
+  place agreed for M0, M0 §11). It becomes a repository when the person creates one and
+  pushes it.
 
 ## 11. Not verified
 
