@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu/nova,Documentation/gpu/amdgpu,drivers/video,arch/x86/configs
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
@@ -32,7 +32,7 @@ mesa              mesa-26.3.1                  https://gitlab.freedesktop.org/me
 freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebsd-src                  release/15.1.0                            tags:^release/[0-9]+\.[0-9]+\.0$         sys/compat/linuxkpi,sys/dev/pci,sys/vm
 drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
 freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod,graphics/drm-612-kmod,graphics/gpu-firmware-amd-kmod
-openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm
+openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm,sys/kern,sys/sys
 renkuos           renkuos-source               https://github.com/RenkuOS/Source                       ba6f37a4c548216c868964c02fbd6b35e9a00f04  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/kits/interface,src/kits/app,src/tests/add-ons,build/jam,docs,src/kits/game
 renkuos-gov       renkuos-planandgovernance    https://github.com/RenkuOS/PlanAndGovernance            9ed3893ac76274e3c1b63c8a9909dfd96ebb84e9  branch:main                              -
 renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 c26460486f23602b6725afa0105cfe7ec2fc958d  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
@@ -80,8 +80,14 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   the x86_64 defconfig the builds started from. The builds themselves ran in a full clone of
   the same tag (`v7.3`, c03c1a145) outside the reference directory, since a sparse blobless
   clone can't build.
+  `Documentation/gpu` (whole, in place of its `nova` and `amdgpu` folders), `Documentation/driver-api`,
+  `Documentation/arch/x86` and `drivers/iommu` were added on 2026-12-04, for the security
+  model (R9): DRM's node, master and reset rules, the dma-buf and IOMMU documents, and the
+  firmware-signing descriptions.
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
+  `sys/kern` and `sys/sys` were added to the sparse checkout on 2026-12-04, for
+  `pledge("drm")` (R9 §3).
 - **RenkuOS/Source and RenkuOSPorts:** `main` at the date checked.
   RenkuOS/Source's `src/kits/interface` and `src/kits/app` were added to the sparse checkout
   on 2026-12-04, for `BBitmap` and app_server's client memory (R6). `src/kits/game` was

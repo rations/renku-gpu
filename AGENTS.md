@@ -120,7 +120,8 @@ it (§1) or ask. Don't guess.
 
 - **Security is part of the design from the start.** Before the kernel code for a feature is
   written, its note says what a hostile program could do with it and how the design stops
-  that. The project's security model is a research note of its own (R9). Follow it, and change
+  that. The project's security model is a research note of its own,
+  [R9](docs/research/R9-security-model.md). Follow it, and change
   it only with the person's agreement.
 - **Every value from a program is untrusted.** That covers:
   - ioctl arguments, sizes, offsets and counts;

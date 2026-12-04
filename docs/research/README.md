@@ -1,6 +1,6 @@
 # Research notes
 
-One note per research task (R0-R8, in the local research plan), named after the task, for
+One note per research task (R0-R9, in the local research plan), named after the task, for
 example `R1-nvk-radv-kernel-interface.md` and `R3-amdgpu-rdna4.md`.
 
 Each note:
