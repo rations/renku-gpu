@@ -628,15 +628,15 @@ and any condition, such as "K1, if P1 shows …".
 | 8 | Display | R8 §10: the RenkuOS head API (`multi-monitor-design.md`), implemented in a KMS accelerant (amdgpu) and an NVKMS accelerant (NVIDIA); scanout hooks proposed as additions | 2026-12-04 | display is in the goal. Re-decided after R8 §10 (the first choice, app_server speaking KMS itself, was made before R8 had read the proposal). **Several monitors are designed in, and switched on when RenkuOS has the head API**; until then the version 1 hooks drive the primary head. |
 | 8a | NVIDIA's display path | N2: NVKMS's own ioctls, an NVIDIA-only display path in app_server | 2026-12-04 | R8 had recommended N1 (`nvidia-drm`) |
 | 8b | Handing a GPU buffer to app_server | | | open; needed by M8 (R8 §6.2) |
-| S1 | What "privileged" means in imported code (`capable()`, `os_is_administrator()`) | | | open; R9 §7 recommends false for every program, since every program is uid 0 |
-| S2 | Who holds the display | | | open; R9 §7 recommends the first opener of the display node (app_server), with leases for full-screen programs |
-| S3 | High GPU priority | | | open; R9 §7 recommends the master only |
-| S4 | No IOMMU | | | open; R9 §7 recommends proceeding, with all DMA mapping behind one shim function |
-| S5 | Descriptors and teams | | | open; R9 §7 recommends device descriptors bound to the opening team, sharing descriptors passable |
+| S1 | What "privileged" means in imported code (`capable()`, `os_is_administrator()`) | false for every program; only the kernel and the drivers' own kernel clients are privileged | 2026-12-04 | R9 §7's recommendation; every program is uid 0 today. Which of NVIDIA's 265 privileged control calls NVK and NVKMS need is listed before M9 |
+| S2 | Who holds the display | the first opener of each display node (app_server) is master; full-screen programs get a lease from it | 2026-12-04 | R9 §7's recommendation. Relies on app_server opening the node first, which is not verified yet (R9 §9) |
+| S3 | High GPU priority | the master only; `capable(CAP_SYS_NICE)` is false | 2026-12-04 | R9 §7's recommendation |
+| S4 | No IOMMU | proceed without one; every DMA address goes through the shim's `dma_map_*` functions | 2026-12-04 | R9 §7's recommendation. An IOMMU for RenkuOS is a separate kernel project to propose, not a prerequisite |
+| S5 | Descriptors and teams | render and display node descriptors work only in the team that opened them; dma-buf, sync_file and lease descriptors can be passed | 2026-12-04 | R9 §7's recommendation; passing goes through Decision 8b |
 
 **Security.** R9 is the project's security model (AGENTS.md §9). Its checklist (R9 §8) applies
 to every milestone (§10.2) and every pull request. S1–S5 above choose how imported privilege
-checks are answered on RenkuOS, and are needed before M1.
+checks are answered on RenkuOS; they were decided on 2026-12-04.
 
 ## Licences of the sources drawn on
 

@@ -51,7 +51,7 @@ as a threat model and as a checklist for every milestone and pull request.
     display and map all of an NVIDIA card's registers, and so all of memory.
   - Recommended: these answer **no** for every program. Display control goes to the first
     opener of the display node, which app_server is, as in Linux.
-  - This needs the person's agreement. (§7, S1–S5)
+  - The person chose this, and S2–S5 as recommended, on 2026-12-04. (§7, S1–S5)
 - **idumych's radeon_hd render node is careful.** It:
   - checks sizes exactly;
   - binds each descriptor to the team that opened it;
@@ -507,6 +507,8 @@ content do what only an add-on install could, at once and without a reboot.
 
 These choose how imported checks are answered on RenkuOS. Each changes what a program can do,
 so each needs the person's agreement (AGENTS.md §9).
+
+**Decided 2026-12-04: all five as recommended below** (ARCHITECTURE.md §12).
 
 - **S1. What "privileged" means.**
   - The question: Linux's `capable(CAP_SYS_ADMIN)` and NVIDIA's `os_is_administrator()`
