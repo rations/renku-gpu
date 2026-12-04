@@ -266,6 +266,9 @@ objects from the RM's events. Which is better is for R7; neither has been tried.
   copies each frame into a host-visible buffer (R1 §5). The back end then copies the rows
   into a `BBitmap` (`renkuosports/sys-libs/mesa/patches/mesa-26.3.1.patchset:1309-1320`).
   That only needs a mappable GTT buffer and a fence.
+  *Correction (2026-12-04, [R6](R6-presenting.md) §2):* it also needs the back end to wait on
+  that fence, host-cached memory for the copy, and for RADV an SDMA ring and a semaphore
+  between queues.
 - **Zero-copy, later (R6).** atomozero's EGL patch already does it for OpenGL on zink:
   - the frames are textures in areas of the application;
   - they are imported with `VK_EXT_external_memory_host`;

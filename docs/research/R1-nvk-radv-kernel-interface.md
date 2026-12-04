@@ -283,6 +283,10 @@ path "instead" of `wsi_configure_cpu_image`. In Mesa 26.3.1 the CPU-image path *
 buffer-blit path for a GPU driver, so the RenkuOS back end may need no change for it. That is
 untested; R6 checks it.
 
+**Correction (2026-12-04, [R6](R6-presenting.md)):** it does need changes. The common code
+waits for the copy's fence only for software drivers, so the back end must wait itself; the
+copy's memory should be host-cached; and RADV copies on an SDMA queue (R6 §2).
+
 ## 6. What this means for U1 and U2 (research plan §3)
 
 These are observations for R5 and R7, not a recommendation.
