@@ -85,7 +85,10 @@ Sources, as pinned in [SOURCES.md](../SOURCES.md):
 - `include/drm`, `include/uapi/drm`;
 - Linux's MIT-licensed shared code: `drivers/dma-buf/dma-resv.c`, `drivers/gpu/buddy.c`,
   `drivers/video/aperture.c`, `drivers/video/hdmi.c` (R3 §8.5);
-- `lib/refcount.c`, Linux's out-of-line reference-count functions, GPL-2.0 (§3.8).
+- `lib/refcount.c`, Linux's out-of-line reference-count functions, GPL-2.0 (§3.8);
+- `lib/errname.c` unchanged, and `lib/vsprintf.c` adapted with `string_escape_mem` from
+  `lib/string_helpers.c`, GPL-2.0 and GPL-2.0-only (§3.10). `lib/ratelimit.c`, `kasprintf.c`
+  and `hexdump.c` follow unchanged when time and `kmalloc` are designed.
 
 **Configuration** (a choice of this design, from P1's, R3 §8.1):
 
@@ -173,7 +176,7 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | RCU, SRCU | *to design in part 1* | |
 | atomics, barriers, `refcount_t`, `kref` | Linux's own x86-64 headers and `lib/refcount.c`, unchanged; the layer's `alternative.h` and `barrier.h` | §3.8 |
 | `WARN`, `BUG`, `panic` | Linux's generic `bug.h`; a `panic` that never returns | §3.9 |
-| `printk`, `pr_*`, `dev_*` | *to design in part 1* | §3.9 |
+| `printk`, `pr_*`, `dev_*`, `snprintf`, `sscanf` | Linux's `lib/vsprintf.c`, adapted; out through `dprintf("%s")` | §3.10 |
 | dma_fence | OpenBSD's ISC implementation (P3) | `drm_linux.c:1810` on |
 | `aperture_remove_conflicting_pci_devices` | see §6.3 | R8 §8 |
 | sysfs, hwmon, debugfs, tracepoints, perf | stubs that hide (§3.2) | |
@@ -503,10 +506,173 @@ returning `int`, and a returned pointer would lose its upper half.
   - So the Linux side's `panic` is renamed to the layer's (§3.6). The layer formats the
     message and calls RenkuOS's `panic` in a loop that never ends. `continue` in the
     debugger then comes straight back to it.
-- **Where the messages go is `printk`'s design,** *to design in part 1, next*. Linux's
-  format strings have extensions, such as `%pe` and `%pS`, that RenkuOS's `vsnprintf` must
-  be checked against before anything is printed through it. Until then, `printk.h` is
-  taken unchanged, and `_printk` is unresolved at link.
+- **Where the messages go is `printk`'s design,** §3.10. `printk.h` is taken unchanged.
+
+### 3.10 `printk` and string formatting (part 1 design)
+
+**What the code asks for.** The imported sources use these, counted in the compiled `.c`
+files and every header under `linux/` of the dev tree, from string literals, comments
+removed:
+- `%p` extensions (Linux's `lib/vsprintf.c:2533-2627`):
+  - `%pe` 37;
+  - `%ph` 33, with `%phC`, `%phD`, `%phN` once each;
+  - `%pV` 17;
+  - `%p4cc` 13;
+  - `%ps` 13;
+  - `%ptSp` 3, `%pOF` 3;
+  - `%pE` 2;
+  - `%pad`, `%pap`, `%pGg` and `%pOFf` once each.
+- Plain `%p`: 230.
+- Length modifiers past C89: `%hhu` 12, `%Lx`/`%Ld`/`%Lu` 16, and `%z`.
+- Other formatting functions, as words in the compiled `.c` files: `sprintf` 91, `snprintf` 71, `scnprintf` 13, `kasprintf` 11,
+  `sscanf` 16, `print_hex_dump` 8, `__ratelimit` 8, and the `dev_*_ratelimited` macros.
+- `%f`: about 3,100, all in the display code's DML. They are compiled out:
+  - `dml_print` is `pr_debug` (`display/include/logger_types.h:51`), which is `no_printk`
+    without `DEBUG`;
+  - DML 2.1's double formats exist only above the default log level, `WARN`
+    (`dml2_0/dml21/src/inc/dml2_debug.h:96`, `:168-180`).
+
+  Linux's formatter has no `%f` either.
+
+**RenkuOS's kernel `vsnprintf` is not a Linux formatter** (`src/system/kernel/lib/kernel_vsprintf.cpp`):
+- `%p` prints the raw address, and the letters after it print as text (`:403-412`).
+  `%pe`, `%pV` and `%pad` would print the wrong thing, and every `%p` would show a kernel
+  address.
+- It knows `h`, `l`, `ll`, `L` and `z` only (`:344-354`). `hh`, `j` and `t` fall to
+  `default` (`:441-449`): the letter is printed, and its argument isn't taken. Every later
+  conversion then reads the wrong argument. A `%s` after it can read an integer as a
+  pointer.
+- It honours `%n`, which writes to memory (`:414-422`). Linux refuses it: "Since %n poses a
+  greater security risk than utility" (`lib/vsprintf.c:2789-2793`).
+- `%f` takes a `double` (`:392-400`).
+- `%s` of an error pointer reads through it. Only `NULL` is caught (`:375-376`).
+
+**So Linux's format strings never reach it.** The layer formats with Linux's own code, and
+hands RenkuOS only the finished text, as `dprintf("%s", text)`. `dprintf` is the exported
+call (`headers/os/drivers/KernelExport.h:204`).
+
+**The formatter: Linux's `lib/vsprintf.c`, adapted** (GPL-2.0-only, as the original; the
+layer's `lib/vsprintf.c`, its header kept):
+- **Why not unchanged:** it includes clk, OF, networking, block devices, credentials, and
+  `../mm/internal.h` for the page-flag names (`lib/vsprintf.c:20-58`). Most of the kernel
+  would come with it, for extensions amdgpu doesn't use.
+- **Why not RenkuOS's, or new code:** Linux's is the formatter this code was written
+  against, and Linux's own test checks it. The adaptation keeps its functions as they are
+  and removes whole cases. A new formatter would have to match it by testing alone.
+- **Kept unchanged:**
+  - `format_decode`, with its refusals. An unsupported conversion, `%n` or `%f`, warns once
+    and stops the output there, because "the remaining specifiers and arguments would be
+    out of sync" (`:2814-2816`, `:2964-2974`);
+  - `number`, `string`, `widen_string`, `error_string` and `check_pointer`. A pointer below
+    the first page, or an error value, prints as `(null)` or `(efault)` and is not read
+    (`:698-722`);
+  - `vsnprintf`, `vscnprintf`, `snprintf`, `scnprintf`, `vsprintf`, `sprintf`; `vsscanf`
+    and `sscanf`, with `simple_strto*` and `kstrtox.h`.
+- **`%p` extensions kept, as Linux has them:**
+  - `%pe`, with `lib/errname.c` taken unchanged (GPL-2.0);
+  - `%ph` and its `C`, `D` and `N` forms;
+  - `%pV`: a nested `vsnprintf` (`:1716-1729`);
+  - `%p4cc`;
+  - `%pad`, `%pap`. These print the bus or physical address in full, as on Linux;
+  - `%ptS`, with `p` only: seconds and nanoseconds (`:1988-2008`). `%ptR` and `%ptT`
+    need a calendar, and print Linux's `(%pt?)`;
+  - `%pE`, with `string_escape_mem` taken from `lib/string_helpers.c` (GPL-2.0-only) into
+    the same file. That file's other functions need `fs.h` and `mm.h`.
+- **`%pOF`:** `CONFIG_OF` is off (port config), so Linux's own path prints `(%pOF?)`
+  (`device_node_string`).
+- **`%pGg`:** Linux prints names from the memory manager's tables. The layer prints the
+  value in hex. Its one use is an allocation failure in `drm_managed.c`.
+- **Any other extension prints as a plain `%p`,** as Linux's `default` case does
+  (`:2626-2627`). Linux's `case` lines for the removed extensions stay, as comments.
+
+**Kernel addresses are not printed:**
+- **A plain `%p`, and every unknown extension, prints `(____ptrval____)`.** This is Linux's
+  own output when the hash key isn't ready yet (`:809-837`). NULL and error values still
+  print as numbers, as on Linux.
+  - Linux hashes the address with SipHash and a random key instead (`:758-806`). On
+    RenkuOS, the key has no source yet:
+    - `secure_random_value` is an MD4 hash of the time, thread, CPU and clock, so it can be
+      predicted (`src/system/kernel/util/Random.cpp:109-127`);
+    - the Yarrow generator offers no call to other kernel modules, only its device's `read`
+      (`src/add-ons/kernel/bus_managers/random/driver.cpp:83-89`, `:320-334`).
+
+    Hashing waits until a key source is designed. Until then, two `%p` in one message can't
+    be told apart.
+  - **Why it matters on RenkuOS:** the kernel's own base is fixed at
+    `0xffffffff80000000` (`headers/private/kernel/arch/x86/arch_kernel.h:40`). *Not
+    verified:* who can read the syslog. `syslog_daemon` isn't in the RenkuOS clone's
+    sparse checkout.
+- **`%ps` and `%pS` print `amdgpu+0x<offset>`** when the address is inside the add-on's own
+  image, and `(____ptrval____)` otherwise.
+  - Linux without `kallsyms` prints the address itself (`:1011`).
+  - RenkuOS's symbol lookup is for the kernel debugger. It runs without the image lock
+    (`src/system/kernel/elf.cpp:1792-1809`, the lock commented out), so calling it while
+    add-ons load and unload would race.
+  - The offset names the function with `addr2line` against the add-on's file. Where the
+    image's bounds come from is *to check at link*.
+
+**`_printk` and its kin** (`include/linux/printk.h:149-165`), the layer's (MIT, apart from
+the formatter):
+- **Levels:**
+  - `KERN_<n>` is the start-of-header byte and a digit;
+  - the layer drops it, and prefixes `amdgpu: `, with the level's word for warnings and
+    worse;
+  - `KERN_CONT` gets no prefix, so a continued line stays one line in the syslog.
+
+  `pr_debug` and `dev_dbg` compile to nothing (`DYNAMIC_DEBUG` off). DRM's debug messages
+  run only when the `drm.debug` mask asks for them, and it starts at 0
+  (`include/drm/drm_print.h:144-165`).
+- **The buffer:**
+  - one per CPU and nesting level, two levels deep, 1,024 bytes each;
+  - allocated when the layer starts, from `smp_get_num_cpus()`
+    (`headers/private/kernel/smp.h:97`);
+  - formatted and printed with interrupts off, so nothing else on that CPU uses it.
+  - A warning from inside the formatter (an unsupported conversion) prints at the second
+    level. A third level is dropped and counted.
+  - Not on the stack: the kernel stack is 16 KiB (`headers/private/kernel/kernel.h:70-71`)
+    and amdgpu's call chains are deep. Its overflow ends in a double fault, on its one
+    guard page (`:63-68`, `:76-77`).
+  - 1,024 is also `dprintf`'s own limit (`src/system/kernel/debug/debug.cpp:121-123`).
+- **`dprintf`'s cost:**
+  - serial output is on by default (`debug.cpp:90`, `:1798-1799`);
+  - it is written byte by byte, with interrupts off, polling the port for each character at
+    115,200 baud (`arch/x86/arch_debug_console.cpp:62`, `:89-102`, `:413-430`). That is
+    about 87 µs a character, about 9 ms for a 100-character line.
+  - *Not verified:* whether the AMD test machine has a serial port. Without one, the first
+    character times out and serial output stops (`:92-97`).
+- **Messages a program can cause are limited:**
+  - those printed on a thread of a team other than the kernel's share one limit.
+    `team_get_current_team_id` and `team_get_kernel_team_id` tell which
+    (`headers/private/kernel/team.h:32-33`). These are the ioctl paths;
+  - the limit is Linux's default, 10 in 5 seconds (`include/linux/ratelimit_types.h:9-10`);
+  - when messages pass again, one line gives the count dropped;
+  - kernel threads are not limited: start-up, reset, work items and interrupts.
+- **`dev_printk` and friends:**
+  - `_dev_err` and the rest (`include/linux/dev_printk.h:34-56`) are defined in
+    `drivers/base/core.c`, which isn't imported;
+  - the layer prints Linux's `"%s %s: "` prefix, driver and device name, then the message
+    through `%pV`;
+  - the device name waits for the layer's `struct device`.
+- **Taken unchanged once their dependencies exist:**
+  - `lib/ratelimit.c`, with jiffies (time design);
+  - `lib/kasprintf.c`, with `kmalloc`;
+  - `lib/hexdump.c`, for `print_hex_dump`.
+
+  All are GPL-2.0.
+- **`warn_slowpath_fmt` and `renku_linux_panic`** (§3.9) use the same path:
+  - a warning prints the file, the line, the caller as `%pS`, and the message;
+  - `panic` formats its message into a buffer of its own, then calls RenkuOS's `panic`
+    with `"%s"` in a loop that never ends.
+
+**Tests (host, part 1):**
+- the cases of Linux's own `lib/tests/printf_kunit.c` (GPL-2.0-only) for every conversion
+  kept, with their expected strings, through a small KUnit shim;
+- every `%p` extension in the list above;
+- `%n`, `%f` and an unknown conversion stop the output, with one warning;
+- `hh`, `j` and `t` take their argument;
+- error pointers and pointers below the first page print without being read;
+- output is cut at the buffer, and the would-be length returned, for every size from 0 up;
+- a warning raised inside the formatter, at the second level.
 
 ## 4. The driver on RenkuOS
 
@@ -803,6 +969,11 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
 - The rename by assembler label (§3.6, §3.9) with RenkuOS's GCC 13.3. It was tried with the
   host's GCC 14.2 only: a label on the first declaration is kept by a later one without
   it.
+- Who can read the syslog on RenkuOS, which decides what a printed address gives away
+  (§3.10).
+- Whether the AMD test machine has a serial port, which decides what each message costs
+  (§3.10).
+- Where the add-on's image bounds come from, for `%ps` (§3.10, *to check at link*).
 
 ## Licences of the sources drawn on
 
@@ -818,7 +989,9 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   loadable add-on in a package of its own (R4 §10), which is this design (ARCHITECTURE.md
   §9). The layer's own code is MIT and goes in that package.
 - **Linux's shared code used:** `dma-resv.c`, `buddy.c`, `aperture.c` MIT; `hdmi.c` its MIT
-  permission notice (R3 §8.5); `lib/refcount.c` GPL-2.0 (§3.8).
+  permission notice (R3 §8.5); `lib/refcount.c` GPL-2.0 (§3.8); `lib/errname.c` GPL-2.0, and
+  `lib/vsprintf.c` and `lib/string_helpers.c` GPL-2.0-only, the formatter adapted from them
+  (§3.10).
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
