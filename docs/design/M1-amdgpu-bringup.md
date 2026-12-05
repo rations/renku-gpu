@@ -817,6 +817,107 @@ groups, in the order they are designed, each needing those before it:
 
 **Tests (host):** §9, the lists.
 
+### 3.13 `kmalloc`, `kfree` and `vmalloc` (part 1 design)
+
+The ported code calls `kfree` 1,674 times, `kzalloc_obj` 940, and `kvfree`, `kcalloc`,
+`kmemdup`, `krealloc`, `vmalloc`, `kmem_cache_*` and 7.3's other `*_obj` forms
+(`#include` lines and calls counted in the dev tree, 2026-12-05).
+
+**What RenkuOS's kernel offers, and its limit:**
+- `malloc_etc`, `memalign_etc` and `free_etc`, with `HEAP_DONT_WAIT_FOR_MEMORY` and
+  `HEAP_DONT_LOCK_KERNEL_SPACE` (`headers/private/kernel/heap.h:18-30`, `:48-51`). They
+  serve sizes up to 16 KiB from object caches, one per size class, and larger ones from
+  the memory manager (`src/system/kernel/slab/allocator.cpp:39-49`, `:92-123`). A
+  power-of-two class is aligned to its size (`:198`); the others to 8 bytes
+  (`slab/slab_private.h:17`).
+- **They may sleep, whatever the flags.** An allocation takes the depot's read-write lock,
+  then may take the cache's mutex (`slab/ObjectDepot.cpp:269`, `slab/Slab.cpp`'s
+  `object_cache_alloc`; `slab/ObjectCache.h:46`). A free takes the same. A debug kernel
+  panics when either lock is taken with interrupts disabled (`locks/lock.cpp:539`, `:745`).
+- `deferred_free` may be called with interrupts disabled. It puts the block on a list
+  under an interrupts-off spinlock, and a kernel daemon frees it about once a second
+  (`src/system/kernel/heap.cpp:81-89`, `:108-112`).
+
+**What Linux allows that this doesn't:** `GFP_ATOMIC` and `GFP_NOWAIT` allocations under a
+spinlock or in an interrupt handler (`include/linux/gfp_types.h:370`, `:373`; neither has
+`__GFP_DIRECT_RECLAIM`, `gfp.h:20-23`), and `kfree` from any context. The ported code has
+about 20 such allocations: amdgpu's PASID and VMID tables under spinlocks
+(`amdgpu_ids.c:127`, `:370`, `:430`, `:483`), the display interrupt code
+(`amdgpu_dm_irq.c:638`, `:1935`, `:1942`, `:2310`, `:2316`; `amdgpu_dm_crtc.c:381`),
+`drm_gem.c:498` under the handle table's spinlock, and others. Every layer spinlock
+disables interrupts (`layer/src/renku/lock.cpp`, `renku_spin_lock`; §3.7), so "may not
+sleep" is "interrupts are disabled" in the layer.
+
+**The design:**
+- **`kmalloc` looks at where it is called from,** not only at its flags:
+  - interrupts enabled: `memalign_etc`, with `HEAP_DONT_WAIT_FOR_MEMORY` when the flags
+    don't allow blocking. It may still wait for a lock briefly, which Linux's doesn't;
+    that matters only inside RCU read sections, which are designed in group 4.
+  - interrupts disabled, and flags that don't allow blocking: the **atomic reserve**. It is
+    blocks of a few size classes, allocated in advance from a thread, held under a layer
+    spinlock. When a class runs low, a kernel thread refills it. An empty class, or a size
+    above the largest, fails with `NULL`, which Linux's callers of `GFP_ATOMIC` handle,
+    since it may fail on Linux too. The class sizes are *to measure at bring-up*: the
+    largest object allocated atomically (`struct dc_stream_state`, `dc_stream.c:218`) is
+    to be measured, not guessed.
+  - interrupts disabled, and flags that allow blocking: a bug in the caller (Linux's
+    "sleeping function called from invalid context"). The layer warns once and fails with
+    `NULL`, rather than letting RenkuOS panic or deadlock.
+- **`kfree`:** `free_etc` with interrupts enabled; `deferred_free` with interrupts disabled.
+  A block from the reserve is an ordinary heap block, so it frees the same way. `NULL` and
+  `ZERO_SIZE_PTR` are ignored, as Linux does (`slab.h:271`).
+- **Alignment:** Linux promises 8 bytes (`slab.h:622`), the size's own alignment for a
+  power-of-two size, and otherwise the largest power of two that divides the size
+  (`Documentation/core-api/memory-allocation.rst:146-150`): 32 bytes for a 96-byte
+  block. RenkuOS's non-power-of-two classes give 8. So the layer asks `memalign_etc` for
+  that largest power-of-two divisor whenever it is over 8. RenkuOS then takes the next
+  power-of-two class, which is aligned to its size (`allocator.cpp:94-103`), or makes the
+  memory manager align above 16 KiB (`:104-107`). Some memory is wasted, and Linux's
+  promise is kept.
+- **Every allocation is zeroed** (Linux's `init_on_alloc`, off in Linux's build). A block
+  never shows what was there before, so an uninitialised field copied to a program can't
+  leak kernel data. The cost is a `memset`. *For the person to confirm* (§10).
+- **Largest size:** Linux's `KMALLOC_MAX_SIZE` (`slab.h:667-673`) is kept: above it,
+  `kmalloc` warns and fails, as Linux does. Sizes are computed by Linux's own
+  overflow-checked macros (`kmalloc_array`, `__alloc_objs`, `slab.h:1087-1223`), kept
+  unchanged.
+- **`vmalloc`:** a kernel area, `B_ANY_KERNEL_ADDRESS`, `B_FULL_LOCK`, readable and
+  writable by the kernel only, never `B_CLONEABLE_AREA` (`headers/os/kernel/OS.h:73-106`;
+  `KernelExport.h:126-127`). No program can clone it (`vm/vm.cpp:2541-2548`; R9).
+  - The layer keeps its own table of the areas it made. `vfree` and `is_vmalloc_addr` look
+    an address up there. So a wrong pointer can never delete an area the layer didn't
+    make; it warns instead.
+  - `vfree` with interrupts disabled queues the area for a thread to delete, as Linux
+    defers it from an interrupt (`mm/vmalloc.c:3488-3490`, `vfree_atomic` `:3424`).
+- **`kvmalloc`:** Linux's rule: `kmalloc` first, without retrying or warning above a page;
+  then, only above a page, `vmalloc`; above `INT_MAX`, fail (`mm/slub.c:7000-7047`).
+  `kvfree` sends each to its own free.
+- **`kmem_cache`:** three in the ported code (`amdgpu_sync.c:499`, `amdgpu_ring_mux.c:163`,
+  `sched_fence.c:38`), none `SLAB_TYPESAFE_BY_RCU`. So a cache is a size and an alignment
+  over `kmalloc`. Its objects are freed like any block. A `SLAB_TYPESAFE_BY_RCU` cache
+  would need more, and is refused at creation.
+- **The headers:** `gfp_types.h` taken unchanged, for the flag values. `slab.h` and `gfp.h`
+  are the layer's own. Linux's pull in RCU, workqueues, per-CPU reference counts and
+  memory zones (`include/linux/slab.h:15-24`, `gfp.h:5-11`). The layer's keep Linux's
+  macros for sizes and the `*_obj` forms, unchanged and marked (GPL-2.0), and declare the
+  layer's functions. `kfree_rcu` comes with RCU (group 4).
+- **Not in this part:** pages, `vmap`, `vmalloc_to_page`, DMA mapping (§3.4, with
+  `struct page`).
+
+**What a hostile program could do, and the answer** (AGENTS.md §9; R9):
+- *Read stale kernel data through an uninitialised field:* every block is zeroed.
+- *Make a size overflow:* Linux's checked macros are kept; the layer adds no unchecked
+  multiplication.
+- *Exhaust memory through an ioctl:* the ioctls are later milestones, and amdgpu's own
+  limits apply. Not in M1, which offers none.
+- *Get a wrong pointer freed:* `vfree` frees only the layer's areas. `kfree` of a pointer
+  that isn't a heap block is RenkuOS's own case, as it is for any kernel code.
+
+**Tests (host):** each context rule, with the harness's interrupts flag; the reserve
+emptied and refilled; zeroing; alignment for every size up to 64 KiB, against the largest
+power-of-two divisor; the largest
+size; `vfree` of an address not the layer's; `kvmalloc` on both sides of its threshold.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -1155,6 +1256,9 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   local dev tree beside the RenkuOS one, `amdgpu-linux-7.3` in the dev-tree folder (the
   place agreed for M0, M0 §11). It becomes a repository when the person creates one and
   pushes it.
+
+**For the person to confirm** (not blocking): the layer zeroes every allocation (§3.13),
+as Linux does with `init_on_alloc`, which is off in Linux's build.
 
 **For the person to decide, later** (not blocking): `CONFIG_LIST_HARDENED` is off, as in
 Linux's build (§3.12). On, each list change checks its neighbours' pointers first and
