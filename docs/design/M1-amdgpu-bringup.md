@@ -86,9 +86,11 @@ Sources, as pinned in [SOURCES.md](../SOURCES.md):
 - Linux's MIT-licensed shared code: `drivers/dma-buf/dma-resv.c`, `drivers/gpu/buddy.c`,
   `drivers/video/aperture.c`, `drivers/video/hdmi.c` (R3 §8.5);
 - `lib/refcount.c`, Linux's out-of-line reference-count functions, GPL-2.0 (§3.8);
-- `lib/errname.c` unchanged, and `lib/vsprintf.c` adapted with `string_escape_mem` from
-  `lib/string_helpers.c`, GPL-2.0 and GPL-2.0-only (§3.10). `lib/ratelimit.c`, `kasprintf.c`
-  and `hexdump.c` follow unchanged when time and `kmalloc` are designed.
+- `lib/vsprintf.c` adapted, with `string_escape_mem` from `lib/string_helpers.c`, and, until
+  `linux/kernel.h` can be included, `lib/errname.c` and `lib/hexdump.c`'s tables as marked
+  blocks; GPL-2.0 and GPL-2.0-only (§3.10). `lib/ctype.c` unchanged, GPL-2.0.
+  `lib/ratelimit.c`, `kasprintf.c` and `hexdump.c` follow unchanged when time and
+  `kmalloc` are designed.
 
 **Configuration** (a choice of this design, from P1's, R3 §8.1):
 
@@ -445,6 +447,9 @@ memory model onto C11's, the kind of detail that doesn't fail loudly (§3.6).
   - Linux's own `LOCK_PREFIX` would be empty without it too (`alternative.h:25-27`).
   - No copied file tested `CONFIG_SMP` before, so `port-config.tsv` had no row for it. It
     has one now.
+- **`CONFIG_JUMP_LABEL` is off,** for the same reason as alternatives: a static key patches
+  code at run time (`arch/x86/include/asm/jump_label.h`). Off, a static key is an atomic
+  count tested on each use, Linux's own fallback (`include/linux/jump_label.h:241-335`).
 
 **Reference counts.** A `refcount_t` saturates instead of wrapping. An overflow, or a
 decrement below zero, sets it to `REFCOUNT_SATURATED` and warns. A counting bug then leaks
@@ -566,10 +571,14 @@ layer's `lib/vsprintf.c`, its header kept):
   - `number`, `string`, `widen_string`, `error_string` and `check_pointer`. A pointer below
     the first page, or an error value, prints as `(null)` or `(efault)` and is not read
     (`:698-722`);
-  - `vsnprintf`, `vscnprintf`, `snprintf`, `scnprintf`, `vsprintf`, `sprintf`; `vsscanf`
-    and `sscanf`, with `simple_strto*` and `kstrtox.h`.
+  - `vsnprintf`, `vscnprintf`, `snprintf`, `scnprintf`, `vsprintf`, `sprintf`.
+  - *Corrected, while building:* `vsscanf`, `sscanf` and `simple_strto*` wait. They need
+    `lib/kstrtox.c`, which includes `uaccess.h` for its `_from_user` functions, so they
+    come with the user-copy design rather than with a stub of it.
+  - Linux's decoder has no `j` length (`:2766-2772`), so `%j` is refused like `%n`. The
+    compiled code has none.
 - **`%p` extensions kept, as Linux has them:**
-  - `%pe`, with `lib/errname.c` taken unchanged (GPL-2.0);
+  - `%pe`, with `lib/errname.c`'s table (GPL-2.0);
   - `%ph` and its `C`, `D` and `N` forms;
   - `%pV`: a nested `vsnprintf` (`:1716-1729`);
   - `%p4cc`;
@@ -608,8 +617,10 @@ layer's `lib/vsprintf.c`, its header kept):
   - RenkuOS's symbol lookup is for the kernel debugger. It runs without the image lock
     (`src/system/kernel/elf.cpp:1792-1809`, the lock commented out), so calling it while
     add-ons load and unload would race.
-  - The offset names the function with `addr2line` against the add-on's file. Where the
-    image's bounds come from is *to check at link*.
+  - The offset names the function with `addr2line` against the add-on's file. It is
+    printed as Linux's `special_hex_number`, 16 digits. Where the image's bounds come
+    from is *to check at link*; until then the RenkuOS side calls no address the
+    add-on's, so none is printed.
 
 **`_printk` and its kin** (`include/linux/printk.h:149-165`), the layer's (MIT, apart from
 the formatter):
@@ -624,8 +635,10 @@ the formatter):
   (`include/drm/drm_print.h:144-165`).
 - **The buffer:**
   - one per CPU and nesting level, two levels deep, 1,024 bytes each;
-  - allocated when the layer starts, from `smp_get_num_cpus()`
-    (`headers/private/kernel/smp.h:97`);
+  - *Corrected, while building:* static, for RenkuOS's most CPUs, `SMP_MAX_CPUS`, 64
+    (`headers/private/kernel/boot/platform/efi/platform_kernel_args.h:21`), 128 KiB in
+    all. They then exist before anything else, and don't wait for the allocator's
+    design. The RenkuOS side checks the count against the bridge's;
   - formatted and printed with interrupts off, so nothing else on that CPU uses it.
   - A warning from inside the formatter (an unsupported conversion) prints at the second
     level. A third level is dropped and counted.
@@ -656,9 +669,19 @@ the formatter):
 - **Taken unchanged once their dependencies exist:**
   - `lib/ratelimit.c`, with jiffies (time design);
   - `lib/kasprintf.c`, with `kmalloc`;
-  - `lib/hexdump.c`, for `print_hex_dump`.
+  - `lib/hexdump.c`, for `print_hex_dump`, and `lib/errname.c`. Both include
+    `linux/kernel.h`. Until it can be included, their `hex_asc` tables and `errname` are
+    marked blocks in the layer's `vsprintf.c`, unchanged.
 
-  All are GPL-2.0.
+  All are GPL-2.0. The program-thread limit doesn't wait for `lib/ratelimit.c`: it is
+  the layer's own, on `system_time()`, with Linux's numbers.
+- **`linux/kernel.h` needs a design of its own,** *to design in part 1, next.* Through
+  `bitops.h` it reaches x86's `asm/asm.h`, which includes `asm-offsets.h`
+  (`arch/x86/include/asm/asm.h:127-131`): Linux's generated offsets into its own
+  structures, which mean nothing on RenkuOS. And x86's `arch_hweight.h` is an
+  `ALTERNATIVE` between a call and `popcnt` (`:19-20`), which the layer refuses (§3.8).
+  The layer's `alternative.h` also lacks three includes Linux's has
+  (`arch/x86/include/asm/alternative.h:5-9`), which x86 headers rely on.
 - **`warn_slowpath_fmt` and `renku_linux_panic`** (§3.9) use the same path:
   - a warning prints the file, the line, the caller as `%pS`, and the message;
   - `panic` formats its message into a buffer of its own, then calls RenkuOS's `panic`
@@ -666,10 +689,12 @@ the formatter):
 
 **Tests (host, part 1):**
 - the cases of Linux's own `lib/tests/printf_kunit.c` (GPL-2.0-only) for every conversion
-  kept, with their expected strings, through a small KUnit shim;
+  kept, with their expected strings. *Corrected:* the file can't run unchanged, since it
+  needs KUnit, `kernel.h`, `mm.h` and networking, so its cases are taken, with their
+  lines, and checked as its `do_test` checks them;
 - every `%p` extension in the list above;
 - `%n`, `%f` and an unknown conversion stop the output, with one warning;
-- `hh`, `j` and `t` take their argument;
+- `hh` and `t` take their argument; `j` is refused (*corrected*: Linux has no `j`);
 - error pointers and pointers below the first page print without being read;
 - output is cut at the buffer, and the would-be length returned, for every size from 0 up;
 - a warning raised inside the formatter, at the second level.
@@ -861,6 +886,14 @@ The stages, a choice of this design:
   1 MB for DRM and the rest. RenkuOS reserves the add-on's whole size in kernel address
   space (`src/system/kernel/elf.cpp:2410-2415`), and refuses an image whose memory size
   exceeds its file size by more than 8 KiB (`:2403-2408`). The build checks both.
+- **The layer's RenkuOS side is C++.** RenkuOS's private kernel headers are: `smp.h`
+  declares `class CPUSet` outside any `__cplusplus` guard
+  (`headers/private/kernel/smp.h:43`). So a RenkuOS-side file that includes them is
+  `.cpp`, with the bridge header inside `extern "C"`. *Found 2026-12-05:* `lock.c` was C,
+  and could not have compiled; it is `lock.cpp` now (dev tree `93587d7`). The dev tree's
+  `tools/renkuos-syntax-check.sh` runs the host's `g++ -fsyntax-only` on those files
+  against a RenkuOS source tree's headers, with a declarations-only `<new>`. It catches
+  such mistakes before a RenkuOS build, and is not one.
 - **Where the source lives:** a dev tree of its own (§10). The parts are the pinned Linux
   files, the patch series, the layer, the RenkuOS driver, and a build file.
 
@@ -931,6 +964,28 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   as without `CONFIG_SMP`, the object was released 10 times while held, and 14 checks
   failed.
 
+- **The formatter and `printk`** (§3.10): the layer's `vsprintf.c` and `printk.c`, built as
+  the port builds them, and linked into every host test, so a `WARN` in the tests above
+  goes through them. The harness stands in for the RenkuOS side of the log.
+  - Linux's `lib/tests/printf_kunit.c` cases for every conversion kept: basic, numbers
+    (with `hh`), strings, NULL, error and invalid pointers, `%ph`, `%ptSp`, `%pe`, fourcc.
+    Each at every buffer size from 0 to its length + 1, checking the return value, the
+    terminator and the bytes around the buffer, as Linux's `do_test` does.
+  - The port's own: a plain `%p`, `%pK` and an unknown extension print no address; `%pV`;
+    `%pad`, `%pap`; `%pGg`; `%pO`; `%pE`; `%ps` inside and outside the image; `hh` and
+    `t` take their argument; `%s` of error values and first-page pointers.
+  - Refusals: an unknown conversion inside `printk` warns at the second level and cuts the
+    message; `%n`, `%f` and `%j` stop the output; the open line is closed by the next.
+  - Levels and `KERN_CONT`; a 2,000-character message cut to 1,023 with its newline; the
+    program-thread limit (10, then 6 dropped and reported after 5 s) and none on a kernel
+    thread; `WARN`'s lines; `panic` ending in `renku_panic`, in a child process.
+
+  **Result, 2026-12-05, on the desktop host:** 1,210 checks, 0 failures; with them
+  `ww_mutex` 44,269,205 and `refcount` 1,049, 0 failures. Three broken variants were each
+  caught: `%p` printing the address (120 failed), a burst of 11 (2), a cut line without
+  its newline (1). Not tested: a third nesting level, which needs a warning inside a
+  warning's formatting.
+
 ## 10. Parts, and what the person decides
 
 **Parts** (a choice of this design):
@@ -955,6 +1010,12 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   local dev tree beside the RenkuOS one, `amdgpu-linux-7.3` in the dev-tree folder (the
   place agreed for M0, M0 §11). It becomes a repository when the person creates one and
   pushes it.
+
+**For the person to decide, later** (not blocking): `CONFIG_FORTIFY_SOURCE` is off, as
+in Linux's build (§3.10). On, it adds compile-time and run-time bounds checks to `memcpy`
+and the other string functions (`include/linux/fortify-string.h:17-19`), and the layer must
+provide `__fortify_panic`. Recommended on, once the build links; it is a hardening beyond
+Linux's own build.
 
 ## 11. Not verified
 
