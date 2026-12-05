@@ -851,21 +851,52 @@ sleep" is "interrupts are disabled" in the layer.
 **The design:**
 - **`kmalloc` looks at where it is called from,** not only at its flags:
   - interrupts enabled: `memalign_etc`, with `HEAP_DONT_WAIT_FOR_MEMORY` when the flags
-    don't allow blocking. It may still wait for a lock briefly, which Linux's doesn't;
-    that matters only inside RCU read sections, which are designed in group 4.
+    don't allow blocking. It may still wait for a lock briefly, which Linux's doesn't
+    (`GFP_NOWAIT` and `GFP_ATOMIC` "are guaranteed to never block on a sleeping lock",
+    `include/linux/gfp.h:33-34`); that matters only inside RCU read sections, which are
+    designed in group 4.
   - interrupts disabled, and flags that don't allow blocking: the **atomic reserve**. It is
     blocks of a few size classes, allocated in advance from a thread, held under a layer
     spinlock. When a class runs low, a kernel thread refills it. An empty class, or a size
     above the largest, fails with `NULL`, which Linux's callers of `GFP_ATOMIC` handle,
     since it may fail on Linux too. The class sizes are *to measure at bring-up*: the
     largest object allocated atomically (`struct dc_stream_state`, `dc_stream.c:218`) is
-    to be measured, not guessed.
+    to be measured, not guessed. *As built (2026-12-06):* eight classes, 64 to 8,192
+    bytes, eight blocks each, each block aligned to its class size, so Linux's alignment
+    promise holds. The layer's kernel daemon refills them every tenth of a second
+    (`register_kernel_daemon`, `headers/os/drivers/KernelExport.h:227-228`), and so does
+    any blocking `kmalloc` that finds one low. An empty class fails; a larger one isn't
+    taken instead.
   - interrupts disabled, and flags that allow blocking: a bug in the caller (Linux's
     "sleeping function called from invalid context"). The layer warns once and fails with
     `NULL`, rather than letting RenkuOS panic or deadlock.
 - **`kfree`:** `free_etc` with interrupts enabled; `deferred_free` with interrupts disabled.
   A block from the reserve is an ordinary heap block, so it frees the same way. `NULL` and
-  `ZERO_SIZE_PTR` are ignored, as Linux does (`slab.h:271`).
+  `ZERO_SIZE_PTR` are ignored, as Linux does (`slab.h:271`). Any other pointer must be in
+  the block table (below), or it is refused with a warning and nothing is freed.
+- **The block table** (*added when implementing, 2026-12-06*): the layer lists every block
+  it hands out, `kmalloc`'s and `vmalloc`'s, with the size asked for and, for `vmalloc`,
+  the area. `krealloc`, `ksize` and `kvrealloc` need a block's size, and RenkuOS's heap
+  offers no way to ask it (`headers/private/kernel/heap.h:15-46`). Its own `realloc_etc`
+  reads it from `MemoryManager::GetAllocationInfo` (`src/system/kernel/slab/allocator.cpp:263`),
+  which only the kernel's own `src/system/kernel/slab/MemoryManager.h:57` declares;
+  `realloc_etc` also allocates without alignment (`allocator.cpp:272`) and panics on a
+  pointer it doesn't know (`:264-267`). So:
+  - The table is 16 shards, each an open-addressing hash table with linear probing and
+    deletion by backward shift, under its own layer spinlock, so it works with interrupts
+    disabled. A shard grows, from the heap, when it is over half full, and only where the
+    heap may be called. With interrupts disabled, an insertion into a shard past seven
+    eighths fails, and so does the allocation.
+  - `ksize` gives the size asked for, and `kmalloc_size_roundup` the size itself: a block
+    holds exactly what was asked. Linux's callers may then use less than on Linux, never
+    more.
+  - `krealloc` follows Linux's rules (`mm/slub.c:6874-6973`): to a smaller size, the
+    block stays and the bytes given up are zeroed; to a larger one, a new block, the
+    contents copied, the old one freed; on failure, the old block is left as it was.
+  - `kfree`, `vfree`, `ksize` and `krealloc` look the pointer up first. A pointer not in
+    the table (one the layer never gave, a second free, a pointer inside a block), or of
+    the other kind (`kfree` of `vmalloc`'s, `vfree` of `kmalloc`'s), is refused with a
+    warning, and nothing is freed. Linux would corrupt its heap in some of these cases.
 - **Alignment:** Linux promises 8 bytes (`slab.h:622`), the size's own alignment for a
   power-of-two size, and otherwise the largest power of two that divides the size
   (`Documentation/core-api/memory-allocation.rst:146-150`): 32 bytes for a 96-byte
@@ -884,23 +915,49 @@ sleep" is "interrupts are disabled" in the layer.
 - **`vmalloc`:** a kernel area, `B_ANY_KERNEL_ADDRESS`, `B_FULL_LOCK`, readable and
   writable by the kernel only, never `B_CLONEABLE_AREA` (`headers/os/kernel/OS.h:73-106`;
   `KernelExport.h:126-127`). No program can clone it (`vm/vm.cpp:2541-2548`; R9).
-  - The layer keeps its own table of the areas it made. `vfree` and `is_vmalloc_addr` look
-    an address up there. So a wrong pointer can never delete an area the layer didn't
-    make; it warns instead.
+  - The layer keeps its own table of the areas it made: the block table, with each
+    area's id. `vfree` and `is_vmalloc_addr` look an address up there. So a wrong pointer
+    can never delete an area the layer didn't make; it warns instead.
   - `vfree` with interrupts disabled queues the area for a thread to delete, as Linux
-    defers it from an interrupt (`mm/vmalloc.c:3488-3490`, `vfree_atomic` `:3424`).
+    defers it from an interrupt (`mm/vmalloc.c:3488-3490`, `vfree_atomic` `:3424`). *As
+    built:* the queue's link is written into the area itself, which stays mapped until
+    the layer's daemon, or the next `vmalloc`, deletes it.
+  - The area's pages are cleared, since `CREATE_AREA_DONT_CLEAR` isn't given
+    (`vm/vm.cpp:1588-1589`), and flags that don't allow blocking add
+    `CREATE_AREA_DONT_WAIT` (`headers/private/kernel/vm/vm.h:30`, `vm.cpp:1718`).
+  - `is_vmalloc_addr` answers for the start of a block, which is how `kvfree` asks.
+    `ttm_pool.c:215` asks it of an address from `dma_alloc_attrs`, so that use is designed
+    with DMA (§3.4).
 - **`kvmalloc`:** Linux's rule: `kmalloc` first, without retrying or warning above a page;
-  then, only above a page, `vmalloc`; above `INT_MAX`, fail (`mm/slub.c:7000-7047`).
+  then, only above a page, `vmalloc`; above `INT_MAX`, fail (`mm/slub.c:6976-7047`).
   `kvfree` sends each to its own free.
-- **`kmem_cache`:** three in the ported code (`amdgpu_sync.c:499`, `amdgpu_ring_mux.c:163`,
-  `sched_fence.c:38`), none `SLAB_TYPESAFE_BY_RCU`. So a cache is a size and an alignment
-  over `kmalloc`. Its objects are freed like any block. A `SLAB_TYPESAFE_BY_RCU` cache
-  would need more, and is refused at creation.
-- **The headers:** `gfp_types.h` taken unchanged, for the flag values. `slab.h` and `gfp.h`
-  are the layer's own. Linux's pull in RCU, workqueues, per-CPU reference counts and
+- **`kmem_cache`:** four in the ported code, each made with `KMEM_CACHE`
+  (`amdgpu_sync.c:499`, `amdgpu_ring_mux.c:163`, `sched_fence.c:38`,
+  `drivers/gpu/buddy.c:1623`), none `SLAB_TYPESAFE_BY_RCU` and none with a constructor.
+  *Corrected:* the first version of this note counted three. So a cache is a size and an
+  alignment over `kmalloc`. Its objects are freed like any block. A
+  `SLAB_TYPESAFE_BY_RCU` cache, or one with a constructor, would need more, and is
+  refused at creation with a warning. `SLAB_HWCACHE_ALIGN` follows Linux's
+  `calculate_alignment` (`mm/slab_common.c:128`), with `cache_line_size()` 64:
+  `ARCH_HAS_CACHE_LINE_SIZE` (`arch/x86/Kconfig:76`) is off, because x86's reads the CPU's
+  through `boot_cpu_data` (`arch/x86/include/asm/processor.h:237`), so it is
+  `L1_CACHE_BYTES` (`include/linux/cache.h:104`) from `X86_L1_CACHE_SHIFT` 6, as in
+  Linux's build. *Not read on hardware.* The layer's `kmem_cache_create` keeps Linux's three
+  forms unchanged (`include/linux/slab.h:393-403`, `:440-452`, `:479-483`).
+- **The headers:** `gfp_types.h` and `cache.h` taken unchanged, for the flag values and
+  the cache line. `slab.h`, `gfp.h`, `vmalloc.h` and `alloc_tag.h` are the layer's own;
+  `alloc_tag.h` keeps only `alloc_hooks`, which with allocation profiling off is its
+  argument (`include/linux/alloc_tag.h:240-271`). Linux's pull in RCU, workqueues, per-CPU reference counts and
   memory zones (`include/linux/slab.h:15-24`, `gfp.h:5-11`). The layer's keep Linux's
   macros for sizes and the `*_obj` forms, unchanged and marked (GPL-2.0), and declare the
   layer's functions. `kfree_rcu` comes with RCU (group 4).
+- **The duplicators** that Linux's `string.h` declares (`kmemdup`, `kstrdup` and the
+  others, `mm/util.c:43-196`) follow Linux's rules. Two differ: `kstrdup_const` always
+  copies, where Linux returns a string in its read-only data itself (`:99-105`); and
+  `kfree_const` skips any address in the add-on's own image, where Linux skips its
+  read-only data (`:43-47`). So a caller may still pass it a string constant.
+- **Stopping:** `renku_slab_exit`, after the driver's last free, gives back the reserve and
+  the table's grown storage, and reports in the log any block the driver left.
 - **Not in this part:** pages, `vmap`, `vmalloc_to_page`, DMA mapping (§3.4, with
   `struct page`).
 
@@ -910,13 +967,14 @@ sleep" is "interrupts are disabled" in the layer.
   multiplication.
 - *Exhaust memory through an ioctl:* the ioctls are later milestones, and amdgpu's own
   limits apply. Not in M1, which offers none.
-- *Get a wrong pointer freed:* `vfree` frees only the layer's areas. `kfree` of a pointer
-  that isn't a heap block is RenkuOS's own case, as it is for any kernel code.
+- *Get a wrong pointer freed:* `kfree`, `vfree`, `ksize` and `krealloc` act only on blocks
+  in the block table, of their own kind; anything else is refused with a warning.
 
 **Tests (host):** each context rule, with the harness's interrupts flag; the reserve
 emptied and refilled; zeroing; alignment for every size up to 64 KiB, against the largest
 power-of-two divisor; the largest
 size; `vfree` of an address not the layer's; `kvmalloc` on both sides of its threshold.
+*As built:* §9, `test_slab`.
 
 ## 4. The driver on RenkuOS
 
@@ -1227,6 +1285,43 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   thread's order kept. **Result, 2026-12-05, on the desktop host:** 1,000,575 checks, 0
   failures. Caught: the poison without `ILLEGAL_POINTER_VALUE` (3), an unstable
   `list_sort` (50,366).
+- **kmalloc, kfree and vmalloc** (§3.13), `tests/host/test_slab.c`. The harness now
+  models interrupts as the RenkuOS side does: each host thread is a CPU with its own flag,
+  the first spinlock taken disables interrupts and the last released restores them, and
+  `local_irq_save` sets the flag. A mutex, a condition variable, the heap or an area used
+  with interrupts disabled fails any test, as it panics a debug kernel. The harness's heap
+  fills every block with `0xa5`, and its areas are `mmap`ed. The test covers:
+  - every size from 1 byte to 64 KiB: alignment against the largest power-of-two divisor,
+    zeroed, `ksize` exact; zero size; the largest size and one byte over;
+  - interrupts enabled with and without waiting; interrupts disabled through
+    `local_irq_save` and under spinlocks: the reserve used, a class emptied, refilled by
+    the daemon and by a blocking call; blocking flags refused with a warning; `kfree`
+    deferred;
+  - frees refused: a stack address, inside a block, twice, the other kind;
+  - `krealloc` up, down, to 0, from `NULL`, failing; `__GFP_NOFAIL` retrying; the array
+    and `*_obj` forms and their overflow; `vmalloc`, `vfree` with interrupts disabled,
+    area failure; `kvmalloc` on both sides of a page, above `KMALLOC_MAX_SIZE` and
+    `INT_MAX`; `kvrealloc` both ways; `kmem_cache` in Linux's three forms, with
+    `SLAB_HWCACHE_ALIGN`, and refused with RCU, a constructor or a bad alignment; the
+    duplicators and `kfree_const`;
+  - 20,000 blocks, then freed in random order, the rest looked up after every 1,000;
+  - eight threads, 100,000 random operations each, a quarter under a shared spinlock,
+    each block checked for its own fill before it is freed;
+  - after `renku_slab_exit`, no heap block and no area left.
+
+  **Result, 2026-12-06, on the desktop host:** 1,443,574 checks, 0 failures, in three
+  runs, with the five earlier tests passing under the new harness each time. All 31
+  planted bugs in `tests/host/mutations.tsv`, run by `tests/host/mutate.py`, were caught:
+  a missing `memset` (heap and reserve), alignment always 8, reserve blocks not aligned,
+  `kfree` never deferred, the heap used with interrupts disabled, blocking allowed there,
+  no refill, the largest size unchecked, `__GFP_NOFAIL` not retrying, unknown and
+  other-kind frees, three table bugs (a shift condition off by one, deletion leaving a
+  hole, growth dropping entries), three `krealloc` bugs, three `kvmalloc` bugs, `vfree`
+  deleting with interrupts disabled, the daemon not deleting, two leaks at exit,
+  `SLAB_HWCACHE_ALIGN` ignored, RCU or constructor accepted, `kfree_const` freeing
+  constants, `kstrndup` ignoring its limit. Not tested: an atomic insertion into a shard
+  past seven eighths, which needs more atomic allocations at once than the reserve
+  holds. `layer/src/renku/memory.cpp` passed the host syntax check only.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -1290,6 +1385,11 @@ Linux's own build.
 - What RenkuOS's add-on link does with sections the check doesn't refuse, and whether the
   linked add-on has any section the check refuses on objects (§3.11, *to check at link*).
 - Whether every CPU RenkuOS supports has `popcnt` (§3.11). Not assumed.
+- The atomic reserve's class sizes and counts, and the cache line size of 64 that
+  `SLAB_HWCACHE_ALIGN` uses (§3.13): to be measured and read at bring-up.
+- An atomic insertion into a block-table shard past seven eighths (§3.13): out of the
+  host test's reach.
+- `layer/src/renku/memory.cpp` (§3.13): a host syntax check only, not a RenkuOS build.
 
 ## Licences of the sources drawn on
 
