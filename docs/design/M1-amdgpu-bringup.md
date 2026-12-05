@@ -777,6 +777,46 @@ decision:
 
 **Tests (host):** §9, the bit helpers and the section check.
 
+### 3.12 The headers the ported code reads, in order (part 1 design)
+
+The ported files include 180 Linux headers directly that the port hasn't got yet (the
+`#include` lines of `linux/drivers`, `include/drm`, `include/video` and `include/media` in
+the dev tree, 2026-12-05). Through `drm_gem.h`, even `drm_exec`, the smallest module,
+reaches 457 in Linux's own build, most of the kernel's: scheduling, signals, files,
+quotas, sockets. The layer doesn't follow that chain. It takes Linux's self-contained
+helpers unchanged, and writes the headers that describe Linux's own kernel objects
+(`fs.h`, `sched.h`, `mm.h`, `device.h`) with only what the ported code uses (§3.1). The
+groups, in the order they are designed, each needing those before it:
+
+1. **Data structures** (done for lists, below): lists, red-black trees, bitmaps, sort,
+   hashing, xarray and idr.
+2. **Memory:** `slab.h`, `gfp.h`, `vmalloc.h`, the part of `mm.h` used, DMA mapping and
+   scatterlists (§3.4).
+3. **Time:** `ktime.h`, `delay.h`, jiffies, timers.
+4. **Threads and waiting:** `current`, `sched.h`, wait queues, completions, workqueues,
+   kthreads, RCU, seqlocks, rw semaphores.
+5. **The device model:** `device.h`, `pci.h`, `module.h` and parameters, `firmware.h`,
+   ACPI, DMI, power management, `i2c.h`, backlight.
+6. **Files, fences and user copy:** `fs.h`, `file.h`, `dma-fence`, `dma-resv`, `dma-buf`,
+   `sync_file`, `uaccess.h`. Each gets its threat note first (AGENTS.md §9).
+7. **Stubs that only hide** (§3.2): debugfs, tracepoints, dynamic debug.
+
+**Group 1, lists, taken unchanged:** `list.h`, `poison.h`, `llist.h` with `lib/llist.c`,
+`list_sort.h` with `lib/list_sort.c`, `hash.h`, `sizes.h`, `units.h`, `nospec.h`,
+`bitmap.h`, `find.h`, `bitmap-str.h`, `sort.h`, `bsearch.h`.
+- `CONFIG_ILLEGAL_POINTER_VALUE` is x86-64's `0xdead000000000000`
+  (`arch/x86/Kconfig:1585-1588`). `list_del` leaves pointers based on it
+  (`include/linux/poison.h:12-13`), which are non-canonical with 4- and 5-level paging
+  (`Documentation/arch/x86/x86_64/mm.rst:47`, `:117`). So a use after `list_del` faults
+  rather than reading memory. *Not checked:* whether RenkuOS turns on linear address
+  masking (`LAM_SUP`), which would relax that (`mm.rst:51`).
+- `lib/sort.c`, `lib/bsearch.c`, `lib/bitmap.c` and `lib/find_bit.c` are built by Linux
+  too, and wait for headers of later groups: `sched.h` (`cond_resched`), `kprobes.h`,
+  `device.h`, `slab.h`, `random.h`.
+- Red-black trees wait for RCU (`rbtree.h` includes `rcupdate.h`, `include/linux/rbtree.h:24`).
+
+**Tests (host):** §9, the lists.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -1080,6 +1120,12 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   **Result, 2026-12-05, on the desktop host:** 8,126,122 checks, 0 failures. Caught: an
   empty `LOCK_PREFIX` (1,974 failures, the threads' bits lost), a `hweight32` cut to five
   bits (2).
+- **Lists** (§3.12), `tests/host/test_list.c`: random adds, deletes and moves against a
+  plain array, both directions; `list_del`'s poison and that it is non-canonical;
+  `list_sort`'s order and stability; `llist_add` from four threads, nothing lost, each
+  thread's order kept. **Result, 2026-12-05, on the desktop host:** 1,000,575 checks, 0
+  failures. Caught: the poison without `ILLEGAL_POINTER_VALUE` (3), an unstable
+  `list_sort` (50,366).
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -1110,7 +1156,10 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   place agreed for M0, M0 §11). It becomes a repository when the person creates one and
   pushes it.
 
-**For the person to decide, later** (not blocking): `CONFIG_FORTIFY_SOURCE` is off, as
+**For the person to decide, later** (not blocking): `CONFIG_LIST_HARDENED` is off, as in
+Linux's build (§3.12). On, each list change checks its neighbours' pointers first and
+reports corruption instead of following it (`include/linux/list.h:57-140`), with
+`lib/list_debug.c`. Recommended on, with `FORTIFY_SOURCE` below. `CONFIG_FORTIFY_SOURCE` is off, as
 in Linux's build (§3.10). On, it adds compile-time and run-time bounds checks to `memcpy`
 and the other string functions (`include/linux/fortify-string.h:17-19`), and the layer must
 provide `__fortify_panic`. Recommended on, once the build links; it is a hardening beyond
