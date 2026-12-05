@@ -171,8 +171,8 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | PCI config space, BARs, bus mastering | the PCI module | R4 §1 |
 | `ioremap`, `ioremap_wc` | `map_physical_memory`, uncached or write-combining | R4 §2 |
 | `kmalloc`, `vmalloc` | `malloc_etc`, areas | *to design in part 1* |
-| pages, `alloc_pages`, `dma_alloc_coherent` | physical pages, write-back | §3.4 |
-| DMA mapping | the physical address, checked against the device's DMA mask (S4) | §3.4 |
+| pages, `alloc_pages`, `dma_alloc_coherent` | contiguous kernel areas, write-back | §3.4, §3.14 |
+| DMA mapping | the physical address, checked against the device's DMA mask (S4) | §3.4, §3.14 |
 | `request_firmware` | `generic/gpu`'s `request_firmware` | M0 §3; §5 |
 | `kernel_fpu_begin`/`end` | `generic/gpu`'s `fpu_begin`/`fpu_end` | M0 §7, P4 |
 | ACPI tables and methods (VBIOS from VFCT, ATIF, ATCS) | the ACPI module, `get_table` and `evaluate_method` | `renkuos-source/headers/os/drivers/ACPI.h:294`, `:269` |
@@ -208,9 +208,8 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
 - **No IOMMU** (R4 §2; S4). A DMA address is the physical address. The layer's `dma_map_*`
   functions check it against the mask amdgpu sets
   (`gmc_v12_0.c:918`, `dma_set_mask_and_coherent`), and fail if it is outside.
-- **`struct page`, folios and scatter lists:** *to design in part 1.* They depend on which
-  of RenkuOS's private page interfaces a kernel add-on can use safely. This needs care: it
-  is the memory that the GPU writes to.
+- **`struct page`, `vmap`, DMA mapping and scatter lists:** designed in §3.14. Folios and
+  shmem come with paging out, at M3.
 
 ### 3.5 Floating point
 
@@ -927,7 +926,7 @@ sleep" is "interrupts are disabled" in the layer.
     `CREATE_AREA_DONT_WAIT` (`headers/private/kernel/vm/vm.h:30`, `vm.cpp:1718`).
   - `is_vmalloc_addr` answers for the start of a block, which is how `kvfree` asks.
     `ttm_pool.c:215` asks it of an address from `dma_alloc_attrs`, so that use is designed
-    with DMA (§3.4).
+    with DMA (§3.14).
 - **`kvmalloc`:** Linux's rule: `kmalloc` first, without retrying or warning above a page;
   then, only above a page, `vmalloc`; above `INT_MAX`, fail (`mm/slub.c:6976-7047`).
   `kvfree` sends each to its own free.
@@ -958,8 +957,7 @@ sleep" is "interrupts are disabled" in the layer.
   read-only data (`:43-47`). So a caller may still pass it a string constant.
 - **Stopping:** `renku_slab_exit`, after the driver's last free, gives back the reserve and
   the table's grown storage, and reports in the log any block the driver left.
-- **Not in this part:** pages, `vmap`, `vmalloc_to_page`, DMA mapping (§3.4, with
-  `struct page`).
+- **Not in this part:** pages, `vmap`, `vmalloc_to_page`, DMA mapping (§3.14).
 
 **What a hostile program could do, and the answer** (AGENTS.md §9; R9):
 - *Read stale kernel data through an uninitialised field:* every block is zeroed.
@@ -975,6 +973,163 @@ emptied and refilled; zeroing; alignment for every size up to 64 KiB, against th
 power-of-two divisor; the largest
 size; `vfree` of an address not the layer's; `kvmalloc` on both sides of its threshold.
 *As built:* §9, `test_slab`.
+
+### 3.14 Pages, `vmap` and DMA mapping (part 1 design)
+
+The memory the GPU reads and writes. M1 uses it only inside the kernel (rings, firmware,
+page tables, the GART's dummy page); programs map buffers from M3. The design keeps M0's
+rule for that later step (M0 §6.1): a page a program ever mapped never goes back to a pool.
+
+**What the ported code asks for** (P1's undefined symbols, `captures/2026-12-04-p1/out-dc/undef-all.txt`;
+calls in the dev tree, 2026-12-06):
+- **Pages:** `alloc_pages` and `alloc_pages_node` from TTM's pool, from the largest order
+  down (`drivers/gpu/drm/ttm/ttm_pool.c:162-227`, `:812-838`), up to `MAX_PAGE_ORDER` 10,
+  4 MiB (`include/linux/mmzone.h:31`); TTM's zeroed dummy page, below 4 GiB if it can be
+  (`ttm_device.c:102-107`); `__free_pages`. TTM keeps the order in `page->private`
+  (`ttm_pool.c:194`) and walks a block's pages as `p + i` (`:335`), so the descriptors of
+  one block are an array. The fields used are `private` and `lru`.
+- **Kernel addresses:** `page_address`, and `kmap` for a one-page buffer
+  (`ttm_bo_util.c:368`); `vmap` for longer ones (`:376`, `:545`), and `vunmap`.
+- **DMA:** `dma_set_mask_and_coherent` (`gmc_v12_0.c:918`), `dma_map_page` (`ttm_pool.c:303`),
+  `dma_alloc_coherent` for the interrupt handler's software ring, which RDNA4 makes
+  (`amdgpu_ih.c:65`, `ih_v7_0.c:626`), `dma_map_sgtable` (`amdgpu_ttm.c:838`),
+  `dma_addressing_limited` (`amdgpu_ttm.c:2127`), `dma_map_resource`, scatter tables.
+- **Caching:** `set_pages_wb`, `set_pages_array_wc`, `_uc` and `_wb` (`ttm_pool.c:246-281`).
+- **Lookups:** `virt_to_page` (`ttm_pool.c:218`, `amdgpu_gart.c:245`) and
+  `vmalloc_to_page` (`ttm_pool.c:216`). `pfn_to_page` is used only in debugfs code
+  (`amdgpu_ttm.c:2775-2981`), which isn't built (§2).
+- Linux's own x86 inlines for these read `vmemmap_base`, `page_offset_base` and
+  `phys_base` (P1): one descriptor for every page of RAM, and a map of all of it. The layer
+  doesn't copy that; it writes its own `mm.h` part, `page.h` and `dma-mapping.h` (§3.12).
+
+**What RenkuOS offers a kernel add-on:**
+- `create_area_etc` (`headers/private/kernel/vm/vm.h:75-79`) makes a kernel area that is
+  physically contiguous (`B_CONTIGUOUS`), below an address and aligned
+  (`vm/vm_types.h:51-62`); `vm_page_allocate_page_run` honours both
+  (`src/system/kernel/vm/vm_page.cpp:3017-3048`). Its pages are cleared unless
+  `CREATE_AREA_DONT_CLEAR` is given (`vm.cpp:1588-1589`).
+- **It may sleep, even with `CREATE_AREA_DONT_WAIT`.** That flag bounds only the memory
+  commitment (`vm.cpp:1718-1720`). The run allocator then reserves its pages with the
+  waiting call (`vm_page.cpp:3054`), and the address space lock is a sleeping lock.
+- **A failed run writes a line to the syslog** (`vm_page.cpp:3091-3096`). TTM expects large
+  blocks to fail quietly and steps down one order at a time (`ttm_pool.c:833-842`), so a
+  fragmented machine logs up to ten lines per buffer.
+- `vm_map_physical_memory_vecs` (`vm.h:99-101`; `vm.cpp:2077-2170`) maps a list of
+  physical ranges into one area. It refuses a memory type (`:2090`), so the mapping has the
+  area's default, 0, which the x86_64 page tables make write-back
+  (`arch/x86/paging/64bit/X86PagingMethod64Bit.h:167-184`), and it registers no
+  memory-type range, so M0 §6.5's conflict check isn't reached. RenkuOS maps I/O buffers in
+  RAM this way (`device_manager/IORequest.cpp:176-181`). Its cache is a device cache
+  (`vm.cpp:2112`), which holds no reference to the pages.
+- `area_for` (`headers/os/kernel/OS.h:105`) finds the area holding an address.
+  `vm_page_max_address` (`vm_page.h:56`; `vm_page.cpp:3304-3307`) is the end of RAM, as
+  Linux's `max_pfn` is.
+
+**The design:**
+- **A block is an area.** Each `alloc_pages` of order *n* makes one kernel area,
+  `B_CONTIGUOUS`, of 2^*n* pages:
+  - physically aligned to its size, as Linux's buddy blocks are (`mm/page_alloc.h:163-179`),
+    and virtually too, which `dma_alloc_coherent` promises
+    (`Documentation/core-api/dma-api-howto.rst:450-455`);
+  - below 4 GiB for `GFP_DMA32`; other zone flags (`GFP_DMA`) are refused;
+  - readable and writable by the kernel only, never `B_CLONEABLE_AREA`;
+  - always cleared, which `__GFP_ZERO` asks and §3.13 does for every block.
+- **Interrupts must be on.** With interrupts off, `alloc_pages` warns once and fails, as
+  `kmalloc`'s blocking case does (§3.13). No ported code allocates pages with
+  `GFP_ATOMIC` (dev tree, 2026-12-06). Above `MAX_PAGE_ORDER` it warns and fails, as Linux
+  does (`mm/page_alloc.c:5340`).
+- **The descriptors:** with the area, the layer allocates an array of 2^*n* layer
+  `struct page`, with a header for the block: its area, kernel address, physical address,
+  order and number of `vmap` mappings. A `struct page` holds `private` and `lru` for TTM,
+  and a pointer to its header. So `page_address`, `page_to_phys` and `page_to_pfn` are
+  arithmetic; `kmap` and `kmap_local_page` are `page_address`, as on x86_64 without high
+  memory; `PageHighMem` is false and `page_to_nid` 0.
+- **The block table:** a table of the layer's blocks, keyed by area. `virt_to_page` asks
+  `area_for` and then the table; an address outside a block warns and gives NULL.
+  `vmalloc_to_page` warns and gives NULL: it is reached only when `dma_alloc_attrs` returns
+  a vmalloc address (`ttm_pool.c:215-216`), and the layer's never does.
+- **`__free_pages`** checks that the page is a block's first and the order its own. If not,
+  or if a `vmap` still maps the block, it warns and leaves the block allocated: a leak,
+  never a page freed under a mapping. Otherwise it deletes the area and the descriptors;
+  with interrupts off, the layer's daemon does (§3.13).
+- **Nothing is pooled.** TTM pools only uncached and write-combined pages on x86
+  (`ttm_pool.c:427-452`), and amdgpu asks for those only with `CONFIG_X86_PAT`
+  (`amdgpu_ttm.c:1210-1214`, §3.4). So every freed block goes back to RenkuOS. A
+  program's clone of it (M3) keeps the pages with the cache until the program's mapping
+  goes (M0 §6.1). `split_page` serves only TTM's swap-out (`ttm_pool.c:493-504`), which
+  amdgpu never sets up (it doesn't call `ttm_tt_setup_backup`, `ttm_tt.c:548`); the layer's
+  warns and does nothing, so freeing a part of a block is then refused.
+- **Caching:** `set_pages_wb` and `set_pages_array_wb` succeed, since the pages are already
+  write-back, the only type RenkuOS allows over RAM (§3.4). `set_pages_array_wc`, `_uc`
+  and `set_memory_wc` fail with `-EINVAL` and don't change anything. amdgpu doesn't reach
+  them (above).
+- **`vmap`** takes only Linux's `VM_MAP` and `PAGE_KERNEL` (cached, which is all
+  `ttm_prot_from_caching` passes for cached pages, `ttm_module.c:62-66`); anything else
+  warns and fails. It fails for 0 pages, or more than RAM holds, as Linux does
+  (`mm/vmalloc.c:3578`). Every page must be one of the layer's. Pages that are physically
+  next to each other are merged into one range, and the ranges mapped with
+  `vm_map_physical_memory_vecs` into the kernel, readable and writable, never executable
+  (Linux maps them no-execute, `:3587`). Each block it maps counts the mapping. `vunmap`
+  looks the address up in the layer's table of mappings, deletes the area and lowers the
+  counts; any other address warns. Both need interrupts on, as Linux's do (`:3529`).
+- **DMA, with no IOMMU** (R4 §2): Linux's direct mapping, without bounce buffers.
+  - `dma_set_mask` and `dma_set_coherent_mask` keep Linux's rule (`kernel/dma/direct.c:725-746`,
+    `kernel/dma/mapping.c:930-963`): 32 bits or more is accepted. The layer refuses a
+    smaller mask (`-EIO`), where Linux accepts one that still covers RAM. That is stricter
+    than Linux, and nothing in amdgpu asks for less (`gmc_v12_0.c:918`).
+  - `dma_addressing_limited`: the mask is below the mask needed for the end of RAM
+    (`direct.c:42-49`, `mapping.c:965-976`). Then amdgpu asks TTM for memory below 4 GiB
+    (`amdgpu_ttm.c:2127`).
+  - `dma_map_page`, `dma_map_resource`: the DMA address is the physical address, and it is
+    checked as Linux's `dma_capable` does: the last byte is within the mask and the bus
+    limit (`include/linux/dma-direct.h:137-157`). If not, it warns once and returns
+    `DMA_MAPPING_ERROR` (`direct.c:668-722`), where Linux would try a bounce buffer.
+  - `dma_map_sgtable`: the same per entry, and on a failure the entries already mapped are
+    unmapped and `-EIO` returned (`direct.c:575-613`). Peer-to-peer entries are M3's.
+  - Unmapping and the sync calls do nothing: x86 is coherent, and there's no IOMMU.
+  - `dma_alloc_coherent`: a block, as above, of the smallest order that holds the size,
+    below the coherent mask, zeroed. `dma_free_coherent` checks the address, handle and size
+    against the block (`Documentation/core-api/dma-api.rst:66-68`), and warns and leaves
+    it if they don't match. It needs interrupts on (`:70-71`).
+  - `dma_max_mapping_size` is `SIZE_MAX`, as for a direct mapping without bounce buffers
+    (`mapping.c:996-1004`, `direct.c:796-804`).
+  - Whether amdgpu uses TTM's coherent path depends on `drm_need_swiotlb`
+    (`drm_cache.c:180-208`), which reads `iomem_resource`: with the device model (group 5).
+    The layer serves both paths.
+- **Scatter lists:** Linux's `lib/scatterlist.c` and `scatterlist.h`, taken unchanged
+  (GPL-2.0) if their includes resolve to the layer's. Their full-page tables come from
+  `__get_free_page` (`lib/scatterlist.c:155-178`), which the layer gives from a block.
+- **Paging out and mapping into programs (M3)** need shmem, folios, `unmap_mapping_range`,
+  `vmf_insert_pfn_prot` and `vm_get_page_prot` (P1). amdgpu reaches none in M1: there's no
+  node to map from (§1), and no swap-out (above). At link they are functions that warn once
+  and fail with the error Linux's callers already handle (`ERR_PTR(-ENOSYS)` from
+  `shmem_file_setup`, `VM_FAULT_SIGBUS` from a fault), listed in §11 to be replaced at M3.
+
+**What a hostile program could do, and the answer** (AGENTS.md §9; R9). None of it is
+reachable in M1; it is designed now so that M3 doesn't have to undo anything:
+- *Read another program's old data in a new buffer:* every block is cleared by RenkuOS when
+  its area is made.
+- *Keep a mapping after its buffer is freed, and see the pages reused:* blocks are never
+  pooled, and RenkuOS keeps a cloned area's pages until the last mapping goes (M0 §6.1).
+  Inside the kernel, a block with a `vmap` mapping is never freed.
+- *Make the GPU reach memory it shouldn't, through a DMA address:* every address is
+  checked against the device's mask. Which memory the GPU's page tables point at is
+  amdgpu's own checking, kept unchanged.
+- *Get a wrong pointer freed or unmapped:* `__free_pages`, `vunmap` and
+  `dma_free_coherent` act only on the layer's own records; anything else is refused with a
+  warning.
+- *Overflow a size:* orders are bounded by `MAX_PAGE_ORDER`, `vmap` by the size of RAM,
+  and sizes are computed in 64 bits from those bounds.
+
+**Tests (host):** the harness gains areas with physical addresses (from a fake RAM with a
+4 GiB line), `area_for` and `vm_map_physical_memory_vecs`. They test:
+- every order, its alignment, its zeroing, `GFP_DMA32`;
+- refusals: a wrong order, a page not first, a page not the layer's, a block still mapped,
+  interrupts off;
+- `vmap` merging and its counts, and `vunmap` of other addresses;
+- the mask rules, against Linux's numbers;
+- `dma_map_sgtable`'s unwinding;
+- threads.
 
 ## 4. The driver on RenkuOS
 
@@ -1390,6 +1545,17 @@ Linux's own build.
 - An atomic insertion into a block-table shard past seven eighths (§3.13): out of the
   host test's reach.
 - `layer/src/renku/memory.cpp` (§3.13): a host syntax check only, not a RenkuOS build.
+- How long RenkuOS's run allocator can wait for pages when memory is short (§3.14): its
+  reservation waits (`vm_page.cpp:3054`), so Linux's `__GFP_NORETRY`, fail at once, isn't
+  kept exactly. Read, not run.
+- How many syslog lines TTM's failed large blocks write on a used machine (§3.14): to be
+  counted at bring-up.
+- How RenkuOS copes with thousands of kernel areas, one per block (§3.14), when memory is
+  fragmented and TTM falls back to small blocks. Read, not run.
+- The functions that warn and fail until M3 (§3.14): shmem, folios,
+  `unmap_mapping_range`, `vmf_insert_pfn_prot`, `vm_get_page_prot`, `mark_page_accessed`,
+  `set_page_dirty`, `__folio_put`, `check_move_unevictable_folios`, `split_page`.
+  That amdgpu reaches none of them in M1 is read from the code, not run.
 
 ## Licences of the sources drawn on
 
