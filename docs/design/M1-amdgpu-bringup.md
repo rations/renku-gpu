@@ -164,8 +164,8 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | spinlocks, `spin_lock_irqsave` | `spinlock` with interrupts disabled | R4 §5 |
 | mutexes, rw semaphores, `ww_mutex` | `mutex`, `rw_lock`; `ww_mutex` the layer's own, from Linux's rules | §3.7; rw semaphores *to design in part 1* |
 | wait queues, completions | `ConditionVariable` | R4 §5 |
-| `jiffies`, ktime, sleeps | `system_time()`, `snooze` | *to cite in part 1* |
-| timers, hrtimers | `add_timer`, `cancel_timer` | R4 §5 |
+| `jiffies`, ktime, delays, sleeps | `system_time_nsecs()`, `snooze`; `jiffies` computed when read | §3.15 |
+| timers, hrtimers | a layer thread and timed waits, not `add_timer`'s interrupt-context hooks | §3.15; group 4 |
 | workqueues, delayed work, kthreads | kernel threads (`spawn_kernel_thread`) and condition variables | R4 §5; OpenBSD's structure |
 | interrupts | one MSI vector (`configure_msi`, `install_io_interrupt_handler`) | R4 §1, §5; R3 §2.4 |
 | PCI config space, BARs, bus mastering | the PCI module | R4 §1 |
@@ -791,7 +791,7 @@ groups, in the order they are designed, each needing those before it:
    hashing, xarray and idr.
 2. **Memory:** `slab.h`, `gfp.h`, `vmalloc.h`, the part of `mm.h` used, DMA mapping and
    scatterlists (§3.4).
-3. **Time:** `ktime.h`, `delay.h`, jiffies, timers.
+3. **Time:** `ktime.h`, `delay.h`, jiffies (§3.15). Timers go with group 4.
 4. **Threads and waiting:** `current`, `sched.h`, wait queues, completions, workqueues,
    kthreads, RCU, seqlocks, rw semaphores.
 5. **The device model:** `device.h`, `pci.h`, `module.h` and parameters, `firmware.h`,
@@ -1197,6 +1197,130 @@ reachable in M1; it is designed now so that M3 doesn't have to undo anything:
 - threads.
 
 *As built:* §9, `test_page`.
+
+### 3.15 Time: clocks, `jiffies`, delays and sleeps (part 1 design)
+
+The ported code reads `jiffies` 68 times in 37 files, and converts with
+`msecs_to_jiffies` 59 times. It calls `udelay` 470 times in 148 files, `mdelay` 140,
+`msleep` 170 in 104 files, `usleep_range` 28, `fsleep` 17 and `usleep_range_state` once
+(`link_dp_training.c:275`). It reads the clocks through `ktime_get` 27 times,
+`ktime_get_boottime_ns` 27, `ktime_get_ns` 11, `ktime_get_real_seconds` 4,
+and `ktime_get_mono_fast_ns` 2 (`amdgpu_device.c:5400-5406`). It also calls `time64_to_tm`
+once (`amdgpu_cper.c:47`). `ktime_get_ts64`'s one call is in code that `DEV_COREDUMP`, off,
+leaves out (`amdgpu_dev_coredump.c:31-42`, `:634`).
+These counts are from the imported files of the dev tree, 2026-12-06. No ported code takes
+`jiffies`' address or assigns it; it only reads it.
+
+Timers (`timer_setup`, `mod_timer`, `timer_delete_sync`) are used in three files: the
+vblank-off timer (`drm_vblank.c:568`), the fence fallback (`amdgpu_fence.c:459`) and the ring
+mux (`amdgpu_ring_mux.c:170`). DRM's software vblank uses an `hrtimer`
+(`drm_vblank.c:2231-2278`), and `drm_syncobj.c` uses `schedule_timeout` (`:506`, `:1174`).
+All of these need a thread of the layer's and waits with a timeout, so they are designed
+with group 4 (below).
+
+**What RenkuOS offers:**
+- `system_time()` in microseconds and `system_time_nsecs()` in nanoseconds
+  (`headers/os/kernel/OS.h:395-397`). On x86-64 each is one TSC read, scaled with a
+  128-bit multiply (`src/system/libroot/os/arch/x86_64/system_time.cpp:18-55`, which the
+  kernel builds too: `src/system/kernel/lib/arch/x86_64/Jamfile:17`). No lock, so they
+  can be read anywhere, with interrupts disabled too.
+- `real_time_clock_usecs()`: an offset plus `system_time()`
+  (`src/system/kernel/real_time_clock.cpp:158-162`).
+- `spin(microseconds)`: a busy wait on `system_time()` (`src/system/kernel/timer.cpp:443-450`).
+  It has microsecond resolution, so `spin(0)` returns at once.
+- `snooze` and `snooze_etc` (`OS.h:367-369`; `src/system/kernel/thread.cpp:3545-3567`)
+  block the thread, and signals don't interrupt them in the kernel (`:3551-3556`). A KDEBUG
+  kernel panics if they are called with interrupts disabled (`:1515-1520`).
+- `add_timer` and `cancel_timer` (`headers/os/drivers/KernelExport.h:175-177`): hooks
+  called in interrupt context. Group 4's question.
+
+**The design:**
+- **`HZ` is 1000,** as Linux's build (`CONFIG_HZ=1000`). Nothing ticks, so `HZ` only sets
+  the unit of a jiffy. `generated/timeconst.h` is made as Linux's build makes it, by `bc`
+  from `kernel/time/timeconst.bc` (`Kbuild:19-24`). Made here, it is byte for byte the
+  Linux build's.
+- **`jiffies` is computed when read,** from `system_time_nsecs()`:
+  `INITIAL_JIFFIES + ns / (NSEC_PER_SEC / HZ)`. Linux's `jiffies` is a variable that the
+  tick advances. Here no tick runs, and the value is right on every CPU, with interrupts
+  disabled too, with no drift between `jiffies` and `ktime`. `INITIAL_JIFFIES` is Linux's,
+  five minutes before the 32-bit wrap (`include/linux/jiffies.h:316`), so a 32-bit
+  truncation bug shows early, as on Linux.
+  - Linux's `jiffies.h` is taken unchanged. The layer's `linux/jiffies.h` includes it with
+    `#include_next`, then defines `jiffies` as `((unsigned long)renku_jiffies())`. The cast
+    makes a stray use of the name as a declarator or a member fail to compile, rather than
+    declare a function.
+  - `get_jiffies_64`, inline in `jiffies.h` before that define (`:95-98`), still names the
+    variable. The layer defines none, so a call fails at link (`--no-undefined`, §7). The
+    ported code makes none. Neither variable is defined, so no stale value can be read.
+- **Conversions** are Linux's own lines, taken as marked blocks of `kernel/time/time.c`
+  (GPL-2.0): `jiffies_to_msecs`, `jiffies_to_usecs`, `__msecs_to_jiffies`,
+  `__usecs_to_jiffies`, `nsecs_to_jiffies64`, `nsecs_to_jiffies` and `ns_to_timespec64`
+  (`:392-429`, `:535-606`, `:808-845`). They keep Linux's clamping to `MAX_JIFFY_OFFSET`
+  (`jiffies.h:330`). `time64_to_tm` comes from `kernel/time/timeconv.c` (LGPL-2.0+).
+- **Clocks:** `ktime.h`, `timekeeping.h` and the time headers are taken unchanged. The
+  layer defines the external functions the code calls:
+  - `ktime_get` and `ktime_get_mono_fast_ns` are `system_time_nsecs()`;
+  - `ktime_get_with_offset`: boot time is the monotonic clock, real time is
+    `real_time_clock_usecs()`, and TAI is real time, as Linux's is until something sets
+    the TAI offset (`kernel/time/timekeeping.c:265`, `:1840-1842`);
+  - `ktime_get_real_seconds`.
+
+  Any other function of `timekeeping.h` fails at link.
+
+  *Not read:* whether RenkuOS suspends, which would make boot time and monotonic time
+  differ. They are the same here.
+- **Busy waits:** `linux/delay.h`, `asm-generic/delay.h` and x86's `asm/delay.h` are taken
+  unchanged. So `udelay` and `ndelay` of a constant of 20,000 or more fail at link, as in
+  Linux (`asm-generic/delay.h`, `__bad_udelay`). The layer defines `__udelay`, `__ndelay`
+  and `__const_udelay` over a new bridge call, `renku_spin_ns`. It busy-waits on
+  `system_time_nsecs()`, as `spin` does on `system_time()`, so `ndelay(100)` waits 100 ns
+  rather than nothing. `__const_udelay` gets its argument in units of 2⁻³² s and rounds
+  the wait up, so it is never shorter than asked. The layer doesn't define `__delay` or
+  `loops_per_jiffy`, which the ported code doesn't use. They fail at link if it does.
+- **Sleeps:** the layer defines `msleep` and `usleep_range_state`:
+  - `msleep(ms)` calls `snooze` for `ms` milliseconds and `usleep_range_state` for `min`.
+    Each sleeps at least the time asked, as Linux's do (`kernel/time/sleep_timeout.c:313-319`,
+    `:362-376`).
+  - `msleep(0)` returns at once, as Linux's does.
+  - Both states the code passes, `TASK_UNINTERRUPTIBLE` and `TASK_IDLE`, are
+    uninterruptible, as `snooze` is.
+  - `usleep_range_state` keeps Linux's warning when `max < min` (`:367-368`).
+  - `fsleep`, `usleep_range` and `ssleep` are `delay.h`'s inlines.
+- **A sleep with interrupts disabled** is a bug in the caller. The layer's spinlocks
+  disable interrupts (`layer/src/renku/lock.cpp:81-85`), so this check catches a sleep
+  under a spinlock too. Linux would schedule while atomic, and a KDEBUG RenkuOS kernel
+  panics. The layer warns once, then busy-waits for the same time. The machine stays up,
+  and the warning names the caller.
+- **`sched.h` starts here.** `delay.h` reads only the task states from it. The layer's
+  `linux/sched.h` (group 4) begins with those, Linux's values (`include/linux/sched.h:107-141`,
+  marked).
+- **Timers, hrtimers and `schedule_timeout`: with group 4.** The plan for them, to be
+  checked then:
+  - a layer thread runs the callbacks, with interrupts enabled and sleeping refused, as
+    Linux's timer softirq does;
+  - the thread waits until the earliest expiry;
+  - `mod_timer` wakes it if the new expiry is earlier;
+  - pending timers stay on `timer->entry`, so Linux's inline `timer_pending` is right;
+  - `timer_delete_sync` waits for a running callback.
+
+  The interrupt-context hooks of `add_timer` are not used. A callback there would run with
+  interrupts disabled, and a callback that ends with `spin_unlock_irq` would re-enable them
+  inside RenkuOS's interrupt handler. `lib/ratelimit.c` waits too: its header prints
+  `current->comm` (`include/linux/ratelimit.h:61`).
+
+**What a hostile program could do:** none of these functions takes a program's value
+directly. Program timeouts reach `nsecs_to_jiffies` (`amdgpu_gem.c:662`) and group 4's
+waits through Linux's own conversions, which clamp. A program can make only its own thread
+sleep. Busy-wait lengths come from the driver, or from the VBIOS (`atom.c`'s delay opcode),
+as on Linux.
+
+**Tests (host):**
+- `jiffies` against the harness's clock, from `INITIAL_JIFFIES`, across the 32-bit wrap;
+- the conversions, at Linux's limits;
+- `ktime` against the harness's clock;
+- each busy wait at least as long as asked, and not far longer;
+- `msleep` and `usleep_range_state` asking the harness to sleep for the right time;
+- a sleep with interrupts disabled: one warning, then a busy wait.
 
 ## 4. The driver on RenkuOS
 
