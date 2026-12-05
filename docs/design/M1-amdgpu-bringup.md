@@ -84,7 +84,8 @@ Sources, as pinned in [SOURCES.md](../SOURCES.md):
   (R3 §8.2);
 - `include/drm`, `include/uapi/drm`;
 - Linux's MIT-licensed shared code: `drivers/dma-buf/dma-resv.c`, `drivers/gpu/buddy.c`,
-  `drivers/video/aperture.c`, `drivers/video/hdmi.c` (R3 §8.5).
+  `drivers/video/aperture.c`, `drivers/video/hdmi.c` (R3 §8.5);
+- `lib/refcount.c`, Linux's out-of-line reference-count functions, GPL-2.0 (§3.8).
 
 **Configuration** (a choice of this design, from P1's, R3 §8.1):
 
@@ -170,6 +171,9 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | `kernel_fpu_begin`/`end` | `generic/gpu`'s `fpu_begin`/`fpu_end` | M0 §7, P4 |
 | ACPI tables and methods (VBIOS from VFCT, ATIF, ATCS) | the ACPI module, `get_table` and `evaluate_method` | `renkuos-source/headers/os/drivers/ACPI.h:294`, `:269` |
 | RCU, SRCU | *to design in part 1* | |
+| atomics, barriers, `refcount_t`, `kref` | Linux's own x86-64 headers and `lib/refcount.c`, unchanged; the layer's `alternative.h` and `barrier.h` | §3.8 |
+| `WARN`, `BUG`, `panic` | Linux's generic `bug.h`; a `panic` that never returns | §3.9 |
+| `printk`, `pr_*`, `dev_*` | *to design in part 1* | §3.9 |
 | dma_fence | OpenBSD's ISC implementation (P3) | `drm_linux.c:1810` on |
 | `aperture_remove_conflicting_pci_devices` | see §6.3 | R8 §8 |
 | sysfs, hwmon, debugfs, tracepoints, perf | stubs that hide (§3.2) | |
@@ -222,8 +226,10 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   `atomic_set` and `atomic_add` on an `atomic_t`, with its arguments the other way round.
 - **So the layer has two sides** (a choice of this design):
   - **The Linux side:** headers under Linux's names. They define Linux's types, and the
-    inline helpers that only touch data (lists, `kref`, atomics on the compiler's
-    `__atomic` builtins, barriers). They never include a RenkuOS header. Where a type holds a
+    inline helpers that only touch data (lists, `kref`, atomics, barriers). They never
+    include a RenkuOS header.
+    - *Corrected:* the first version of this note had the atomics written on the
+      compiler's `__atomic` builtins. They are Linux's own x86-64 headers instead (§3.8). Where a type holds a
     RenkuOS object, a mutex for example, it holds storage of a fixed size and alignment.
   - **The RenkuOS side:** C and C++ files that include RenkuOS's headers and no Linux header. They
     implement what touches the kernel: locks, waits, threads, timers, memory, PCI,
@@ -237,6 +243,19 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   For example, Linux's atomic operations that return a value are fully ordered, and those
   that don't are unordered (`linux-7.3/Documentation/atomic_t.txt:165-172`). Getting such a
   detail wrong does not fail loudly.
+- **A name both sides use is a link between them,** with no compiler to check it. The add-on
+  is linked against `kernel.so` (§7), so a Linux-side call to a function the add-on doesn't
+  define binds to a RenkuOS kernel export of the same name, whatever it does. `panic` is
+  one: Linux declares it never returning, and RenkuOS's returns (§3.9). So (a choice of
+  this design, *to build in part 1*, with the link):
+  - the build lists every undefined symbol of the Linux-side objects. Each must be
+    defined in the add-on, by the layer's RenkuOS side, or be on a list of kernel exports
+    checked to do what Linux's function of that name does (`memcpy`, `strlen`, ...), each
+    with its citation. Any other symbol fails the build;
+  - a name that must not bind to the kernel's function is renamed on the Linux side. The
+    layer declares it first, with an assembler label, in a header the compiler reads
+    before any other, and the Linux header's later declaration keeps that label. The
+    Linux header itself stays unchanged.
 
 ### 3.7 Locking (part 1 design)
 
@@ -371,6 +390,123 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   of the mutex. `Wait` panics on a `KDEBUG` kernel if interrupts are off
   (`condition_variable.cpp:167-172`). So `sleep` is only called after the spinlock is
   dropped.
+
+### 3.8 Atomics, barriers and reference counts (part 1 design)
+
+**Linux's own x86-64 implementation, taken unchanged** (a choice of this design). Linux's
+x86 atomics are inline assembly with a `lock` prefix and a `"memory"` clobber
+(`linux-7.3/arch/x86/include/asm/atomic.h:31-36`). That is what amdgpu runs on under Linux
+on this CPU. Writing them again on the compiler's builtins would mean mapping Linux's
+memory model onto C11's, the kind of detail that doesn't fail loudly (§3.6).
+
+- **Taken unchanged:**
+  - `include/linux/atomic.h`;
+  - `include/linux/atomic/atomic-arch-fallback.h`, `atomic-long.h` and
+    `atomic-instrumented.h`, which Linux generates and commits;
+  - `include/linux/instrumented.h` and `kmsan-checks.h`, empty with the sanitisers off;
+  - `arch/x86/include/asm/atomic.h`, `atomic64_64.h`, `cmpxchg.h`, `cmpxchg_64.h` and
+    `rmwcc.h`;
+  - `include/asm-generic/barrier.h`.
+- **Not taken: Linux's alternatives,** instructions that Linux patches for the CPU it runs
+  on.
+  - `ALTERNATIVE` puts the old instruction inline. It puts the replacement in
+    `.altinstr_replacement`, and a record in `.altinstructions` for Linux to patch with
+    (`arch/x86/include/asm/alternative.h:140-166`).
+  - RenkuOS's kernel doesn't patch: neither `.altinstructions` nor `.smp_locks` appears
+    under `src/system/kernel` (searched 2026-12-05). An unpatched alternative runs the old
+    instruction, silently.
+  - For `barrier_nospec`, `alternative("", "lfence", X86_FEATURE_LFENCE_RDTSC)`
+    (`asm/barrier.h:48`), the old instruction is nothing. The Spectre v1 barrier would
+    vanish.
+- **So the layer has its own `asm/alternative.h`:** `LOCK_PREFIX` only, as `"lock "`. That
+  is what Linux 7.3 gives with `CONFIG_SMP`, with no patching (`alternative.h:23-27`).
+  - It defines no `ALTERNATIVE` macro. Code that uses one fails to build, and is
+    looked at.
+- **And its own `asm/barrier.h`, written from x86's 64-bit lines:**
+  - `mb`, `rmb`, `wmb` are `mfence`, `lfence`, `sfence` (`asm/barrier.h:21-24`).
+  - `smp_mb` is a locked add to the stack (`:53`). `smp_rmb`, `smp_wmb`, `dma_rmb` and
+    `dma_wmb` are compiler barriers (`:50-56`). `smp_store_mb` is an `xchg` (`:57`).
+  - Store-release and load-acquire are a compiler barrier and `WRITE_ONCE` or `READ_ONCE`
+    (`:59-72`). The barriers around atomics are empty, since locked instructions already
+    order (`:74-76`).
+  - `array_index_mask_nospec` is x86's own `cmp` and `sbb` (`:36-45`).
+  - `barrier_nospec` is `lfence`, always. Linux uses `lfence` when the CPU has
+    `X86_FEATURE_LFENCE_RDTSC`, and the empty old instruction when it doesn't
+    (`alternative.h:183-195`). Always is at least as strong.
+    - It must be defined. `nospec.h` makes it empty otherwise (`include/linux/nospec.h:14-16`).
+  - The rest comes from `asm-generic/barrier.h`, as on Linux (`asm/barrier.h:81`).
+- **`CONFIG_SMP` is on.**
+  - Without it, `asm-generic/barrier.h` makes `smp_mb`, `smp_rmb` and `smp_wmb` compiler
+    barriers only (`:110-124`). On x86 the full barrier is the one that needs an
+    instruction (`asm/barrier.h:53-56`).
+  - Linux's own `LOCK_PREFIX` would be empty without it too (`alternative.h:25-27`).
+  - No copied file tested `CONFIG_SMP` before, so `port-config.tsv` had no row for it. It
+    has one now.
+
+**Reference counts.** A `refcount_t` saturates instead of wrapping. An overflow, or a
+decrement below zero, sets it to `REFCOUNT_SATURATED` and warns. A counting bug then leaks
+the object rather than freeing it while it is in use (`include/linux/refcount.h:8-41`,
+`:113-125`). That is a security check of the imported code (AGENTS.md §9), so it is kept
+exactly.
+
+- **Taken unchanged:**
+  - `include/linux/refcount.h`, `refcount_types.h`, `kref.h` and `limits.h`;
+  - `lib/refcount.c`, built as a fifth object that Linux builds into its kernel (§2). It
+    holds `refcount_warn_saturate`, which stores the saturated value (`lib/refcount.c:13-15`).
+    It also holds the `dec_and_lock` forms that `kref_put_mutex` and `kref_put_lock` call
+    (`include/linux/kref.h:86`, `:108`). It is GPL-2.0 (`:1`), as the add-on as a whole is.
+- **Linux's saturation argument holds on RenkuOS:**
+  - It counts on there being at most `PID_MAX_LIMIT` tasks, 0x400000, to keep a saturated
+    count from leaving the saturated range (`refcount.h:42-51`). RenkuOS allows 4096
+    threads (`src/system/kernel/thread.cpp:85`, checked at `:1145`, and never raised).
+  - It also counts on an attacker not being able to repeat kernel oopses in the middle of
+    a refcount operation. On RenkuOS a `BUG` stops the machine (§3.9).
+
+**Linux's always-on errors are kept.** Linux makes some warnings errors for every file it
+builds (`scripts/Makefile.warn:13-16`, `:97-103`), and they are in P1's command lines:
+
+- `implicit-function-declaration`;
+- `implicit-int`;
+- `return-type`;
+- `strict-prototypes`;
+- `date-time`;
+- `incompatible-pointer-types`;
+- `designated-init`.
+
+§7's sort left them out. They are kept now, for the Linux files and the layer's. While the
+layer is incomplete, a call to a function it doesn't declare yet would otherwise compile as
+returning `int`, and a returned pointer would lose its upper half.
+
+### 3.9 `WARN`, `BUG` and `panic` (part 1 design)
+
+- **Linux's x86 `WARN` and `BUG` execute `ud2`** (`arch/x86/include/asm/bug.h:113-119`,
+  `:130-136`). Linux's trap handler finds the location in a table (`include/linux/bug.h:44`).
+  - A `WARN` returns its condition, and the code goes on (`asm-generic/bug.h:153-160`).
+  - On RenkuOS, `ud2` in kernel mode panics. #UD goes to `x86_unexpected_exception`
+    (`src/system/kernel/arch/x86/64/descriptors.cpp:492`), which panics for a kernel
+    frame (`arch/x86/arch_int.cpp:226-231`). So every `WARN` would stop the machine.
+- **So the layer's `asm/bug.h` defines neither `HAVE_ARCH_BUG` nor `__WARN_FLAGS`,** and
+  includes Linux's generic `asm-generic/bug.h` unchanged. `CONFIG_GENERIC_BUG` is off.
+  - `WARN` then calls `warn_slowpath_fmt` with the file, line and message
+    (`asm-generic/bug.h:139-149`). The layer's version prints them and the caller's
+    address, and returns.
+  - `WARN_ONCE` keeps its own once flag (`:178-189`).
+  - `BUG` prints and calls `panic("BUG!")` (`:72-77`).
+- **`CHECK_DATA_CORRUPTION` keeps Linux's build's choice,** `BUG_ON_DATA_CORRUPTION` off:
+  it warns, and the caller stops using the structure (`include/linux/bug.h:93-108`).
+- **`panic` never returns, as Linux declares** (`include/linux/panic.h:13`, `__noreturn`).
+  - RenkuOS's `panic` is declared without it (`headers/os/drivers/KernelExport.h:214`). It
+    enters the kernel debugger, and returns when the person types `continue`
+    (`src/system/kernel/debug/debug.cpp:2172-2185`, `:790`). Code compiled against Linux's
+    declaration may have nothing after the call, so it would run on into whatever
+    follows.
+  - So the Linux side's `panic` is renamed to the layer's (§3.6). The layer formats the
+    message and calls RenkuOS's `panic` in a loop that never ends. `continue` in the
+    debugger then comes straight back to it.
+- **Where the messages go is `printk`'s design,** *to design in part 1, next*. Linux's
+  format strings have extensions, such as `%pe` and `%pS`, that RenkuOS's `vsnprintf` must
+  be checked against before anything is printed through it. Until then, `printk.h` is
+  taken unchanged, and `_printk` is unresolved at link.
 
 ## 4. The driver on RenkuOS
 
@@ -535,6 +671,15 @@ The stages, a choice of this design:
     `-fstrict-flex-arrays=3`, `-fno-builtin-wcslen`. Also kept: `-ftrivial-auto-var-init=zero`,
     which zeroes uninitialised stack variables, a hardening the code is written with.
     Each file's own `-D` and `-I` flags are kept too.
+  - **Kept as errors:** the warnings Linux makes errors for every file (§3.8). *Corrected:*
+    the first version of this sort left them out.
+- **No symbol exports.** The port is one add-on, so nothing is exported to another module.
+  The build defines `__DISABLE_EXPORTS`, Linux's own switch that makes `EXPORT_SYMBOL`
+  nothing, as for its UEFI stub (`include/linux/export.h:41-48`).
+- **Linux's section markers stay.** `__init` and its relatives put code and data in sections
+  of their own, such as `.init.text` (`include/linux/init.h:45-50`). Linux frees them after
+  start-up. RenkuOS loads an add-on by its segments. Where those sections land, and that
+  nothing frees them, is *to check at link*.
   - **Floating point exactly as Linux:** 93 of the 1,076 objects under `drivers/gpu/drm`
     are built with `CC_FLAGS_FPU`, `-msse -msse2 -mhard-float`
     (`linux-7.3/arch/x86/Makefile:87-89`). Every other object gets `-mgeneral-regs-only`.
@@ -603,6 +748,23 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   - trylock not recording the context: the two-lock test fails;
   - dying with no locks held: the stress test fails.
 
+  Run again on 2026-12-05 with the atomics of §3.8 under it (the stamp is Linux's
+  `atomic_long_inc_return_relaxed`): 45,781,898 checks, 0 failures.
+- **`refcount_t` and `kref`** (§3.8, §3.9), Linux's own code built as the port builds it,
+  on the layer:
+  - each kind of counting error saturates the count, and the first of each kind warns
+    through the layer's `WARN`, which returns. Five kinds are checked: overflow, addition
+    on 0, underflow, decrement to 0, and `inc_not_zero` overflow;
+  - a saturated count is never released, over 1,000 puts and gets;
+  - 6 threads each take and drop a reference 100,000 times, and the object is released
+    once, by the last put only;
+  - `kref_put_mutex` and `kref_put_lock` call the release with the layer's lock held.
+
+  **Result, 2026-12-05, on the desktop host:** 1 run, 1,049 checks, 0 failures; the five
+  warnings were printed. A deliberately broken variant was caught: with `LOCK_PREFIX` empty,
+  as without `CONFIG_SMP`, the object was released 10 times while held, and 14 checks
+  failed.
+
 ## 10. Parts, and what the person decides
 
 **Parts** (a choice of this design):
@@ -638,6 +800,9 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
 - OpenBSD's `dma_fence` against Linux 7.3's, call by call (§3.3).
 - The layer's `ww_mutex` under contention (§3.7). Its rules are read from Linux, but none
   has run.
+- The rename by assembler label (§3.6, §3.9) with RenkuOS's GCC 13.3. It was tried with the
+  host's GCC 14.2 only: a label on the first declaration is kept by a later one without
+  it.
 
 ## Licences of the sources drawn on
 
@@ -653,7 +818,7 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   loadable add-on in a package of its own (R4 §10), which is this design (ARCHITECTURE.md
   §9). The layer's own code is MIT and goes in that package.
 - **Linux's shared code used:** `dma-resv.c`, `buddy.c`, `aperture.c` MIT; `hdmi.c` its MIT
-  permission notice (R3 §8.5).
+  permission notice (R3 §8.5); `lib/refcount.c` GPL-2.0 (§3.8).
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
