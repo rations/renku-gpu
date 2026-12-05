@@ -1096,9 +1096,30 @@ calls in the dev tree, 2026-12-06):
   - Whether amdgpu uses TTM's coherent path depends on `drm_need_swiotlb`
     (`drm_cache.c:180-208`), which reads `iomem_resource`: with the device model (group 5).
     The layer serves both paths.
-- **Scatter lists:** Linux's `lib/scatterlist.c` and `scatterlist.h`, taken unchanged
-  (GPL-2.0) if their includes resolve to the layer's. Their full-page tables come from
-  `__get_free_page` (`lib/scatterlist.c:155-178`), which the layer gives from a block.
+- **Scatter lists:** `scatterlist.h` taken unchanged. Of `lib/scatterlist.c` (GPL-2.0-only),
+  the port calls six functions: `sg_alloc_table`, `sg_free_table`,
+  `sg_alloc_table_from_pages_segment` and the three `__sg_page_iter_*` (P1). Taking the
+  file whole would bring Linux's I/O iterators (`bvec.h`, `uio.h`, `folio_queue.h`,
+  `:7-14`), so the layer adapts those functions and the ones they call, each block marked
+  with its lines, as for `vsprintf.c` (§3.10). Full-page tables come from
+  `__get_free_page` (`:155-178`), which the layer gives from a block.
+- **A scatter entry never crosses a block.** Linux merges pages whose frame numbers follow
+  each other into one entry (`lib/scatterlist.c:419-426`, `:487-524`), and then walks the
+  entry as `page + n` (`include/linux/scatterlist.h:606`). That holds in Linux because
+  every page of RAM has its descriptor, in address order. The layer's descriptors are in
+  address order only within a block, and two blocks can be neighbours in RAM. A merged
+  entry would then walk off one block's array into other memory, without any error.
+  Linux's merge also asks `zone_device_pages_have_same_pgmap` (`:423`), which keeps pages of
+  different device-memory owners out of one entry (`include/linux/mmzone.h:1316-1331`). The
+  layer's version of it answers whether both pages are in the same block. Entries are then
+  shorter, never wrong. `page_range_contiguous`, which `sg_set_page` checks
+  (`scatterlist.h:161`; `include/linux/mm.h:214-222`), answers the same way.
+- **Memory totals:** TTM sizes its pools from `si_meminfo` and each node's managed pages
+  (`ttm_device.c:81-97`, `ttm_pool.c:1468-1483`), and amdgpu its GTT and VM sizes
+  (`amdgpu_ttm.c:2204`, `amdgpu_vm.c:2416-2417`, `amdgpu_device.c:1513-1514`). The layer
+  answers from RenkuOS's `get_system_info` (`headers/os/kernel/OS.h:467-474`): all RAM as
+  one node and one zone, `ZONE_NORMAL`, no high memory, and free memory as RenkuOS
+  counts it (`vm_page.cpp:3249-3290`), which is approximate, as Linux's is.
 - **Paging out and mapping into programs (M3)** need shmem, folios, `unmap_mapping_range`,
   `vmf_insert_pfn_prot` and `vm_get_page_prot` (P1). amdgpu reaches none in M1: there's no
   node to map from (§1), and no swap-out (above). At link they are functions that warn once
@@ -1121,15 +1142,40 @@ reachable in M1; it is designed now so that M3 doesn't have to undo anything:
 - *Overflow a size:* orders are bounded by `MAX_PAGE_ORDER`, `vmap` by the size of RAM,
   and sizes are computed in 64 bits from those bounds.
 
-**Tests (host):** the harness gains areas with physical addresses (from a fake RAM with a
-4 GiB line), `area_for` and `vm_map_physical_memory_vecs`. They test:
+**As built** (pages and `vmap`, 2026-12-06; DMA mapping and scatter lists follow):
+- **`virt_to_page` doesn't ask RenkuOS.** A block is aligned to its size in kernel space
+  too, so the block holding an address starts at the address rounded down to the block's
+  size. The layer tries each order, 0 to 10, in a table of blocks by address. So it works
+  with interrupts disabled, and `area_for` isn't used.
+- **A page pointer is believed only if its block is live.** The layer keeps every block in
+  a second table, by its header. A page's block pointer is read once and then looked up
+  there, and the page must lie in the block's array. A pointer to a freed block's page is
+  caught unless the heap has given the same memory to a new block's descriptors, as in
+  Linux.
+- **Freeing with interrupts disabled** takes the block out of the tables at once, and
+  leaves the area to the slab daemon (§3.13), through the same queue as `vfree`.
+- **`vmap` checks every page under one hold of the layer's lock** and then counts the
+  mapping in each block it touches, so no block is freed in between. A page that follows
+  the one before in the same block needs no lookup. Pages that are neighbours in RAM are
+  merged into one range.
+- **DMA mapping waits for `struct device`** (group 5): amdgpu reads `dev->dma_mask` itself
+  (`amdgpu_device.c:6126-6127`) and sets `dev->dma_parms` (`amdgpu_ttm.c:2120`). Its design
+  is above.
+- `renku_memory_info` reads RenkuOS's counters without a lock (`vm_page.cpp:3226-3237`).
+  `get_system_info` would take the block cache's mutex (`block_cache.cpp:3070-3073`).
+  So `freeram` counts cached pages too, which is more than Linux's "free". Nothing in M1's
+  build reads it; `amdgpu_amdkfd.c` would, but KFD is off (§2).
+
+**Tests (host):** the harness gains areas with physical addresses, from a fake RAM with a
+4 GiB line, and `vm_map_physical_memory_vecs`. They test:
 - every order, its alignment, its zeroing, `GFP_DMA32`;
 - refusals: a wrong order, a page not first, a page not the layer's, a block still mapped,
   interrupts off;
 - `vmap` merging and its counts, and `vunmap` of other addresses;
-- the mask rules, against Linux's numbers;
-- `dma_map_sgtable`'s unwinding;
+- the mask rules, against Linux's numbers, and `dma_map_sgtable`'s unwinding: with DMA;
 - threads.
+
+*As built:* §9, `test_page`.
 
 ## 4. The driver on RenkuOS
 
@@ -1477,6 +1523,53 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   constants, `kstrndup` ignoring its limit. Not tested: an atomic insertion into a shard
   past seven eighths, which needs more atomic allocations at once than the reserve
   holds. `layer/src/renku/memory.cpp` passed the host syntax check only.
+- **Pages and `vmap`** (§3.14), `tests/host/test_page.c`. The harness's fake RAM is a
+  sparse 8 GiB `memfd`; a block's physical address is its offset there, nothing is below
+  1 MiB, and a block's area and a `vmap` are both shared mappings of it. So they alias as
+  on RenkuOS: a write through one is read through the other. A freed block is punched out
+  of the file, so it reads as zero when given again, as RenkuOS clears a new area. The test
+  covers:
+  - every order from 0 to 10: kernel and physical addresses aligned to the block, zeroed,
+    each page's address, frame and `virt_to_page` back, the block's bounds; order 11 and
+    40 refused;
+  - `GFP_DMA32` below 4 GiB while other blocks go above it; `GFP_NOWAIT` not waiting; the
+    `get_free_pages` forms; `GFP_DMA`, `__GFP_COMP`, node 1 and interrupts disabled
+    refused; RenkuOS failing, logged or quiet; `__GFP_NOFAIL` retrying;
+  - frees refused: a page not first, the wrong order, a fake page, a forged page naming a
+    live block (on the stack and inside the block), `NULL`, twice, a block a `vmap` maps;
+    a free with interrupts disabled, finished by the daemon;
+  - `vmap` of eight pages from four blocks, two of them neighbours in RAM and one page
+    twice: every write through it seen at `page_address` and back; its refusals (cache
+    type, flags, 0 pages, more than RAM, a foreign page, a page past a block's last,
+    interrupts disabled, RenkuOS failing) and `vunmap`'s;
+  - the scatter-list merge rule within and across blocks; the caching calls; the RAM
+    totals;
+  - eight threads, 4,000 random operations each, with `vmap`s of their own blocks, each
+    block checked for its own data;
+  - after `renku_pages_exit` and `renku_slab_exit`, no block, mapping, heap block or area
+    left.
+
+  **Result, 2026-12-06, on the desktop host:** 42,685 checks, 0 failures, in three runs,
+  with the six earlier tests passing each time. Of 16 planted bugs, all were caught:
+  `GFP_DMA32` ignored, `block_of` without its upper bound or without the table lookup, a
+  free ignoring the `vmap` count, the order or the first page, `vmap` merging by base only,
+  its fast path crossing a block's end, its counts not taken or not given back,
+  `page_address` without the index, allocation and `vunmap` with interrupts disabled, a
+  free with interrupts disabled deleting at once, the merge rule answering yes across
+  blocks, `vmap` taking any cache type. Two of these were caught only after fixes found by
+  the run:
+  - the test build didn't rebuild objects when a layer header changed, so a bug planted in
+    `mmzone.h` went untested. The Makefile now tracks header dependencies (`-MMD`).
+  - a forged page past a block's array was refused by the table lookup before the bounds
+    check, so the bounds check wasn't tested. A forged page that names a live block now
+    tests it.
+
+  One planted change, `>=` to `==` in `virt_to_page`'s order test, turned out not to be a
+  bug: a block is aligned to its size, so the loop reaches the block's own order at its
+  base either way. It was dropped. Not tested: a stale page pointer whose descriptor
+  memory the heap has given to a new block (§3.14). `memory.cpp`'s new part passed the
+  host syntax check only. `tools/check-linux-blocks.py` (new) finds `vsprintf.c`'s ten
+  blocks of Linux's lines identical to the clone.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
