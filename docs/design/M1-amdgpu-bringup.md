@@ -1142,7 +1142,7 @@ reachable in M1; it is designed now so that M3 doesn't have to undo anything:
 - *Overflow a size:* orders are bounded by `MAX_PAGE_ORDER`, `vmap` by the size of RAM,
   and sizes are computed in 64 bits from those bounds.
 
-**As built** (pages and `vmap`, 2026-12-06; DMA mapping and scatter lists follow):
+**As built** (pages, `vmap` and scatter tables, 2026-12-06; DMA mapping follows):
 - **`virt_to_page` doesn't ask RenkuOS.** A block is aligned to its size in kernel space
   too, so the block holding an address starts at the address rounded down to the block's
   size. The layer tries each order, 0 to 10, in a table of blocks by address. So it works
@@ -1165,6 +1165,27 @@ reachable in M1; it is designed now so that M3 doesn't have to undo anything:
   `get_system_info` would take the block cache's mutex (`block_cache.cpp:3070-3073`).
   So `freeram` counts cached pages too, which is more than Linux's "free". Nothing in M1's
   build reads it; `amdgpu_amdkfd.c` would, but KFD is off (§2).
+- **Scatter tables** are `layer/src/linux/scatterlist.c`: six blocks of `lib/scatterlist.c`
+  unchanged (`:119-135`, `:151-464`, `:466-476`, `:501-550`, `:552-599`, `:727-787`),
+  checked against the clone with `tools/check-linux-blocks.py`. The functions left out
+  (`sg_nents`, `sg_last`, `sg_init_one`, `sgl_alloc`, the `sg_miter` and copy functions,
+  `extract_iter_to_sg`) are still declared by `scatterlist.h`. A call to one fails at
+  link, which is `--no-undefined` (§7).
+- **Appending to a table that has entries is refused** with `-EOPNOTSUPP`, in place of
+  `:478-500`. Linux's merge onto the last entry finds that entry's last page from its frame
+  number with `pfn_to_page`, and the layer has no descriptor for every frame. Linux
+  refuses the same way where tables don't chain (`:475-476`). The ported code only builds
+  fresh tables: `sg_alloc_table_from_pages_segment` (`drm_prime.c:865-867`) appends to an
+  empty one.
+- **A call with no pages is refused** with a warning and `-EINVAL`. Linux's loop still
+  makes one entry from `pages[0]` (`:503-547`), past the array's end. No ported caller
+  passes none, but the check costs nothing.
+- **`-Wno-maybe-uninitialized`,** as Linux's GCC build (`scripts/Makefile.warn:168-170`).
+  The port's build had missed it. GCC flagged `get_next_sg`'s `next_sg`, which is read only
+  when `cur` is set, the same test that sets it (`:394-411`).
+- **A page-sized part of a table is one of the layer's blocks** (`__get_free_page`,
+  `:155-172`): one RenkuOS area per 127 entries. A table of single pages for a large buffer
+  is then many areas (§11).
 
 **Tests (host):** the harness gains areas with physical addresses, from a fake RAM with a
 4 GiB line, and `vm_map_physical_memory_vecs`. They test:
@@ -1342,6 +1363,9 @@ The stages, a choice of this design:
     Each file's own `-D` and `-I` flags are kept too.
   - **Kept as errors:** the warnings Linux makes errors for every file (§3.8). *Corrected:*
     the first version of this sort left them out.
+  - **Turned off, as Linux's GCC build does:** `-Wno-maybe-uninitialized`
+    (`scripts/Makefile.warn:168-170`). *Corrected (2026-12-06):* the first version missed
+    it (§3.14, *As built*).
 - **No symbol exports.** The port is one add-on, so nothing is exported to another module.
   The build defines `__DISABLE_EXPORTS`, Linux's own switch that makes `EXPORT_SYMBOL`
   nothing, as for its UEFI stub (`include/linux/export.h:41-48`).
@@ -1570,6 +1594,49 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   memory the heap has given to a new block (§3.14). `memory.cpp`'s new part passed the
   host syntax check only. `tools/check-linux-blocks.py` (new) finds `vsprintf.c`'s ten
   blocks of Linux's lines identical to the clone.
+- **Scatter tables** (§3.14), `tests/host/test_scatterlist.c`, over the layer's pages and
+  heap on the fake RAM. The test covers:
+  - `sg_alloc_table` at 11 sizes around a page of entries (1 to 5,000): every entry cleared
+    and walked, the end marked, `sg_next` to the end, one block for each page-sized part,
+    everything given back; no entries refused;
+  - `sg_alloc_table_from_pages_segment` against a merge rule the test states itself: one
+    block; `max_segment` of 1, 4, 4 and a bit, and 5 pages; an offset and a short size;
+    pages out of order and repeated; two pairs of blocks that are neighbours in RAM; 300
+    single-page blocks in a row; 40 blocks of 4 in a row, whole and in segments of 3.
+    Each entry's pages, walked as `page + n`, are the pages asked for and lie in one
+    block. Refused: `max_segment` under a page, or 0, and no pages;
+  - every allocation failing in turn, the heap's and then the areas', for tables of 1,
+    128, 129 and 389 entries and for one of 300 pages: `-ENOMEM`, the table emptied, and
+    no block, heap block or area left;
+  - a first append, and a second refused with the table unchanged;
+  - `for_each_sgtable_page` from every start, 0 to past the end, over a table of 265
+    entries; `for_each_sgtable_dma_page` with an address per entry, and with one DMA
+    entry for the whole table; the iterator's entry count; an entry with an offset;
+  - after `renku_pages_exit` and `renku_slab_exit`, no block, heap block or area left.
+
+  Not tested: several threads. These functions keep no state of their own, and the
+  allocators they call are tested with threads (`test_slab`, `test_page`).
+
+  **Result, 2026-12-06, on the desktop host:** 142,983 checks, 0 failures, in three runs,
+  with the seven other tests passing each time. It passed on its first run, so 13 bugs
+  were planted, and all 13 were caught:
+  - the merge rule answering yes across blocks;
+  - appending to entries allowed;
+  - no pages accepted;
+  - `max_segment` not aligned down;
+  - a page-sized part not freed;
+  - the chain link counted as an entry;
+  - a failed table not freed;
+  - a failed part's count not adjusted;
+  - the append count taking the link;
+  - the page count ignoring the offset;
+  - DMA pages counted by the CPU length;
+  - the page iterator ignoring its entry count;
+  - a chain part one entry short.
+
+  The harness gained failures after a number of allocations have passed
+  (`ht_heap_fail_after`, `ht_area_fail_after`). `tools/check-linux-blocks.py` finds the
+  six blocks identical to the clone.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -1644,7 +1711,10 @@ Linux's own build.
 - How many syslog lines TTM's failed large blocks write on a used machine (§3.14): to be
   counted at bring-up.
 - How RenkuOS copes with thousands of kernel areas, one per block (§3.14), when memory is
-  fragmented and TTM falls back to small blocks. Read, not run.
+  fragmented and TTM falls back to small blocks. A scatter table adds one area for each 127
+  entries. Read, not run.
+- That no ported code appends to a scatter table that has entries, which the layer refuses
+  (§3.14). Read from the code, not run.
 - The functions that warn and fail until M3 (§3.14): shmem, folios,
   `unmap_mapping_range`, `vmf_insert_pfn_prot`, `vm_get_page_prot`, `mark_page_accessed`,
   `set_page_dirty`, `__folio_put`, `check_move_unevictable_folios`, `split_page`.
