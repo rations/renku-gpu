@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base/firmware_loader,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base/firmware_loader,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
@@ -91,6 +91,10 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   `kernel/locking`, `Documentation/locking` and `init` were added on 2026-12-04, for M1's
   layer (M1 note, 3.6 and 3.7): the x86 and generic headers the layer takes or replaces, the
   rules for Linux's locks and `ww_mutex`, and `init/Kconfig`'s toolchain options.
+  `lib`, `scripts`, `include/vdso` and `include/uapi/asm-generic` were added on 2026-12-05,
+  for M1's layer (M1 note, 3.8): `lib/refcount.c`, which the port takes, the warnings Linux
+  makes errors (`scripts/Makefile.warn`), and the limit, bit and parameter headers the
+  layer takes.
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
   `sys/kern` and `sys/sys` were added to the sparse checkout on 2026-12-04, for
