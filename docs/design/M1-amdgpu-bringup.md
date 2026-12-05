@@ -1322,6 +1322,25 @@ as on Linux.
 - `msleep` and `usleep_range_state` asking the harness to sleep for the right time;
 - a sleep with interrupts disabled: one warning, then a busy wait.
 
+**As built** (2026-12-06):
+- `layer/include/linux/jiffies.h` (the wrapper), `asm/timex.h` (empty) and `sched.h` (the
+  task states, `sched.h:106-141`, marked). Linux's `jiffies.h`, `ktime.h`,
+  `timekeeping.h`, `delay.h`, `asm-generic/delay.h`, x86's `asm/delay.h`, `time.h`,
+  `time32.h`, `timex.h` and their small vdso and uapi headers are taken unchanged.
+- `tools/gen-timeconst.sh` makes `generated/timeconst.h` from the `HZ` row. Run by
+  `tools/reimport.sh`, it gives a file identical to the Linux build's.
+- `layer/src/linux/clock.c` (the layer's own), `time.c` (blocks `:385-430`, `:529-606`,
+  `:793-845` of `kernel/time/time.c`) and `timeconv.c` (`:35-141` of
+  `kernel/time/timeconv.c`). `tools/check-linux-blocks.py` finds every block identical.
+  The RenkuOS side is `layer/src/renku/time.cpp`, which passed the host syntax check only.
+- **Each sleep function warns once on its own:** a single `WARN_ONCE` in a shared helper
+  would warn only for the first caller with interrupts disabled. So it is a macro, one
+  site per caller.
+- **`__const_udelay` rounds up with a shift and a remainder test,** not `DIV_ROUND_UP_ULL`,
+  whose addition could wrap near `U64_MAX`. Products past `u64`, in `__udelay` too, wait
+  as long as `u64` allows.
+- A sleep past RenkuOS's clock range is cut to it (`S64_MAX` ns), not passed on negative.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -1761,6 +1780,35 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   The harness gained failures after a number of allocations have passed
   (`ht_heap_fail_after`, `ht_area_fail_after`). `tools/check-linux-blocks.py` finds the
   six blocks identical to the clone.
+- **Time** (§3.15), `tests/host/test_time.c`, on the harness's fake clock in nanoseconds
+  (a spin or a sleep moves it on at once, and is counted) and on the real one. The test
+  covers:
+  - `jiffies`: `INITIAL_JIFFIES` at 0, a jiffy per millisecond, every read fresh, the 32-bit
+    wrap at 300 s, the `time_is_*` macros, the clock's far end;
+  - the conversions at their limits, with constant and non-constant arguments;
+    `ns_to_timespec64` of both signs, including `S64_MIN`;
+  - `time64_to_tm` on ten dates, checked against Python's calendar: leap days, 1900, 2100,
+    9999, negative times, an offset;
+  - `ktime`: monotonic, boot, real, TAI, the fast clock and real seconds; an unknown offset
+    warns;
+  - every busy wait, against the wait asked of RenkuOS: non-constant ones exactly, constant
+    ones rounded up (values computed in Python), products past `u64`, `mdelay`'s loop,
+    with interrupts disabled; `udelay` and `ndelay` at least as long on the real clock;
+  - every sleep: none for 0, at least `min`, Linux's warning for `max < min`, `fsleep`'s
+    three ways and its limits, `ssleep`, a sleep past the clock's range; `msleep` and
+    `usleep_range` at least as long on the real clock;
+  - interrupts disabled: one warning for each function, then a busy wait of the same time
+    and never a sleep (the harness fails a sleep with interrupts disabled).
+
+  **Result, 2026-12-06, on the desktop host:** 296 checks, 0 failures, in three runs, with
+  the eight other tests passing each time. 20 planted bugs were all caught, among them:
+  `jiffies` without `INITIAL_JIFFIES` or with the wrong jiffy, boot or TAI on the wrong
+  clock, each overflow check removed, sleeping with interrupts disabled, `msleep(0)`
+  sleeping, `usleep_range` sleeping `max`, and Linux's lines changed in `time.c`
+  and `timeconv.c`. One of them, rounding a constant delay down, is caught only by the exact
+  values: for the arguments `udelay` and `ndelay` build, the multiplier already rounds up,
+  so the wait is never shorter. It would be shorter only for a direct `__const_udelay`
+  call with another value. *Not run:* `layer/src/renku/time.cpp` on RenkuOS.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -1839,6 +1887,13 @@ Linux's own build.
   entries. Read, not run.
 - That no ported code appends to a scatter table that has entries, which the layer refuses
   (§3.14). Read from the code, not run.
+- Whether the TSC that `system_time_nsecs()` reads agrees across CPUs on the test machines
+  (§3.15). `jiffies` and `ktime` read it on whichever CPU the caller runs, so they are
+  monotonic across CPUs only if it does. Linux checks this at boot; whether RenkuOS does
+  was not read.
+- Whether RenkuOS suspends, which would make boot time differ from monotonic time
+  (§3.15). Not read; they are the same in the layer.
+- `layer/src/renku/time.cpp` (§3.15): a host syntax check only, not a RenkuOS build.
 - The functions that warn and fail until M3 (§3.14): shmem, folios,
   `unmap_mapping_range`, `vmf_insert_pfn_prot`, `vm_get_page_prot`, `mark_page_accessed`,
   `set_page_dirty`, `__folio_put`, `check_move_unevictable_folios`, `split_page`.
