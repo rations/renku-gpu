@@ -1158,7 +1158,7 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
 
 **For the person to decide, later** (not blocking): `CONFIG_LIST_HARDENED` is off, as in
 Linux's build (§3.12). On, each list change checks its neighbours' pointers first and
-reports corruption instead of following it (`include/linux/list.h:57-140`), with
+reports corruption instead of following it (`include/linux/list.h:57-143`), with
 `lib/list_debug.c`. Recommended on, with `FORTIFY_SOURCE` below. `CONFIG_FORTIFY_SOURCE` is off, as
 in Linux's build (§3.10). On, it adds compile-time and run-time bounds checks to `memcpy`
 and the other string functions (`include/linux/fortify-string.h:17-19`), and the layer must
