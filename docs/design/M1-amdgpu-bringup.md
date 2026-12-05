@@ -86,11 +86,12 @@ Sources, as pinned in [SOURCES.md](../SOURCES.md):
 - Linux's MIT-licensed shared code: `drivers/dma-buf/dma-resv.c`, `drivers/gpu/buddy.c`,
   `drivers/video/aperture.c`, `drivers/video/hdmi.c` (R3 §8.5);
 - `lib/refcount.c`, Linux's out-of-line reference-count functions, GPL-2.0 (§3.8);
-- `lib/vsprintf.c` adapted, with `string_escape_mem` from `lib/string_helpers.c`, and, until
-  `linux/kernel.h` can be included, `lib/errname.c` and `lib/hexdump.c`'s tables as marked
-  blocks; GPL-2.0 and GPL-2.0-only (§3.10). `lib/ctype.c` unchanged, GPL-2.0.
-  `lib/ratelimit.c`, `kasprintf.c` and `hexdump.c` follow unchanged when time and
-  `kmalloc` are designed.
+- `lib/vsprintf.c` adapted, with `string_escape_mem` from `lib/string_helpers.c`,
+  GPL-2.0-only (§3.10). `lib/ctype.c`, `lib/errname.c` and `lib/hexdump.c` unchanged,
+  GPL-2.0 (§3.10, §3.11). `lib/ratelimit.c` and `kasprintf.c` follow unchanged when time
+  and `kmalloc` are designed.
+- `lib/hweight.c` unchanged, GPL-2.0, which Linux's x86 build doesn't build: it has its own
+  assembly, called through an alternative (§3.11).
 
 **Configuration** (a choice of this design, from P1's, R3 §8.1):
 
@@ -629,6 +630,14 @@ the formatter):
   - the layer drops it, and prefixes `amdgpu: `, with the level's word for warnings and
     worse;
   - `KERN_CONT` gets no prefix, so a continued line stays one line in the syslog.
+  - *Corrected, 2026-12-05, found by the `print_hex_dump` test:* the level is read from
+    the formatted text, not the format, as Linux reads it. A caller may pass the level as
+    an argument: `print_hex_dump` calls `printk("%s%s%.8x: %s\n", level, ...)`
+    (`lib/hexdump.c:300`), and Linux formats first for that reason
+    (`kernel/printk/printk.c:2302-2306`). Every header at the start is dropped; the first
+    level counts, and a `KERN_CONT` among them continues the line (`:2187-2212`,
+    `:2231-2238`). The layer had read the format, so those lines came out as warnings
+    with the raw header bytes in the text.
 
   `pr_debug` and `dev_dbg` compile to nothing (`DYNAMIC_DEBUG` off). DRM's debug messages
   run only when the `drm.debug` mask asks for them, and it starts at 0
@@ -636,8 +645,10 @@ the formatter):
 - **The buffer:**
   - one per CPU and nesting level, two levels deep, 1,024 bytes each;
   - *Corrected, while building:* static, for RenkuOS's most CPUs, `SMP_MAX_CPUS`, 64
-    (`headers/private/kernel/boot/platform/efi/platform_kernel_args.h:21`), 128 KiB in
-    all. They then exist before anything else, and don't wait for the allocator's
+    (`headers/private/kernel/boot/platform/efi/platform_kernel_args.h:21`). Each has
+    192 bytes kept before the message for the layer's own head (a newline, the two
+    notices of dropped messages and the prefix), so a line is written at once: 152 KiB
+    in all. They then exist before anything else, and don't wait for the allocator's
     design. The RenkuOS side checks the count against the bridge's;
   - formatted and printed with interrupts off, so nothing else on that CPU uses it.
   - A warning from inside the formatter (an unsupported conversion) prints at the second
@@ -670,18 +681,12 @@ the formatter):
   - `lib/ratelimit.c`, with jiffies (time design);
   - `lib/kasprintf.c`, with `kmalloc`;
   - `lib/hexdump.c`, for `print_hex_dump`, and `lib/errname.c`. Both include
-    `linux/kernel.h`. Until it can be included, their `hex_asc` tables and `errname` are
-    marked blocks in the layer's `vsprintf.c`, unchanged.
+    `linux/kernel.h`. *Done, 2026-12-05* (§3.11): taken unchanged, and their blocks left
+    the layer's `vsprintf.c`.
 
   All are GPL-2.0. The program-thread limit doesn't wait for `lib/ratelimit.c`: it is
   the layer's own, on `system_time()`, with Linux's numbers.
-- **`linux/kernel.h` needs a design of its own,** *to design in part 1, next.* Through
-  `bitops.h` it reaches x86's `asm/asm.h`, which includes `asm-offsets.h`
-  (`arch/x86/include/asm/asm.h:127-131`): Linux's generated offsets into its own
-  structures, which mean nothing on RenkuOS. And x86's `arch_hweight.h` is an
-  `ALTERNATIVE` between a call and `popcnt` (`:19-20`), which the layer refuses (§3.8).
-  The layer's `alternative.h` also lacks three includes Linux's has
-  (`arch/x86/include/asm/alternative.h:5-9`), which x86 headers rely on.
+- **`linux/kernel.h`:** designed in §3.11.
 - **`warn_slowpath_fmt` and `renku_linux_panic`** (§3.9) use the same path:
   - a warning prints the file, the line, the caller as `%pS`, and the message;
   - `panic` formats its message into a buffer of its own, then calls RenkuOS's `panic`
@@ -698,6 +703,79 @@ the formatter):
 - error pointers and pointers below the first page print without being read;
 - output is cut at the buffer, and the would-be length returned, for every size from 0 up;
 - a warning raised inside the formatter, at the second level.
+
+### 3.11 `linux/kernel.h`, and what the build refuses (part 1 design)
+
+`linux/kernel.h` is includes and macros (`include/linux/kernel.h:14-40`); almost every
+amdgpu file reads it. The layer takes it unchanged, with its chain: `bitops.h` and x86's
+`asm/bitops.h`, the generic bitops, `log2.h`, `asm/asm.h`, `objtool.h` and the rest, each
+listed with its reason in the dev tree's `config/taken-headers.tsv`. What needed a
+decision:
+
+- **A kernel header the port lacks became the uapi one, silently.** *Found 2026-12-05.*
+  The port has a subset of Linux's kernel headers, in Linux's include order: kernel
+  headers, then uapi. So before `kernel.h` was taken, `#include <linux/kernel.h>`
+  compiled as `include/uapi/linux/kernel.h`, with no error. The import now writes
+  `untaken/`, which comes between the two in the include order: an `#error` for each
+  kernel header the port hasn't taken whose name a copied uapi header shares. No object
+  built before was affected: the build's dependency files show each uapi header reached by
+  its explicit `uapi/` path.
+- **`asm/asm-offsets.h`** is generated by Linux's build from its structure layouts
+  (`Kbuild:26-35`), and `asm/asm.h` includes it (`arch/x86/include/asm/asm.h:127-131`). Of
+  the 83 names Linux's build generated for M1's configuration, the C headers under
+  `include/` and `arch/x86/include/` use two: `EXTABLE_SIZE`, for the exception table
+  (`asm.h:139`, `:187`, `:196`), and `ALT_INSTR_SIZE`, for alternatives
+  (`alternative.h:150`, `:307`). The layer's `asm-offsets.h` defines neither, and refuses
+  to be given them. Then code that emits either section doesn't assemble: tried with an
+  `_ASM_EXTABLE` entry, the host's assembler stops with "bad or irreducible absolute
+  expression".
+  - **Why that matters for security:** Linux's own user-copy code reads a program's
+    pointer in inline assembly with an exception-table entry, so that a bad pointer gives
+    `-EFAULT`. RenkuOS doesn't search an add-on's Linux table, so on RenkuOS the same
+    fault would not be fixed up, and a program could crash the kernel with a bad pointer.
+    The user-copy design uses RenkuOS's `user_memcpy` instead (AGENTS.md §9); the refusal
+    makes sure no Linux user copy slips in through a header.
+- **The layer's `alternative.h`** now includes what Linux's does
+  (`arch/x86/include/asm/alternative.h:5-9`): x86's `bitops.h` takes `__ASM_SIZE` from
+  `asm/asm.h` through it.
+- **`hweight`:** x86's `arch_hweight.h` chooses between a call and `popcnt` with
+  `ALTERNATIVE` (`arch/x86/include/asm/arch_hweight.h:19-20`), which the layer refuses
+  (§3.8). The layer's is Linux's generic one, `asm-generic/bitops/arch_hweight.h`, over
+  `lib/hweight.c`, unchanged. Linux's x86 build doesn't build that file, so the import
+  builds it with `lib/ctype.o`'s command. The cost is a call where Linux may use `popcnt`.
+  Whether every CPU RenkuOS runs on has `popcnt` was not checked, so it isn't assumed.
+- **Configuration rows** for every option the chain tests, each with its reason. The ones
+  that change behaviour:
+  - **Preemption:** RenkuOS's kernel reschedules after an interrupt whatever mode the
+    interrupt came from (`src/system/kernel/arch/x86/arch_int.cpp:265-280`), so kernel
+    code is preempted, as with Linux's full preemption. `might_resched()` is then nothing
+    (`kernel.h:66-69`). `might_sleep()` checks nothing either: `DEBUG_ATOMIC_SLEEP` is off,
+    as in Linux's build (`kernel.h:129-139`).
+  - **Static calls off:** a static call patches code. Without `HAVE_STATIC_CALL`, Linux's
+    generic one is a call through a pointer in the key
+    (`include/linux/static_call_types.h:94-101`, `include/linux/static_call.h:286`).
+  - `TRACING`, `DYNAMIC_FTRACE` and `KPROBES` off: RenkuOS has none of them.
+    `trace_printk` prints nothing. Tracepoints, which amdgpu uses, are a design of their
+    own.
+  - `FRAME_POINTER` on, as the port builds (§7).
+- **What the build refuses: sections RenkuOS doesn't process.** Linux's module loader
+  reads named sections of a module: its exception table, static keys, static calls,
+  per-CPU data, parameters, tracepoints and more (`kernel/module/main.c:486`, `:2092`,
+  `:2672-2788`). x86 also patches alternatives and objtool's call sites
+  (`arch/x86/kernel/module.c:237-251`). RenkuOS's loader does none of this, so an object
+  with such a section would load and then misbehave. The dev tree's
+  `tools/check-sections.py` runs after every compile, reads the object's section table,
+  and refuses it, naming the section and the reason, from `config/refused-sections.tsv`.
+  - The list holds the loader's sections with their lines. The ones still to design are
+    refused until their design: per-CPU data, module parameters, `.modinfo` (where
+    `MODULE_FIRMWARE`'s names are), tracepoints and SRCU.
+  - Not refused: `.data..once` (`WARN_ONCE`'s flags, plain data); `.noinstr.text` (code,
+    which Linux only records the bounds of, `main.c:2703`); `.discard.*`, which Linux's
+    link drops. *To check at link:* what RenkuOS's add-on link does with each.
+- **`lib/errname.c` and `lib/hexdump.c`** are taken unchanged now that `kernel.h`
+  compiles. Their blocks have left the layer's `vsprintf.c` (§3.10).
+
+**Tests (host):** §9, the bit helpers and the section check.
 
 ## 4. The driver on RenkuOS
 
@@ -976,7 +1054,9 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
     `t` take their argument; `%s` of error values and first-page pointers.
   - Refusals: an unknown conversion inside `printk` warns at the second level and cuts the
     message; `%n`, `%f` and `%j` stop the output; the open line is closed by the next.
-  - Levels and `KERN_CONT`; a 2,000-character message cut to 1,023 with its newline; the
+  - Levels and `KERN_CONT`; levels read after formatting (from an argument; two
+    headers, the first counting; `KERN_CONT` after a level); `print_hex_dump`'s lines,
+    from `lib/hexdump.c`; a 2,000-character message cut to 1,023 with its newline; the
     program-thread limit (10, then 6 dropped and reported after 5 s) and none on a kernel
     thread; `WARN`'s lines; `panic` ending in `renku_panic`, in a child process.
 
@@ -985,6 +1065,25 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   caught: `%p` printing the address (120 failed), a burst of 11 (2), a cut line without
   its newline (1). Not tested: a third nesting level, which needs a warning inside a
   warning's formatting.
+
+  **Rerun, 2026-12-05,** with the levels read after formatting (§3.10) and `errname.c` and
+  `hexdump.c` taken: 1,213 checks, 0 failures. A variant where the last level counts was
+  caught (1).
+- **`linux/kernel.h`'s bit helpers** (§3.11), `tests/host/test_bitops.c`: `hweight8` to
+  `hweight64`, `ffs`, `fls`, `fls64`, `__ffs`, `__fls`, `ffz`, `ilog2`, the power-of-two
+  helpers, over edge values, every single bit and random words, each against a plain loop
+  written in the test. Values pass through a function the compiler can't see into, so the
+  run-time code is tested, not the compile-time branches. Then a bitmap under random
+  set, clear, change and test-and operations, against a plain array; and four threads
+  setting and clearing their own bits of the same words.
+
+  **Result, 2026-12-05, on the desktop host:** 8,126,122 checks, 0 failures. Caught: an
+  empty `LOCK_PREFIX` (1,974 failures, the threads' bits lost), a `hweight32` cut to five
+  bits (2).
+- **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
+  object passes; an object with each of 13 refused sections, a constructor, a file that
+  isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
+  Caught: a row taken out of the list, and prefix matching turned off.
 
 ## 10. Parts, and what the person decides
 
@@ -1035,6 +1134,9 @@ Linux's own build.
 - Whether the AMD test machine has a serial port, which decides what each message costs
   (§3.10).
 - Where the add-on's image bounds come from, for `%ps` (§3.10, *to check at link*).
+- What RenkuOS's add-on link does with sections the check doesn't refuse, and whether the
+  linked add-on has any section the check refuses on objects (§3.11, *to check at link*).
+- Whether every CPU RenkuOS supports has `popcnt` (§3.11). Not assumed.
 
 ## Licences of the sources drawn on
 
@@ -1050,7 +1152,8 @@ Linux's own build.
   loadable add-on in a package of its own (R4 §10), which is this design (ARCHITECTURE.md
   §9). The layer's own code is MIT and goes in that package.
 - **Linux's shared code used:** `dma-resv.c`, `buddy.c`, `aperture.c` MIT; `hdmi.c` its MIT
-  permission notice (R3 §8.5); `lib/refcount.c` GPL-2.0 (§3.8); `lib/errname.c` GPL-2.0, and
+  permission notice (R3 §8.5); `lib/refcount.c` GPL-2.0 (§3.8); `lib/ctype.c`,
+  `lib/errname.c`, `lib/hexdump.c` and `lib/hweight.c` GPL-2.0 (§3.10, §3.11); and
   `lib/vsprintf.c` and `lib/string_helpers.c` GPL-2.0-only, the formatter adapted from them
   (§3.10).
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.

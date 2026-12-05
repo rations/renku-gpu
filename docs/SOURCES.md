@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base/firmware_loader,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base/firmware_loader,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic,kernel/module,kernel/printk
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
@@ -95,6 +95,9 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   for M1's layer (M1 note, 3.8): `lib/refcount.c`, which the port takes, the warnings Linux
   makes errors (`scripts/Makefile.warn`), and the limit, bit and parameter headers the
   layer takes.
+  `kernel/module` and `kernel/printk` were added on 2026-12-05, for M1's layer (M1 note,
+  3.10 and 3.11): the sections Linux's module loader processes, which the port's build
+  refuses, and how Linux's `printk` reads a message's level.
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
   `sys/kern` and `sys/sys` were added to the sparse checkout on 2026-12-04, for
