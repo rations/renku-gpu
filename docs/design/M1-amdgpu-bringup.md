@@ -2235,6 +2235,7 @@ named is compiled, `objects.tsv`):
     depend on it.
   - **Flush colours:** flushers of a queue take turns under a mutex, so two colours are
     enough. Linux's 16 colours let flushers overlap, which only saves time.
+    *As built:* Linux's 16 colours, taken whole (below).
   - `WQ_BH` is refused (`alloc_workqueue` returns NULL with a warning). The layer has no
     soft interrupts, and no ported code asks for it. `WQ_FREEZABLE` does nothing without
     `FREEZER`.
@@ -2372,6 +2373,79 @@ Workqueue and hrtimer tests come with their step.
   - joining: waits for the thread's end; an unknown or joined id counts as gone;
   - priorities, recorded;
   - `scheduler_reschedule_if_necessary`, counted apart when interrupts are disabled.
+
+**As built, step 2** (workqueues and hrtimers, 2026-12-06):
+- **Linux's code, unchanged:**
+  - taken headers: `workqueue.h`, `workqueue_types.h`, `hrtimer.h`, `hrtimer_types.h`,
+    `hrtimer_rearm.h`, `rbtree.h`, `rbtree_types.h`, `rbtree_augmented.h`, `timerqueue.h`,
+    `timerqueue_types.h`, `hashtable.h`, `restart_block.h` and `sched/prio.h`;
+  - imported and built: `lib/rbtree.c` and `lib/timerqueue.c` (GPL-2.0-or-later), added to
+    the builtin objects and to the RenkuOS build's `LIB_OBJS`;
+  - `layer/src/linux/workqueue.c` (GPL-2.0-only) holds 27 blocks of `kernel/workqueue.c`:
+    the work word's helpers, `try_to_grab_pending`, the cancels, disables and enables,
+    barriers and `flush_work`, `__flush_workqueue` and `drain_workqueue`, `queue_work_on`,
+    `queue_work_node`, `delayed_work_timer_fn`, `queue_delayed_work_on`,
+    `mod_delayed_work_on`, the idle and mayday timers, `maybe_create_worker`,
+    `assign_rescuer_work`, `process_scheduled_works`, `current_work`, `work_busy`,
+    `pwq_busy`, `wq_clamp_max_active`, and `struct worker` with `current_wq_worker`
+    (`workqueue_internal.h:24-73`);
+  - `timer.c` adds four blocks of `kernel/time/hrtimer.c`: `ktime_add_safe` (`:361-378`),
+    `hrtimer_cb_get_time` (`:1902-1906`), `hrtimer_forward` (`:1069-1121`) and
+    `hrtimer_cancel` (`:1771-1791`);
+  - `kthread.c` adds `kthread_data` (`kthread.c:226-238`), and `sched.c`
+    `schedule_timeout_interruptible` and `schedule_timeout_uninterruptible`
+    (`kernel/time/sleep_timeout.c:117-130`, `:147-160`), which only `workqueue.c` calls.
+- **Configuration:** `HRTIMER_REARM_DEFERRED` off (`kernel/time/Kconfig:54-57`: it needs
+  `GENERIC_ENTRY`, off here); `TIMERFD`, `TIME_LOW_RES`, `DEBUG_OBJECTS_WORK` and
+  `WQ_WATCHDOG` off; `SYSFS` on, as Linux's build (its stubs come with the device model).
+- **The layer's own:**
+  - `workqueue.c`: the structures (Linux's field names, only the fields used), the two
+    static pools, `get_work_pool`, the kicks, `get_pwq` and `put_pwq`, the `nr_active`
+    count, `insert_work`, `__queue_work`, `__queue_delayed_work`, the workers' creation,
+    attachment, death and cull, `process_one_work`, `worker_thread`, `rescuer_thread`,
+    `alloc_workqueue` and `destroy_workqueue`, and `renku_workqueue_init` and `_exit`;
+  - `flush_delayed_work`: Linux's (`:4485-4493`) calls `local_irq_disable`, which the layer
+    hasn't got (a general one would need a bridge call that enables interrupts), so it is
+    the same lines with `local_irq_save` and `local_irq_restore`;
+  - `timer.c`: the hrtimers' clock bases, `hrtimer_setup` and `_on_stack`,
+    `hrtimer_start_range_ns`, `hrtimer_try_to_cancel`, `hrtimer_active`, and their run on
+    the timer thread (`run_hrtimer`, `call_hrtimer_fn`);
+  - `percpu-defs.h`: only `DECLARE_PER_CPU_SECTION` and `DECLARE_PER_CPU`, Linux's lines
+    (`:94-95`, `:105-106`) without the section attributes, for `hrtimer.h`. Definitions
+    and accessors wait for the per-CPU design;
+  - `tools/expand-linux-blocks.py` writes a layer file from a template whose lines
+    `@@ <path>:<first>-<last>` become the marked blocks.
+- **Different from the design:**
+  - **Linux's 16 flush colours, not two under a mutex.** `__flush_workqueue` is taken
+    whole as a block, so flushers overlap as on Linux. It needed no change, and the
+    two-colour version would have been the layer's own code.
+  - **One hrtimer queue,** not one per clock: the layer's two clocks read the same time
+    (`clock.c`, no suspend). It runs the earliest hrtimer once its soft expiry has passed
+    and waits for its hard expiry, as Linux's `__hrtimer_run_queues` does
+    (`hrtimer.c:2115-2129`); a due hrtimer runs before a due jiffy timer.
+  - `queue_work_node` is provided: `ttm_bo.c:310` calls it, which the design's list missed.
+- **Found while building:**
+  - **The timer thread left an IRQSAFE callback's section open** (fixed in its own commit).
+    Since §3.16.4 each `local_irq_save` counts an atomic section, and the thread saved
+    twice around an IRQSAFE callback and restored once. Every delayed work's timer is
+    IRQSAFE, so the first one to fire would have stopped every RCU grace period for good.
+    `test_workqueue`'s RCU exit hung on it; `test_timer` doesn't run RCU, so it now checks
+    that no section is left open. The hrtimers' hard callbacks use the same paired form.
+  - **Linux 7.3 warns about some uses the test made,** rightly: work queued on the
+    deprecated `system_wq` (`workqueue.c:2333-2336`, `:8224`), a queue made with neither
+    `WQ_PERCPU` nor `WQ_UNBOUND` (`:5937-5940`), and a flush once the queues are offline
+    (`:4150-4151`). The test uses `system_dfl_wq` and passes the flags. amdgpu's own uses
+    of `system_wq` will warn the same way, once, as on Linux.
+  - **`struct device` for `workqueue.h:538`** comes on Linux through `alloc_tag.h:13` →
+    `cpumask.h` → `bitmap.h:17` (seen with `gcc -H`): the layer's `alloc_tag.h` includes
+    `bitmap.h`. **`struct restart_block`** (`hrtimer.h:312`) comes through `sched.h:44`:
+    the layer's `sched.h` includes `restart_block.h` there.
+  - **A woken task is held by a reference** until woken after the pool lock is dropped
+    (`wake_picked`): Linux relies on RCU there, as its tasks are freed after a grace
+    period; the layer's are freed at the last reference (`task.c`).
+  - No `dump_stack` or `strscpy` in the layer: `process_one_work`'s leak message and
+    `__warn_flushing_systemwide_wq` name the function instead, and the worker's
+    description is formatted with `scnprintf`.
 
 #### 3.16.4 RCU and SRCU (part 4 design)
 
@@ -2823,6 +2897,11 @@ The stages, a choice of this design:
     still to do (§3.12) are what is missing.
   - *Not checked:* that this `kernel.so`, built from the source at `ba6f37a4`, exports
     the same symbols as the nightly's kernel.
+  - *Rerun after §3.16.3 step 2 (2026-12-06, the VM at hrev60072+1826):* every step ok;
+    the link 198,120 bytes, no undefined symbol; census 14 of 1,062 (the builtin `lib/`
+    files 9 of 13, with `rbtree.c` and `timerqueue.c`; amdgpu 4 of 949, drm 1 of 46).
+    First missing headers: `kgdb.h` 540, `xarray.h` 151, `firmware.h` 82, `module.h` 29,
+    `pci.h` 28.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -3385,6 +3464,62 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
 
   *Not run:* RenkuOS's side (`log.cpp`'s CPU count passed the host syntax check only);
   the races in §11; the stall warning.
+- **Hrtimers** (§3.16.3, step 2), in `tests/host/test_timer.c`, on the timer thread:
+  - a hard timer (the default) fires never before its soft expiry, ten times at random
+    delays of 0.2 to 3 ms, relative to the time it was started; on the timer thread, with
+    `in_hardirq()`, interrupts and preemption disabled; inactive after;
+  - a soft one (`HRTIMER_MODE_REL_SOFT`): `in_interrupt()` only, interrupts enabled;
+  - `HRTIMER_RESTART` with `hrtimer_forward_now`, as `drm_vblank.c`'s: five runs, overruns
+    counted, then inactive;
+  - `hrtimer_try_to_cancel`: 1 for a queued timer, then 0; −1 while the callback runs, with
+    `hrtimer_active` true; `hrtimer_cancel` from another thread waits for the callback;
+  - DRM's loop (`drm_vblank.c:2238-2239`) on a timer that restarts each millisecond ends
+    with it inactive, and no callback after;
+  - an absolute `CLOCK_REALTIME` timer: refused with a warning at setup and at start, never
+    armed; a relative one fires, silently;
+  - an hrtimer 1 ms away wakes the thread waiting for a jiffy timer 10 s away;
+  - a callback that frees its hrtimer;
+  - no atomic section left open after hard callbacks, nor after an IRQSAFE timer (above);
+  - exit: a pending hrtimer reported with the pending timer.
+
+  **Result, 2026-12-06, on the desktop host:** 276 checks (with the timers'), 0 failures, in
+  three runs. Six new rows, all caught: `try_to_cancel` dequeuing a running timer,
+  `hrtimer_active` false while running, a hard callback with interrupts enabled, a timer
+  re-queued without `HRTIMER_RESTART` (one that freed itself would be touched), a pending
+  hrtimer at exit not reported, and a hard callback's section left open. That last row
+  was first missed: `test_misbehaving`, which runs earlier, leaves a section open on
+  purpose, on the same CPU. The hrtimer tests now run before it.
+- **Workqueues** (§3.16.3, step 2), `tests/host/test_workqueue.c`, over `workqueue.c` and
+  the layer's kthreads, timers, RCU, tasks and waits:
+  - init: the ten system queues, the BH queues NULL; `WQ_BH` refused with a warning;
+  - one item: runs on a worker kthread named as Linux's ("amdgpu kworker/u0:N"), in a task,
+    preemptible, interrupts enabled, `current_work` its own; queued again while running,
+    then not while pending; `work_busy` running, pending, then idle; `flush_work` waits
+    (true), then returns false when idle; never two runs at once;
+  - an ordered queue runs 20 items in order, one at a time; a queue with `max_active` 2
+    runs six items never more than two at once; three items blocking on `system_dfl_wq`
+    all run at once, so the pool made workers for them;
+  - delayed work: not before its 5 jiffies; not queued twice; `mod_delayed_work` false
+    when idle, true when pending; `cancel_delayed_work` of a pending one true, and it never
+    runs; `flush_delayed_work` runs it at once;
+  - `cancel_work_sync` from another thread waits for a running item;
+  - `disable_work` and `enable_work`: no queueing while disabled;
+  - `flush_workqueue` waits for every item; `destroy_workqueue` drains;
+  - a `WQ_MEM_RECLAIM` queue's rescuer thread is made, and ends with the queue;
+  - exit: a queue left is reported; flushing it afterwards warns, as Linux's does; every
+    worker ends and is joined; RCU's and the timers' exits; the heap empty.
+
+  **Result, 2026-12-06, on the desktop host:** 125 checks, 0 failures, in three runs; all
+  fifteen host tests pass. Four new rows, all caught: queueing while pending, a dying
+  worker never freed, a woken task's reference kept, and `cancel_work_sync` not waiting.
+  The first runs found the timer thread's open section (§3.16.3, as built, step 2), and
+  three faults in the test, not the layer (a racy check of `flush_work`'s return, and the
+  two Linux warnings above). The full table (184 rows) was not rerun; the rows of
+  `timer.c` were each checked to still apply, and one, stale since §3.16.4, was repaired.
+
+  *Not run:* a rescuer running work, which needs worker creation to fail while the test's
+  other allocations go on; the idle workers' cull after five minutes; flush colours
+  wrapping past 16 flushers; any of it on RenkuOS.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -3539,6 +3674,13 @@ this in M1.
   - the depth repair's move of `exits`: a grace period has to read the −1 in the moment
     before the repair.
 - **The stall warning** (§3.16.4) after 21 s is not run by the host tests.
+- **Boot time equal to monotonic time** (§3.16.3, step 2): the hrtimers keep one queue for
+  `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` because the layer reads no suspend (`clock.c`).
+  If RenkuOS's suspend comes to the layer, `CLOCK_BOOTTIME` timers need their own queue.
+- **Hrtimer lateness on RenkuOS** (§3.16.3, step 2): the thread waits in whole µs and
+  wakes when RenkuOS runs it; how late a vblank timer fires is to be seen on the hardware.
+- **A workqueue rescuer running work** (§3.16.3, step 2): made and joined in the test, but
+  never run, as worker creation never failed there.
 
 ## Licences of the sources drawn on
 
