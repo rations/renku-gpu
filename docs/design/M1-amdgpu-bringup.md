@@ -1834,7 +1834,7 @@ Group 4 is designed in parts, each before its code:
 - **`in_interrupt()`** is the layer's interrupt mark (§3.16.1, `renku_irq_enter`): the
   layer has no soft interrupts. `in_task()` is its opposite. `in_atomic()` is "may not
   block" from the test above.
-- **`cond_resched`** returns 0, as Linux's preemptible build does (`sched.h:2168-2172`):
+- **`cond_resched`** returns 0, as Linux's preemptible build does (`sched.h:2168-2175`):
   RenkuOS preempts kernel threads (`PREEMPT_VOLUNTARY_BUILD` row, §3.11).
   **`yield`** is Linux's two lines over `thread_yield`. **`io_schedule_timeout`** is
   `schedule_timeout` without the accounting. `might_sleep` stays as §3.11 left it.
@@ -1877,6 +1877,57 @@ Group 4 is designed in parts, each before its code:
 - the `drm_syncobj` pattern: `current` stored, woken by `wake_up_process` from another
   thread;
 - planted bugs (`tests/host/mutations.tsv`).
+
+**As built** (2026-12-06):
+- **Linux's code, unchanged:**
+  - `wait.h`, `swait.h`, `completion.h` and `sched/debug.h` are taken whole
+    (`config/taken-headers.tsv`);
+  - `layer/src/linux/wait.c` holds `kernel/sched/wait.c:10-227` and `:236-411`. It leaves
+    out `__wake_up_pollfree` (`:229-234`, for epoll, which RenkuOS hasn't got), and
+    `wait_woken` with its two wake functions, which come with kthreads (part 3);
+  - `swait.c` holds `kernel/sched/swait.c:7-145`, and `completion.c` holds
+    `kernel/sched/completion.c:21-358`;
+  - `layer/src/linux/sched_internal.h` holds the `WF_` flags (`kernel/sched/sched.h:2525-2533`)
+    and three declarations (`:3882-3885`).
+
+  Each is a marked block, checked by `tools/check-linux-blocks.py`.
+- **The layer's own:**
+  - `layer/src/linux/sched.c`: `try_to_wake_up`, `schedule_timeout`, `schedule`, `yield`
+    and the signal check. Linux's `wake_up_process`, `wake_up_state` and
+    `default_wake_function` are marked blocks there (`core.c:4568-4577`, `:7614-7619`).
+  - New headers: `linux/preempt.h` and `linux/lockdep.h`. `lockdep.h` refuses to build
+    with `LOCKDEP` or `PROVE_LOCKING`, and holds Linux's no-lockdep lines as marked blocks.
+  - The layer's `linux/sched.h` gains the task's wait lock and condition variable, the
+    state stores without their debug checks, and Linux's `cond_resched` (marked).
+  - `layer/src/renku/sched.cpp` is the RenkuOS side. It passed the host syntax check only.
+- **The harness** stands in for:
+  - `ConditionVariableEntry::Wait`: a wake already given wins, then a signal the flags
+    allow, then the timeout (`condition_variable.cpp:175-211`);
+  - each thread's signals and kills, sent from another thread;
+  - the preemption count: a blocking call with it above 0 fails the test;
+  - `thread_yield`, counted.
+
+  On the fake clock a timeout moves the clock on by its length, and a test can make the
+  next one wake late, as a thread does when the scheduler picks it after its deadline.
+- **Found while building:**
+  - **The waiter's last "set running" takes the wait lock.** A wake notifies the variable
+    under that lock. Once the waiter holds it, no notify is still inside the variable
+    (`condition_variable.cpp:417-431`), so the task can be freed after its thread leaves.
+  - **The warning is once per return address, not per call site.** `wait_for_completion`
+    passes `schedule_timeout` as a function pointer (`completion.c:132`), so a macro at
+    each call site can't work. A tail call makes the address the caller's caller; the host
+    test keeps its sleeper from becoming one.
+  - **The layer has no `dump_stack`.** A negative timeout prints Linux's message and then
+    the caller, as `%pS`.
+  - **A static task never sleeps on its variable;** a wake to one only sets its state.
+  - **`renku_enter` uses the may-block test,** because `get_thread_info` locks the thread.
+  - **`__sched` puts `completion.c`'s functions in `.sched.text`.** The section check
+    allows it. Where the add-on's link places it is to be checked, as for `.init.text`.
+  - **The `cond_resched` block was marked a line short.** It was marked `:2176-2179`, and
+    so started on a blank line and left out the closing `})`. Linux's macro is
+    `sched.h:2177-2180`. The checker had passed it, because the lines it held matched.
+    `check-linux-blocks.py` now reports a block whose last line continues (ends in a
+    backslash) as cut short.
 
 ## 4. The driver on RenkuOS
 
@@ -2379,6 +2430,80 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
 
   *Not run:* `layer/src/renku/task.cpp` on RenkuOS, and so the "teams" service itself.
   `get_task_comm` is not tested (§3.16.1, as built).
+- **Waits** (§3.16.2), `tests/host/test_wait.c`, over the layer's tasks and `kmalloc`,
+  with the harness standing in for RenkuOS's condition variables (timeouts, signals and
+  kills), the preemption count and `thread_yield`:
+  - `schedule_timeout`: running (no wait, all the time left), a timeout (0 left, running
+    after), woken 3 jiffies late (0 left, not negative), negative (Linux's message, the
+    caller, 0), 0, `MAX_SCHEDULE_TIMEOUT` and `MAX_SCHEDULE_TIMEOUT - 1` (no timeout),
+    2⁶⁴/1000 + 1 jiffies, whose µs product would wrap to 384 µs (no timeout), an early
+    wake (time left), a real 20-jiffy timeout;
+  - wakes: a state that doesn't match leaves the task asleep; a second wake does nothing;
+    a wake from the harness's interrupt handler, with `in_interrupt()` true there; a late
+    wake to a task kept by `get_task_struct` after its thread left, then freed at the last
+    reference;
+  - signals: interruptible with a signal before (no wait), killable with a signal (waits)
+    and with a kill (no wait), uninterruptible with a kill (waits), a signal or a kill
+    during the wait, `signal_pending` of another task (a warning, and "pending");
+  - wait queues: `wait_event` with a wake but not the condition, `wake_up_interruptible`
+    leaving an uninterruptible waiter asleep, three exclusive waiters (`wake_up` wakes one,
+    `wake_up_all` the rest), `wait_event_interruptible_locked`, `wait_event_timeout`'s three
+    results, `-ERESTARTSYS` with the waiter off the queue;
+  - completions: counted before the wait, `complete_all` and `reinit_completion`,
+    `try_wait_for_completion`, a timeout, interruptible and killable `-ERESTARTSYS`, a
+    killable wait going on through a plain signal, `complete` waking one of three waiters
+    and `complete_all` the rest;
+  - no missed wake: 4 pairs of threads, 20,000 rounds each, handing over through a wait
+    queue and two completions, joined with a time limit;
+  - sleeping where the thread may not block (interrupts disabled, preemption disabled): one
+    warning per caller, no RenkuOS wait, at most a jiffy of busy waiting, running after,
+    and neither a warning nor a busy wait when already running;
+  - `preempt_disable`: nesting, the reschedule only at the outermost enable, `GFP_ATOMIC`
+    from the reserve inside and `GFP_KERNEL` refused with a warning;
+  - `drm_syncobj.c:490-509`'s loop, woken by `wake_up_process`; `yield`, and none with
+    interrupts disabled; `cond_resched` returning 0.
+
+  **Result, 2026-12-06, on the desktop host:** 196 checks, 0 failures, in three runs, with
+  the ten other tests passing each time. 18 planted bugs in the layer's waits were all
+  caught, and a full run of `mutations.tsv` caught all 118. Among the 18:
+  - a wake that ignores the state, or doesn't notify;
+  - a pending signal that doesn't stop the sleep; a killable wait ended by any signal; an
+    uninterruptible wait ended by a kill;
+  - the timeout in µs instead of jiffies; a huge timeout wrapping into a short wait; the
+    time left not clamped at 0;
+  - blocking where the thread may not; a warning every time; no busy wait, or one that
+    misses a wake;
+  - `yield` with interrupts disabled; preemption disabled counted as "may block".
+
+  Three are caught only by the 300-second limit, as hangs: a wake that doesn't notify, a
+  running task that sleeps, and a negative timeout that sleeps.
+
+  The first run missed three of them, and the test was strengthened:
+  - **The wrapping timeout.** `MAX_SCHEDULE_TIMEOUT - 1` jiffies happens to wrap to
+    −2,000 µs, which reads as "no timeout". 2⁶⁴/1000 + 1 jiffies wraps to 384 µs, and is
+    now tested.
+  - **The clamp.** The fake clock never ran past a deadline; the harness can now wake a
+    timeout late.
+  - **A busy wait that ignores a wake.** It is now checked that a task already running
+    doesn't busy-wait.
+
+  Two rows were broken, and were rewritten:
+  - one bug left a function unused, and so didn't build;
+  - one row held a C string's `\n`, which `mutate.py` reads as a newline.
+
+  The first runs found three faults, all in the test or the layer's headers, not in the
+  waits:
+  - the `cond_resched` block cut short (§3.16.2, as built);
+  - a killable wait on the test's own thread with only a plain signal pending, which
+    rightly never ended;
+  - the compiler inlining and tail-calling the test's sleeper, so that two sleeps had two
+    return addresses.
+
+  *Not run:* `layer/src/renku/sched.cpp` on RenkuOS, and so RenkuOS's own condition
+  variable, signals and preemption count. `swait.c` is tested only through completions,
+  which are built on it (`completion.c:29`, `:80`, `:97`); no imported driver file calls it
+  directly (a search of the imported `drivers/` for `swait`, `swake_up` and `simple_wait`
+  found none).
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
