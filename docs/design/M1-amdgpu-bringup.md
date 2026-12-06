@@ -1610,6 +1610,38 @@ Group 4 is designed in parts, each before its code:
 - the task can't be made: the entry returns `B_NO_MEMORY`, and no Linux code runs;
 - planted bugs (`tests/host/mutations.tsv`).
 
+**As built** (2026-12-06):
+- **Headers:**
+  - the layer's `linux/sched.h` gains the task, Linux's `TASK_COMM_LEN`
+    (`sched.h:320-326`), its `PF_` flags (`:1796-1829`) and `get_task_comm`
+    (`:2053-2057`), each marked;
+  - new: `asm/current.h` (`current` is `get_current()`, a function), `linux/pid.h`,
+    `linux/sched/task.h` (Linux's `get_task_struct`, `task.h:115-119`, marked) and
+    `linux/sched/signal.h` (`task_tgid` only);
+  - `linux/mm_types.h` gains `struct mm_struct`, an identity only;
+  - `linux/pid_types.h`, an enum and two declarations, is taken unchanged.
+- **`layer/src/linux/task.c`** (MIT) holds the maps, the entries, `get_current`, the task's
+  references, the pid functions, the interrupt marks and the team notices.
+  `renku_enter` returns 0 or `-ENOMEM`; the hook turns that into `B_NO_MEMORY`.
+  `renku_enter` with interrupts disabled warns and returns `-EINVAL`.
+- **The RenkuOS side, `layer/src/renku/task.cpp`:**
+  - `renku_identity` reads the thread and team through `get_thread_info` and
+    `get_team_info`.
+  - The "teams" listener is made with placement new, as the kernel makes its own services
+    (`thread.cpp:2952`), so the add-on's static constructors are not relied on.
+
+  It passed the host syntax check only.
+- **The leader's name on exec** is read with `get_team_info` from the notice's team id. The
+  team lock is not held when `TEAM_EXEC` is sent (`team.cpp:2070-2072`, `:2091`).
+- **`get_task_comm` is not tested.** It is Linux's macro over `strscpy_pad`, and the string
+  functions (`lib/string.c`) are not designed yet.
+- **The harness:**
+  - It stands in for `renku_identity` and the listener. Notices are delivered under one
+    lock, as the service's are.
+  - It can give a thread another id, so that two ids share a bucket.
+  - Its calls to the Linux side's notice functions are weak, so tests without `task.c`
+    still link.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -2078,6 +2110,39 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   values: for the arguments `udelay` and `ndelay` build, the multiplier already rounds up,
   so the wait is never shorter. It would be shorter only for a direct `__const_udelay`
   call with another value. *Not run:* `layer/src/renku/time.cpp` on RenkuOS.
+- **Tasks** (§3.16.1), `tests/host/test_task.c`, over the layer's `kmalloc`, with the
+  harness standing in for `renku_identity` and the "teams" notices:
+  - `current` outside an entry: the static task and one warning;
+  - a program's thread: pid, tgid, names, leader, `mm`, pid object, `pid_task`;
+  - nested entries, and a reference kept past the last leave;
+  - two threads of one program and one of another, at once: one leader, pid object and
+    `mm` per program, one task per thread;
+  - a program gone with its pid still held: `pid_task` gives `NULL`, the pid still readable,
+    and a new program under the same key gets a new leader;
+  - a kernel thread: its own leader, `PF_KTHREAD`, no `mm`, gone at its last leave;
+  - names: cut at 15, padded, control bytes replaced, a leader's renamed on exec;
+  - the interrupt task, nested, and its two warnings;
+  - each failure: identity, the leader's allocation, the task's after the leader's, a
+    kernel leader's, interrupts disabled;
+  - two thread ids in one bucket of the map (the harness gives a thread another id);
+  - 12 threads of 4 programs, 3,000 rounds each, nested at random, then every program
+    gone: the heap back where it was;
+  - exit with a program still referenced: reported, and the heap back where it was.
+
+  **Result, 2026-12-06, on the desktop host:** 170 checks, 0 failures, in three runs, with
+  the nine other tests passing each time. 20 planted bugs were all caught. Among them:
+  - names not cleaned, a found leader not referenced, an inner leave ending the entry;
+  - `pid_task` ignoring a gone program, a removed program left in the map;
+  - a task looked up by bucket without its id, an identity failure ignored;
+  - the interrupt handler given the interrupted thread's task, a leak at exit not reported.
+
+  The first runs missed two of them, and the test was strengthened:
+  - a lookup that ignored the id: until two ids were made to share a bucket;
+  - an identity failure ignored: the next check refused it too, so the test now also
+    requires no warning.
+
+  *Not run:* `layer/src/renku/task.cpp` on RenkuOS, and so the "teams" service itself.
+  `get_task_comm` is not tested (§3.16.1, as built).
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
