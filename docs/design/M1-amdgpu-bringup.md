@@ -162,7 +162,8 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | Linux service | On RenkuOS | Source |
 |---|---|---|
 | spinlocks, `spin_lock_irqsave` | `spinlock` with interrupts disabled | R4 §5 |
-| mutexes, rw semaphores, `ww_mutex` | `mutex`, `rw_lock`; `ww_mutex` the layer's own, from Linux's rules | §3.7; rw semaphores *to design in part 1* |
+| mutexes, `ww_mutex` | `mutex`; `ww_mutex` the layer's own, from Linux's rules | §3.7 |
+| rw semaphores, `rwlock_t`, seqlocks | Linux's `rwsem.c` on the layer's waits (RenkuOS's `rw_lock` has no trylock); `rw_spinlock`; Linux's `seqlock.h` | §3.16.5 |
 | wait queues, completions, `schedule_timeout`, signals | Linux's `wait.c`, `swait.c` and `completion.c`; a `ConditionVariable` per task; RenkuOS's signal check | §3.16.2 |
 | `preempt_disable` | the thread's `preemption_disabled`, as NVMM uses it | §3.16.2 |
 | `jiffies`, ktime, delays, sleeps | `system_time_nsecs()`, `snooze`; `jiffies` computed when read | §3.15 |
@@ -1351,7 +1352,7 @@ Group 4 is designed in parts, each before its code:
 3. the layer's threads: workqueues, kthreads, timers and hrtimers, as one design, built in
    two steps: kthreads and timers, then (after RCU) workqueues and hrtimers (§3.16.3);
 4. RCU;
-5. rw semaphores and seqlocks.
+5. rw semaphores, `rwlock_t`, seqlocks and rate limits (§3.16.5).
 
 #### 3.16.1 Task identity: `current`, pids and the program
 
@@ -2734,6 +2735,170 @@ Planted bugs for each rule above.
   test, `test_ww_mutex`'s stress (`test_ww_mutex.c:709`), ran 42 million checks with
   counting against about 45 million before, but its count moves with the host's load, so
   that is no measurement. To measure on the hardware (§11).
+
+#### 3.16.5 rw semaphores, `rwlock_t`, seqlocks and rate limits (part 5 design)
+
+**What the ported code asks** (the imported files, 2026-12-06; calls, not mentions):
+- **rw semaphores:** two locks.
+  - `adev->reset_domain->sem` (`amdgpu_reset.h:140`, `init_rwsem` at `amdgpu_reset.c:299`).
+    The reset takes it for writing (`amdgpu_reset.c:307`, `:314`). Everything that must not
+    run during a reset takes it for reading: `down_read` 11, `down_read_trylock` 25,
+    `up_read` 36. The debug file takes `down_write_killable` and `down_read_killable`
+    (`amdgpu_debugfs.c:1782`, `:2045`).
+  - **The trylocks are where it is hard.** Some sit on register access, but only under
+    SR-IOV (`amdgpu_device_rreg`, `amdgpu_reg_access.c:372-374`). Others are on every
+    card's paths: the TLB flush (`amdgpu_gmc.c:728`, `:790`), `amdgpu_gfx.c:1681`, `:2431`
+    and `amdgpu_kms.c:1664`. Linux allows a read trylock where sleeping is not allowed:
+    it only disables preemption (`kernel/locking/rwsem.c:1317-1336`).
+  - `pool_shrink_rwsem` in TTM's pool (`ttm_pool.c:149`, `DECLARE_RWSEM`): read
+    around the shrink (`:461`, `:471`), and a write lock taken and dropped at once
+    (`:1268-1269`) to wait for a shrink in progress.
+- **`rwlock_t`,** a spinning reader-writer lock: drm's offset manager (`mgr->vm_lock`,
+  `drm_vma_manager.c:89`) and each node's list of allowed files (`node->vm_lock`,
+  `drm_vma_manager.h:152`). `read_lock` is taken for every mmap lookup
+  (`drm_vma_offset_lock_lookup`, `drm_vma_manager.h:124`); `write_lock` when an object's
+  offset is added or removed, or a file is allowed (`drm_vma_manager.c:207-289`, `:364`).
+  No design had covered it.
+- **Seqlocks:** one, `drm_vblank`'s `seqlock` (`drm_vblank.c:569`): written under the vblank
+  lock (`:201-204`), read in `drm_vblank_count_and_time` (`:978-981`). `drm_vblank.h:27`
+  includes `seqlock.h`, which stops two display files in the census (§7).
+- **Rate limits:** `__ratelimit` 15, `DEFINE_RATELIMIT_STATE` 6, `ratelimit_state_init` 4,
+  `ratelimit_set_flags` 4, `printk_ratelimit` 25, and 86 `*_ratelimited` macros (`pr_`,
+  `dev_`, DRM's). Each comes down to `___ratelimit` (`lib/ratelimit.c`).
+
+**RenkuOS's locks, and what they can't do** (`renkuos-source` at `ba6f37a4`):
+- **`rw_lock`** (`headers/private/kernel/lock.h:49-65`, `src/system/kernel/locks/lock.cpp`):
+  - **no trylock.** The header declares lock, lock with timeout, and unlock only
+    (`lock.h:136-168`). A zero timeout would still enqueue and block
+    (`lock.cpp:640-661`);
+  - **every slow path panics with interrupts disabled** on a `KDEBUG` kernel
+    (`lock.cpp:538-542`, `:599-603`, `:744-748`). The layer's spinlocks disable interrupts
+    (§3.7), and amdgpu takes `down_read_trylock` under them;
+  - **waits can't be interrupted** (`thread_block`, `:331`), so `down_*_killable` would
+    have nothing to return.
+
+  FreeBSD and OpenBSD map rw semaphores onto their own sleeping rw locks, which have a
+  try form: `sx_try_slock` (`freebsd-src-15.1.0/sys/compat/linuxkpi/common/include/linux/rwsem.h:46`)
+  and `rw_enter(..., RW_READ | RW_NOSLEEP)` (`openbsd-src/sys/dev/pci/drm/include/linux/rwsem.h:7`).
+  RenkuOS's has none, so it can't be used the same way.
+- **`rw_spinlock`,** exported to drivers (`headers/os/drivers/KernelExport.h:51-58`,
+  `:157-162`):
+  - readers add 1, and a writer sets bit 31 only when the word is 0 (`smp.h:262-305`);
+  - its loops serve other CPUs' interrupts while they spin (`smp.cpp:397`, `:500`);
+  - a writer has no priority. It waits for the word to be 0 (`smp.cpp:390`), and readers
+    enter whenever no writer holds the lock (`:470`). Linux's queued rwlock makes
+    readers outside interrupts wait behind a waiting writer (`kernel/locking/qrwlock.c:26-52`);
+  - a waiting writer panics after 100,000,000 turns of its loop (`smp.cpp:68`, `:391`);
+  - with `DEBUG_SPINLOCKS`, which a `KDEBUG_LEVEL` 2 kernel has
+    (`build/config_headers/kernel_debug_config.h:89`), a read lock taken with interrupts
+    enabled panics (`smp.cpp:467-471`), and so does a second one on a one-CPU machine
+    (`:473-476`).
+- **`seqlock`,** exported too (`KernelExport.h:60-69`, `:164-168`): a spinlock and a
+  count, as Linux's `seqlock_t` is (`include/linux/seqlock_types.h:84-91`).
+
+**Design:**
+- **rw semaphores: Linux's `kernel/locking/rwsem.c`, in marked blocks,** on the layer's
+  `schedule` and `wake_up_process` (§3.16.2). This is the same choice as for wait queues
+  and completions: Linux's algorithm, so its rules hold exactly:
+  - read trylock without sleeping;
+  - a writer that has waited 4 ms (`RWSEM_WAIT_TIMEOUT`, `rwsem.c:357`) gets the lock
+    handed over, so readers can't starve it;
+  - killable waits;
+  - `up_read` from another thread.
+
+  `rwsem.h` is taken unchanged. Configuration:
+  - `RWSEM_SPIN_ON_OWNER` off (on in Linux's build). Spinning on the owner reads whether
+    it is running on a CPU (`owner_on_cpu`), which the layer's tasks don't know; without
+    it Linux's own empty forms are used (`rwsem.c:968-986`). Only speed is lost;
+  - `DEBUG_RWSEMS` off, as in Linux's build;
+  - `DETECT_HUNG_TASK_BLOCKER` off, as `DETECT_HUNG_TASK` is in Linux's build;
+  - `PREEMPT_RT` off;
+  - lock-event counting (`kernel/locking/lock_events.h:53-57`) and the `lock`
+    tracepoints (`include/trace/events/lock.h`) empty, as part 3's
+    (`tracepoint.h:443-447`).
+
+  It needs:
+  - **Linux's `wake_q`:** `sched/wake_q.h` taken unchanged, the functions as a marked
+    block (`kernel/sched/core.c:1101-1185`), and a `wake_q` field in the layer's task
+    (Linux's, `include/linux/sched.h:813-815`, `:1251`);
+  - **`schedule_preempt_disabled`** (`core.c:7430-7435`). The layer's `preempt_enable`
+    stands for `sched_preempt_enable_no_resched`: a switch it may make is the one
+    `schedule` would make next anyway;
+  - **`rt_or_dl_task`:** a waiting real-time writer asks for the handoff at once
+    (`rwsem.c:656-658`). The two functions come as marked blocks of
+    `include/linux/sched/rt.h` (`:14-17`, `:33-36`). The layer's task gains Linux's `prio`:
+    - `DEFAULT_PRIO` for every task;
+    - `sched_set_fifo` gives Linux's `MAX_RT_PRIO - 1 - MAX_RT_PRIO / 2`, from its own
+      priority (`kernel/sched/syscalls.c:812-816`) and `__normal_prio` (`:25-26`).
+- **`rwlock_t`: RenkuOS's `rw_spinlock`,** as `spinlock_t` is RenkuOS's spinlock (§3.7):
+  - every form disables interrupts and enters the same per-CPU count and RCU section;
+  - a writer uses `acquire_write_spinlock`, a reader `acquire_read_spinlock`;
+  - the static initialiser is zeros, which is RenkuOS's (`KernelExport.h:55`);
+  - `rwlock_is_contended` is 0, Linux's own answer for a lock that can't tell
+    (`include/linux/rwlock.h:131`);
+  - the API is Linux's (`rwlock.h:62-125`), with the guards of `spinlock.h:658-697`.
+
+  **Not taken: Linux's writer priority.** Adding it would mean spinning, with interrupts
+  disabled, on a "writer waiting" mark of the layer's own. RenkuOS's loops serve other
+  CPUs' interrupts while they spin, but the function they call is static
+  (`process_all_pending_ici`, `smp.cpp:249-254`), so the layer's loop couldn't. A CPU
+  that never answers another's call stops that CPU too.
+
+  **What is left is a risk to measure, not a known fault:** many threads that mmap at
+  once could keep the offset manager's read count above 0, so that a writer waits. For
+  RenkuOS to panic, the count must never fall to 0 for 100,000,000 turns. Each read
+  section is one tree lookup inside a whole mmap call (`drm_vma_offset_lookup_locked`, `drm_vma_manager.c:141-176`).
+  *Not measured:* a stress test with programs that mmap, in M2 (§11).
+- **Seqlocks: Linux's `seqlock.h` and `seqlock_types.h`, unchanged.** On the layer,
+  `seqlock_t` is a RenkuOS spinlock and a counter, the same as RenkuOS's `seqlock`.
+  Linux's header also gives the `seqcount_*` forms that other Linux headers name, with
+  Linux's own barriers.
+- **Rate limits: `lib/ratelimit.c` and `ratelimit.h`, unchanged** (§3.10 had planned
+  this). They need three things from `kernel/printk/printk.c`:
+  - `_printk_deferred`;
+  - `vprintk_deferred`;
+  - `__printk_ratelimit` with `printk_ratelimit_state`, as a marked block (`:4733-4745`).
+
+  Linux's deferred printk only puts console output off till later, because its caller
+  may hold scheduler locks (`printk.c:2446-2451`). The layer's printk never wakes a thread
+  (§3.10), so the deferred forms are its `vprintk`.
+
+  The layer's own limit on messages from program threads (§3.10) stays. It counts after
+  Linux's limit at each call site.
+- **`lockdep.h`** gains Linux's forms without `LOCK_STAT` (`include/linux/lockdep.h:465-476`)
+  and the acquire and release wrappers (`:510-543`), all empty.
+
+**What a hostile program could do:** in M1 no program reaches these. From M2:
+- **The reset lock:** every ioctl that touches the hardware reads it. If readers could
+  starve the writer, a program could hold off a GPU reset for good. Linux's handoff, which
+  the layer keeps, prevents that.
+- **A program's thread waiting in `down_*_killable`** leaves when the thread is killed:
+  the layer's signal check (§3.16.2).
+- **`rwlock_t`:** the writer starvation above.
+- **Messages:** every `*_ratelimited` message a program can cause is limited per call site
+  as in Linux, and then by the layer's own limit for program threads (§3.10).
+
+**Tests (host), the lighter way:**
+- **rw semaphores:**
+  - readers share, a writer excludes;
+  - `down_read_trylock` fails while a writer holds or waits, and works with interrupts
+    disabled;
+  - a writer gets in while readers keep coming (the handoff);
+  - a killable writer that is interrupted returns `-EINTR`, and the lock still works
+    (a failure path);
+  - `up_read` on another thread;
+  - `DECLARE_RWSEM`'s static form.
+- **`rwlock_t`:**
+  - readers share, a writer excludes;
+  - interrupts are disabled while it is held;
+  - no CPU is left inside a section after release, so RCU isn't stopped.
+- **Seqlocks:** a reader that overlaps a write retries, and never sees half a write.
+- **Rate limits:** the burst, then suppression, then the "callbacks suppressed" line
+  after the interval; `printk_ratelimit`.
+
+Planted bugs only for the locking rules: a read trylock that ignores a writer, a write
+`rwlock_t` that doesn't exclude, an `rwlock_t` section left open, a `wake_q` reference
+not dropped, and a rate limit that doesn't limit.
 
 ## 4. The driver on RenkuOS
 
