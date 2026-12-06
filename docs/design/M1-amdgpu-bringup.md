@@ -167,6 +167,7 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | `jiffies`, ktime, delays, sleeps | `system_time_nsecs()`, `snooze`; `jiffies` computed when read | §3.15 |
 | timers, hrtimers | a layer thread and timed waits, not `add_timer`'s interrupt-context hooks | §3.15; group 4 |
 | workqueues, delayed work, kthreads | kernel threads (`spawn_kernel_thread`) and condition variables | R4 §5; OpenBSD's structure |
+| `current`, pids, the program | a task per thread made at the layer's entry points; one leader per team, tied to it with `team_associate_data` | §3.16.1 |
 | interrupts | one MSI vector (`configure_msi`, `install_io_interrupt_handler`) | R4 §1, §5; R3 §2.4 |
 | PCI config space, BARs, bus mastering | the PCI module | R4 §1 |
 | `ioremap`, `ioremap_wc` | `map_physical_memory`, uncached or write-combining | R4 §2 |
@@ -793,7 +794,7 @@ groups, in the order they are designed, each needing those before it:
    scatterlists (§3.4).
 3. **Time:** `ktime.h`, `delay.h`, jiffies (§3.15). Timers go with group 4.
 4. **Threads and waiting:** `current`, `sched.h`, wait queues, completions, workqueues,
-   kthreads, RCU, seqlocks, rw semaphores.
+   kthreads, RCU, seqlocks, rw semaphores. Designed in parts (§3.16); task identity first (§3.16.1).
 5. **The device model:** `device.h`, `pci.h`, `module.h` and parameters, `firmware.h`,
    ACPI, DMI, power management, `i2c.h`, backlight.
 6. **Files, fences and user copy:** `fs.h`, `file.h`, `dma-fence`, `dma-resv`, `dma-buf`,
@@ -1340,6 +1341,233 @@ as on Linux.
   whose addition could wrap near `U64_MAX`. Products past `u64`, in `__udelay` too, wait
   as long as `u64` allows.
 - A sleep past RenkuOS's clock range is cut to it (`S64_MAX` ns), not passed on negative.
+
+### 3.16 Threads and waiting (part 1 design)
+
+Group 4 is designed in parts, each before its code:
+1. task identity: `current`, pids, the program (below);
+2. waits: wait queues, completions, `schedule_timeout`, signals;
+3. the layer's threads: workqueues, kthreads, timers and hrtimers, as one design;
+4. RCU;
+5. rw semaphores and seqlocks.
+
+#### 3.16.1 Task identity: `current`, pids and the program
+
+**What the ported code asks of a task** (the imported files, 2026-12-06):
+- **A task for each thread, to wait and be woken.** `drm_syncobj.c` keeps `current` in its
+  wait entry (`:486`, `:1081`), sets its state (`:491`, `:1136`) and sleeps in
+  `schedule_timeout` (`:506`, `:1174`). A fence callback then wakes that task
+  (`:1010`, `:1031`). Two threads of one program can wait at the same time.
+- **One pid object per program, compared by pointer:**
+  - `drm_file.c:145` keeps `get_pid(task_tgid(current))` in the open file.
+  - `drm_file_update_pid` moves it to the program now using the file (`:452-482`, called
+    from `drm_ioctl.c:808`).
+  - `drm_master_check_perm` lets a program set or drop DRM master only if that pointer is
+    `task_tgid(current)` (`drm_auth.c:232-242`). `capable()` is false for every program
+    (§3.2), so the pointer is the whole check.
+  - `pid_task(pid, PIDTYPE_TGID)` names the program in `drm_file_err`, or "Unset" once it
+    has gone (`drm_file.c:1030-1035`).
+- **The program's task, kept in a buffer:**
+  - The userptr ioctl reaches `amdgpu_ttm_tt_set_userptr` with `USERPTR` off too
+    (`amdgpu_gem.c:563`). That function keeps `get_task_struct(current->group_leader)` in
+    the buffer (`amdgpu_ttm.c:1355-1358`), and `->mm` is read through it later (`:1376`).
+  - `usermm != current->mm` then refuses another program's userptr buffer
+    (`amdgpu_gem.c:243`, `amdgpu_cs.c:955`, `amdgpu_bo_list.c:99`).
+- **The program, in the scheduler:** `current->group_leader` (`sched_entity.c:134`,
+  `:377-379`, `:643`). `PF_EXITING` and `exit_code` are read only in
+  `drm_sched_entity_flush` (`:365-379`).
+- **Names and numbers, for logs:**
+  - `current->comm` (`drm_ioctl.c:883`, `:922`, `:930`; `drm_file.c:243`, `:333`;
+    `drm_framebuffer.c:886`), and the fence timeline names (`amdgpu_eviction_fence.c:134`,
+    `amdgpu_userq_fence.c:88`);
+  - `task_pid_nr` and `task_pid_vnr` (`drm_ioctl.c:199`);
+  - `current->pid`, `->tgid` and `group_leader->comm` (`amdgpu_vm.c:2572-2579`), and the
+    VRAM manager's owner (`amdgpu_vram_mgr.c:567-568`).
+
+  One behaviour reads a name: atomic modesetting is refused to a program whose name starts
+  with `X` (`drm_ioctl.c:342`).
+- **Not reached in this build:**
+  - RAS compares pid and name only in a debugfs write (`amdgpu_ras.c:266-267`, from `:559`,
+    `:584`). `DEBUG_FS` is off.
+  - `mmput` is under `USERPTR` (`amdgpu_ttm.c:744`, `:793`) and under `LOCKDEP`
+    (`dma-resv.c:774`, `:813`), both off.
+  - `pid_nr` is under `DEBUG_FS` (`amdgpu_gem.c:1341`, `:1368`).
+
+  No ported C file takes `get_task_struct(current)`, calls `thread_group_leader`, or tests
+  `PF_KTHREAD`.
+
+**Linux's task** (`linux-7.3`):
+- **The fields read above are a few of `struct task_struct`** (`include/linux/sched.h:835`):
+  - `__state` (`:843`), `usage` (`:855`), `flags` (`:857`);
+  - `mm` (`:980`) and `exit_code` (`:986`);
+  - `pid` and `tgid` (`:1080-1081`) and `group_leader` (`:1104`);
+  - `comm[TASK_COMM_LEN]` (`:1190`), with `TASK_COMM_LEN` 16 (`:325`).
+
+  The rest of the struct is the scheduler's, and credentials, signals and namespaces.
+- **`comm` is the executable's name,** set at exec (`:1184-1189`). Readers copy it without
+  a lock, and writers pad it, so a reader always gets a terminated string (`:2035-2057`).
+- **`task_tgid` reads `task->signal->pids[PIDTYPE_TGID]`** (`sched/signal.h:677-680`).
+  - `struct pid` holds a count, pidfs state and namespace numbers (`pid.h:58-74`).
+  - `get_pid` counts (`:87-92`).
+  - `pid_task` gives the task still attached to the pid, or `NULL` (`kernel/pid.c:466-478`).
+- **`get_task_struct` and `put_task_struct` count `usage`** (`sched/task.h:115-119`,
+  `:129-131`).
+- **A kernel thread is its own thread group.**
+  - `kthreadd` makes it without `CLONE_THREAD` (`kernel/kthread.c:459-460`).
+  - Fork marks it `PF_KTHREAD` (`kernel/fork.c:2153-2155`).
+  - A task cloned from a kernel thread has no `mm` (`:1579-1589`).
+
+**What RenkuOS offers** (`renkuos-source`):
+- **A team is a program, and its id is its main thread's id** (`src/system/kernel/team.cpp:1751-1757`
+  for a new program, `:2221` for fork). A Linux process's tgid is likewise its leader's pid.
+- **The current thread and team:** `thread_get_current_thread()`
+  (`headers/private/kernel/thread.h:102-109`), and `team_get_current_team_id` and
+  `team_get_kernel_team_id` (`team.h:31-33`).
+- **Names:**
+  - `get_thread_info` copies a thread's name under the thread's lock
+    (`thread.cpp:3377-3384`, `:1290`).
+  - `get_team_info` copies the team's name under the team's lock (`team.cpp:2791`,
+    `:2815`; `headers/os/kernel/OS.h:259`).
+  - A program may rename only its own team's threads (`thread.cpp:3494-3496`).
+  - Exec renames the team and its main thread (`team.cpp:2071`, `:2080`).
+- **Ids are reused.**
+  - Thread ids wrap, skipping only ids in use (`thread.cpp:2612-2627`).
+  - The `serial_number` fields are set to -1 and never assigned (`team.cpp:436`,
+    `thread.cpp:267`), so they can't tell two objects apart.
+- **A team carries data that is told when the team goes:**
+  - `team_associate_data` adds an object to the current team (`team.cpp:3858-3862`,
+    `team.h:64`).
+  - `Team::~Team` calls each object's `OwnerDeleted` first, before freeing anything
+    (`team.cpp:521-523`). `system_info.cpp:403-406` uses it the same way.
+  - `PrepareForDeletion` takes a mutex (`team.cpp:3826-3830`), so `~Team` runs where a
+    lock may be taken and memory freed.
+- **A thread doesn't end inside the kernel.** A deadly signal is acted on only on the way
+  back to user space (`thread.cpp:2525-2539`, `signal.cpp:924-931`). So a thread that is
+  inside the layer leaves it before it can end.
+- **Exec keeps the team, its id and its `VMAddressSpace`.** It deletes the areas
+  (`team.cpp:2043`) and then notifies `TEAM_EXEC` (`:2091`).
+- **`THREAD_REMOVED` is sent from the ending thread** (`thread.cpp:2428`) through the
+  kernel's private notification manager. The design doesn't use it (below). Its
+  two-argument `Notify` passes the thread id as the team and the team id as the thread
+  (`:142-145`, against `:127`). Listed in §11, to raise with RenkuOS.
+
+**The design:**
+- **Each thread gets a task when it enters the layer.**
+  - **The entry points** are where RenkuOS calls the layer and the layer runs Linux code:
+    - the device hooks (open, close, free, control);
+    - `init_driver` and `uninit_driver` (§4.1);
+    - the layer's own threads (part 3).
+
+    Each calls one helper, `renku_enter()`, before Linux code runs, and `renku_leave()`
+    after it.
+  - **On a thread's first entry** the helper makes its task from an object cache, as
+    RenkuOS keeps its own `Thread` objects (`thread.cpp:2904`). This is process context. If
+    it fails, the hook returns `B_NO_MEMORY` before any Linux code runs. Nested entries are
+    counted, and the last leave takes the task out of the map and drops the map's reference.
+  - **`current` looks the thread up** in a map from thread id to task. The map is an open
+    hash table under a read-write spinlock taken with interrupts disabled, as RenkuOS's own
+    thread table is (`thread.cpp:395-396`). So `current` never allocates and never fails,
+    and it works with interrupts disabled.
+  - **A thread id can't be reused while it is in the map.** Its thread is inside the
+    layer, so it is alive (above).
+  - **A task is freed at its last reference.** A `get_task_struct` keeps the task after its
+    thread has left the layer.
+  - **Rejected:**
+    - one task per program: two waiting threads would share one `__state`, and a wake
+      could reach the other thread;
+    - making the task at the first `current` and freeing it on `THREAD_REMOVED`: `current`
+      would allocate where it can't fail, perhaps with interrupts disabled. It would also
+      depend on a private API, and a missed notice would leak the task.
+- **Each program has one leader task, its `group_leader`.**
+  - **It holds** the program's `struct pid` (the tgid), its name and its `mm`, and it is
+    reference-counted. Each thread's task holds a reference on its leader.
+  - **It is made at the program's first entry.** It is kept in a second map, keyed by the
+    `Team` object, and tied to the team with `team_associate_data`. `OwnerDeleted` takes it
+    out of the map, marks it gone and drops the team's reference.
+  - **It is keyed by the object, not the team id.** The key leaves the map before
+    `~Team` frees the object. So a new team, with a reused id or at the same address, never
+    finds an old leader.
+  - **The layer's own `linux/pid.h`:**
+    - `task_tgid(t)` is the leader's `struct pid`;
+    - `get_pid` and `put_pid` count references on the leader;
+    - `pid_task(pid, PIDTYPE_TGID)` gives the leader while its team lives, and `NULL` once
+      `OwnerDeleted` has run.
+  - **The leader is not a thread.** Nothing waits on it, and its `__state` is never set.
+    On Linux the main thread is its own leader. Here the main thread's task and the leader
+    are two objects with the same pid, since a team's id is its main thread's id. The
+    ported code never compares `current` with its `group_leader` (above).
+  - **`mm` is a `struct mm_struct` inside the leader.** In M1 and M2 it is only an
+    identity: one per program, and never reused while anything refers to it, because it
+    lives as long as the leader. What exec does to it is designed in M3, with userptr:
+    - Linux's `comm` changes at exec (`sched.h:1184-1189`).
+    - Whether Linux's exec keeps or replaces `mm`, and keeps the tgid, is in
+      `fs/exec.c`, outside the sparse clone: *not read.*
+    - RenkuOS keeps the team (above).
+- **Kernel threads are each their own group, as on Linux.**
+  - A thread of the kernel team (`team_get_kernel_team_id`) gets a task that is its own
+    leader, with `PF_KTHREAD` and no `mm`, as Linux's kernel threads (above).
+  - RenkuOS's kernel team is not a program: it has no user memory, and nothing in the
+    ported code needs kernel threads grouped.
+  - So a DRM file that the driver opens for itself (fbdev emulation, M2) keeps its thread's
+    own pid.
+- **The fields:**
+  - `pid` is the RenkuOS thread id. `tgid` is the team id, or for a kernel thread its own
+    id.
+  - **`comm`** is the thread's name for a thread's task and the team's name for a leader.
+    - It is copied at entry, through `get_thread_info` and `get_team_info`.
+    - It is cut to 15 characters and padded, as Linux's writer does.
+    - A leader's name is copied again at each first entry of a thread, since exec renames
+      the team. Copying with padding keeps readers safe without a lock, by Linux's own rule
+      (`sched.h:2041-2051`).
+    - **Departure from Linux:** control bytes (below 0x20, and 0x7f) become `?`. A program
+      chooses its threads' names and its executable's name, and names reach the syslog
+      through `printk`, where a newline could make a false log line. Only the log text
+      changes. The `X` test reads the first byte, which changes only if it was a control
+      byte.
+  - **`flags`:**
+    - `PF_KTHREAD` is set for kernel threads.
+    - `PF_EXITING` is never set. On RenkuOS the files of a dead team are closed in whichever
+      thread drops the last reference to its I/O context (`team.cpp:525-526`), not in the
+      dying thread. So `drm_sched_entity_flush` asks about the file's own team instead
+      (group 6).
+    - `exit_code` is 0.
+  - `usage` is a `refcount_t`. `__state` belongs to waits (part 2).
+- **Linux code reached outside an entry is a bug of the layer.** `current` then gives a
+  static kernel task (pid 0, `PF_KTHREAD`, no `mm`) and warns once, naming the caller.
+- **The interrupt handler** (§4.3) gets a per-CPU static task instead, with no warning.
+  Linux code in a hard interrupt doesn't own the task it interrupted. The handler marks
+  its CPU while it runs.
+
+**What a hostile program could do:**
+- **Choose names.** A program can set its own team's name (its executable's name) and its
+  own threads' names; renaming another team's thread is refused (`thread.cpp:3494-3496`).
+  Names reach only logs, fence timeline names, and the `X` test, which affects only the
+  program's own file. Control bytes are replaced.
+- **Take another program's identity: it can't.** Pids and leaders come from RenkuOS's own
+  ids and objects, never from a program's values. A leader is found through the current
+  `Team` object, and it leaves the map before that object is freed. So the master check
+  and the userptr `mm` check compare identities that can't be forged, or reused while
+  anything refers to them.
+- **Use memory.**
+  - Each thread inside the layer has one task. RenkuOS limits threads, to 4,096 by default
+    (`thread.cpp:85`).
+  - Each team that has entered has one leader.
+  - DRM files and buffers keep references, which are freed with them.
+- **Pass a DRM file to another program.** As on Linux, `drm_file_update_pid` moves the
+  file's pid to the program now using it, unless the file was master (`drm_file.c:452-482`).
+
+**Tests (host):**
+- `current` for each harness thread; nested entries; the task freed at the last leave, and
+  kept by a reference taken before it;
+- two threads of one team: one leader and one pid object, two tasks;
+- two teams: two pid objects;
+- a team gone: `pid_task` gives `NULL`, and references held stay valid. A new team at the
+  same address gets a new leader;
+- a kernel thread: its own leader, `PF_KTHREAD`, no `mm`;
+- `comm`: cut at 15, control bytes replaced, a leader's name copied again;
+- outside an entry: the static task, and one warning;
+- the task can't be made: the entry returns `B_NO_MEMORY`, and no Linux code runs;
+- planted bugs (`tests/host/mutations.tsv`).
 
 ## 4. The driver on RenkuOS
 
@@ -1898,6 +2126,14 @@ Linux's own build.
   `unmap_mapping_range`, `vmf_insert_pfn_prot`, `vm_get_page_prot`, `mark_page_accessed`,
   `set_page_dirty`, `__folio_put`, `check_move_unevictable_folios`, `split_page`.
   That amdgpu reaches none of them in M1 is read from the code, not run.
+- **What Linux's exec does to `mm` and the tgid** (§3.16.1): it is in `fs/exec.c`, which
+  is outside the clone's sparse checkout. To read before M2 (the master check compares the
+  tgid's pid object) and M3 (userptr compares `mm`).
+- **RenkuOS's thread notices swap team and thread** in `THREAD_REMOVED` and `THREAD_ADDED`:
+  the two-argument `Notify` passes them in the wrong order (`renkuos-source/src/system/kernel/thread.cpp:142-145`,
+  against `:127`). Read, not run; the design doesn't use them. To raise with RenkuOS.
+- **That every place RenkuOS calls the layer goes through `renku_enter`** (§3.16.1) is
+  checked by the warning outside an entry, at run time. A path never run is not checked.
 
 ## Licences of the sources drawn on
 
