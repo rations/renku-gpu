@@ -830,6 +830,15 @@ a marked block. FreeBSD's LinuxKPI has an empty file
 `in_dbg_master` only (`openbsd-src/sys/dev/pci/drm/include/linux/kgdb.h`). The 554 display
 files on the host census then stop at `i2c.h`, the device model (group 5).
 
+**`asm/ioctl.h` and `average.h`** (2026-12-07). `drm.h:23` includes `<asm/ioctl.h>`,
+which Linux's x86 build generates as a one-line wrapper of `<asm-generic/ioctl.h>`
+(`arch/x86/include/generated/uapi/asm/ioctl.h` in Linux's build); in a kernel build that
+is `include/asm-generic/ioctl.h`, which adds a compile-time check of each ioctl's argument
+size (`:7-15`) to the uapi encoding. The layer's wrapper is the same, over both headers
+taken unchanged. `average.h` (`DECLARE_EWMA`, over `bug.h` and `log2.h`) is taken
+unchanged. On the host census the 170 files that stopped at `asm/ioctl.h` then stop at
+`dma-fence.h` (group 6, which §3.1 keeps from Linux's GPL-only fence files).
+
 ### 3.13 `kmalloc`, `kfree` and `vmalloc` (part 1 design)
 
 The ported code calls `kfree` 1,674 times, `kzalloc_obj` 940, and `kvfree`, `kcalloc`,
