@@ -2200,8 +2200,8 @@ named is compiled, `objects.tsv`):
     `timer_delete_sync`, which spins, as Linux's (`del_timer_wait_running` is
     `cpu_relax` without `PREEMPT_RT`, `:1566`).
   - The thread runs at `B_REAL_TIME_PRIORITY`, as RenkuOS's software-interrupt taskqueue.
-    It runs every expired timer, then waits, with an absolute timeout, for the earliest
-    expiry. Arming a timer that becomes the earliest notifies it, under the timer lock,
+    It runs every expired timer, then waits for the earliest expiry (with a relative
+    timeout, *as built* below). Arming a timer that becomes the earliest notifies it, under the timer lock,
     so no arming is missed between its check and its wait.
   - A changed preemption count or interrupt state after a callback is warned about and
     repaired, as `call_timer_fn` does.
@@ -2281,6 +2281,97 @@ named is compiled, `objects.tsv`):
 - planted bugs (`tests/host/mutations.tsv`).
 
 Workqueue and hrtimer tests come with their step.
+
+**As built, step 1** (kthreads, kthread workers and timers, 2026-12-06):
+- **Linux's code, unchanged:**
+  - taken headers (`config/taken-headers.tsv`): `kthread.h`, `timer.h`, `timer_types.h`,
+    `debugobjects.h`, `debug_locks.h`, `freezer.h`, `nodemask_types.h`, `cpumask_types.h`,
+    `threads.h`, `vdso/processor.h` and x86's `asm/vdso/processor.h` (`cpu_relax`, the
+    `pause` instruction, `:10-19`);
+  - `layer/src/linux/kthread.c` holds eight blocks of `kernel/kthread.c`:
+    - `enum KTHREAD_BITS` and `to_kthread` (`:76-86`), `kthread_should_stop`
+      (`:141-152`), `kthread_create_on_node` (`:527-564`);
+    - the worker: `:958-968`, `:970-1098`, `:1150-1213`, `:1316-1418`, `:1490-1609`. The
+      design's `:1321` start missed `struct kthread_flush_work` (`:1316-1319`), which the
+      flush needs;
+  - `layer/src/linux/timer.c` holds nine blocks of `kernel/time/timer.c`: the
+    `MOD_TIMER_` flags (`:1013-1015`), and the thin wrappers `mod_timer`, `add_timer`,
+    `add_timer_global`, `timer_delete`, `timer_shutdown`, `timer_delete_sync_try`,
+    `timer_delete_sync` and `timer_shutdown_sync`, over the layer's own `__mod_timer`,
+    `__timer_delete` and `__timer_delete_sync`;
+  - the layer's `sched.h` declares `sched_set_fifo` as Linux's line (`sched.h:1965`).
+
+  Each is a marked block, checked by `tools/check-linux-blocks.py`. Both files are
+  GPL-2.0, as their Linux sources are, with those sources' credits.
+- **Configuration** (`config/port-config.tsv`): `FREEZER`, `CGROUP_FREEZER`,
+  `BLK_CGROUP`, `HOTPLUG_CPU`, `NO_HZ_COMMON`, the three `DEBUG_OBJECTS` options and
+  `DEBUG_LOCKING_API_SELFTESTS` off; `NODES_SHIFT` unset, as it depends on `NUMA`
+  (`arch/x86/Kconfig:1552`), which the port leaves off, so `MAX_NUMNODES` is 1 and
+  `NUMA_NO_NODE` −1 (`nodemask_types.h:7-15`); `NR_CPUS` 64, as Linux's build and RenkuOS's
+  `SMP_MAX_CPUS` (`headers/private/kernel/boot/platform/efi/platform_kernel_args.h:21`);
+  `CPUMASK_OFFSTACK` and `BASE_SMALL` off, as Linux's build.
+- **The layer's own:**
+  - `kthread.c`: the record (Linux's `struct kthread` fields from `flags` to `exited`, then
+    the thread id, a count of two references, `finished`, the list link and the name),
+    creation, the thread's entry, `kthread_stop`, the joins, `sched_set_fifo`;
+  - `timer.c`: the base, `timer_init_key`, `__mod_timer`, the deletes, `call_timer_fn` and
+    the timer thread, and `renku_timer_init` and `renku_timer_exit`;
+  - `task.c`: a kthread's task made before its thread runs, then attached to the thread map
+    under the new id; the per-CPU callback mark, with `in_hardirq` now its own test;
+  - `sched.c`: the reschedule after a wake, and a stopping kthread's `signal_pending`;
+  - `clock.c`: `renku_ns_until_jiffy`, beside `renku_jiffies`, so the jiffy's formula is in
+    one place;
+  - the bridge's thread calls, and `layer/src/renku/thread.cpp`, the RenkuOS side. It passed
+    the host syntax check only.
+- **Found while building:**
+  - **The timer thread waits with a relative timeout, not an absolute one.** RenkuOS's
+    `system_time()` (µs, which `B_ABSOLUTE_TIMEOUT` reads) and `system_time_nsecs()` (ns,
+    which `jiffies` is computed from) read the same TSC through two factors, each rounded to
+    an integer on its own (`src/system/libroot/os/arch/x86_64/system_time.cpp:14-51`,
+    `:62-77`). So the two clocks can drift apart slowly; how far was not measured. An absolute
+    deadline in µs, computed from the ns clock, could then end the wait before the jiffy,
+    and the thread would spin until the ns clock caught up. A relative wait, computed from
+    one ns reading and rounded up to whole µs, differs only by the factors' difference over
+    the wait itself. The existing `renku_condvar_wait` does it; the planned absolute-wait
+    bridge call was not added.
+  - **Interrupts are disabled before the timer lock is taken.** The layer's spinlocks save
+    the interrupt state at a CPU's first acquire and restore it at the last release
+    (`layer/src/renku/lock.cpp`, `irq_enter` and `irq_leave`). A plain unlock between
+    "mark running" and an IRQSAFE callback would enable interrupts for a moment, and an
+    interrupt handler there calling `timer_delete_sync` on that timer would spin forever:
+    what `TIMER_IRQSAFE` exists to prevent (`timer.h:31-33`). With `local_irq_save` first,
+    the unlock leaves them disabled, as Linux's `raw_spin_unlock` does (`timer.c:1792-1796`).
+  - **A kernel thread leaves no death entry** (`thread.cpp:2212`, `:2353-2366`). So
+    `wait_for_thread` on one that has ended returns `B_BAD_THREAD_ID`, which the bridge
+    reports as joined. On one still ending, it waits on the exit semaphore
+    (`:2747-2759`). Either way no add-on code is left on it.
+  - **`set_thread_priority` returns the old priority on success**
+    (`scheduler/scheduler.cpp:171-218`), so the bridge returns 0 for any value not below 0.
+  - **`kthread_run` followed at once by `kthread_stop` may return `-EINTR`**, on Linux too:
+    the stop bit is read after the first wake (`kthread.c:432-433`). A test that stopped at
+    once failed for that reason, and now waits for the thread to run.
+  - **`struct cpumask` comes through the interrupt headers.** Linux's `timer.h` names it
+    (`:191-198`) and reaches it through `asm/irqflags.h` → `asm/paravirt.h` →
+    `linux/cpumask.h` (seen with `gcc -H` on Linux's build). The layer's `irqflags.h`
+    includes `cpumask_types.h` there, and its `sched.h` at Linux's `sched.h:16`.
+    `struct completion` is declared in the layer's `sched.h`, as Linux's task's
+    `vfork_done` field declares it (`sched.h:1120`).
+  - **The worker blocks call three tracepoints.** Tracepoints are their own design
+    (§3.2), not built yet; `kthread.c` defines the empty forms Linux gives without them
+    (`tracepoint.h:443-447`), with the events' prototypes
+    (`include/trace/events/sched.h:64-67`, `:93-95`, `:119-121`).
+    `include/trace/events` was added to the sparse checkout for this (SOURCES.md).
+  - **The name is formatted into RenkuOS's 32 bytes,** not with `kvasprintf`, which the
+    layer hasn't got. Linux keeps the full name only for `get_kthread_comm`, which no
+    ported code calls.
+  - `timer_init_key` keeps no CPU in the timer's flags: the layer has one base.
+  - `__kthread_create_on_node` joins finished threads first, so it refuses to run where
+    the thread may not block: a warning and `-ENOMEM`.
+- **The harness** stands in for:
+  - spawning: a suspended pthread that tells its id, and runs when resumed;
+  - joining: waits for the thread's end; an unknown or joined id counts as gone;
+  - priorities, recorded;
+  - `scheduler_reschedule_if_necessary`, counted apart when interrupts are disabled.
 
 ## 4. The driver on RenkuOS
 
@@ -2857,6 +2948,88 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   which are built on it (`completion.c:29`, `:80`, `:97`); no imported driver file calls it
   directly (a search of the imported `drivers/` for `swait`, `swake_up` and `simple_wait`
   found none).
+- **Kernel threads** (§3.16.3), `tests/host/test_kthread.c`, over Linux's `kthread.c` blocks
+  and the layer's own, with the harness standing in for RenkuOS's threads: a pthread per
+  spawn, held until resumed, and calls that record each thread's priority, name, resume
+  and join.
+  - create: the thread spawned and resumed, at normal priority, named with the whole name
+    while `comm` keeps 15 bytes, `PF_KTHREAD`, no `mm`, asleep; the function not run before
+    the first wake, and an interruptible wake not ending that wait (`kthread.c:412`);
+  - the function runs as the task, may block, and its result comes back from
+    `kthread_stop`;
+  - a stop before the first wake: `-EINTR`, the function never run, as on Linux
+    (`kthread.c:432-433`);
+  - a stop during `wait_event_interruptible_timeout`: `-ERESTARTSYS`, with a signal pending
+    but not a fatal one (`kthread.c:758`);
+  - a thread that returns on its own: ended but not joined, then joined at the next create,
+    with its task and record freed;
+  - failures: a failing spawn, no memory for the record and no memory for the task each give
+    `-ENOMEM` and leave the heap where it was; a create with interrupts disabled warns, gives
+    `-ENOMEM` and spawns nothing;
+  - `sched_set_fifo`: real-time display priority;
+  - the layer's exit with a thread still running: reported by name and id, and waited for;
+  - kthread workers: the name and priority, works in order on the worker's task, a pending
+    work not queued twice, cancelling a pending work (true, never run) and a running one
+    (false, after it returns), flushing the running work, and destroy flushing, stopping and
+    joining.
+
+  **Result, 2026-12-06, on the desktop host:** 98 checks, 0 failures, in three runs. 10
+  planted bugs were all caught (below, with the timers').
+- **Timers** (§3.16.3), `tests/host/test_timer.c`, over Linux's `timer.c` blocks and the
+  layer's timer thread, with the harness's threads, clock and interrupt handler:
+  - the thread: started by `renku_timer_init`, a kernel thread at real-time priority, named
+    "amdgpu timers"; a timer armed before it starts fires;
+  - firing: never before its jiffy, several times; the callback in `in_interrupt()` but not
+    `in_hardirq()`, with preemption disabled and interrupts enabled; not pending after;
+  - Linux's returns: `mod_timer` 0 or 1, the same expiry, `timer_delete` and
+    `timer_delete_sync` 1 or 0; a deleted timer doesn't fire; `add_timer` of a pending timer
+    warns and leaves it;
+  - order: an earlier timer armed while the thread waits for a later one, and a later one
+    armed after an earlier one, each firing within 5 s (the later is 10 s away);
+  - shutdown: deleted, and `mod_timer` never arms it again;
+  - callbacks: re-arming itself four times, freeing its own timer, an IRQSAFE timer called
+    with interrupts disabled, and `timer_delete_sync` from another thread waiting until a
+    running callback returns;
+  - misbehaving callbacks: a sleep warns and busy-waits; a preemption leak and interrupts
+    left disabled are each warned about and repaired, and the next timer still fires;
+    `timer_delete_sync` in the interrupt handler warns unless the timer is IRQSAFE;
+  - wakes: a wake that wakes a task asks RenkuOS to reschedule, one that wakes nothing
+    doesn't, and one under a spinlock, with interrupts disabled, is asked but does nothing,
+    as `scheduler_reschedule_if_necessary` does (`kscheduler.h:122-136`);
+  - exit: a pending timer reported, the thread joined, and the heap empty.
+
+  An await that times out ends the test at once (`ht_stop`), as every later scenario needs
+  timers that fire.
+
+  **Result, 2026-12-06, on the desktop host:** 191 checks, 0 failures, in three runs, with
+  the twelve other tests passing each time. 18 planted bugs in the timers, the callback
+  mark and the wake were all caught, and with the kthreads' 10, the 28 new rows of
+  `mutations.tsv`; a full run of the table caught all 146 (three of them, all in the waits, only as hangs, as before). Among the 28:
+  - kthreads: the function run before the first wake, or after a stop that came before
+    it; the result not stored; finished threads never joined; a create where the thread
+    may not block; a failed spawn leaking its task; `sched_set_fifo` leaving normal
+    priority; a stop that isn't a signal, or is a fatal one;
+  - timers: firing a jiffy early, or at the end of the jiffy before (`clock.c`); a new
+    earliest timer not notified; the list not sorted; a shut-down timer armed again;
+    `timer_delete` leaving it pending, `timer_delete_sync` not waiting; `mod_timer`'s two
+    returns; an IRQSAFE callback with interrupts enabled; a preemptible callback; a
+    preemption leak not repaired; the callback not marked, or every callback marked hard;
+    the hard-interrupt check gone; a timer pending at exit not reported;
+  - a wake without the reschedule.
+
+  The first run of the 28 found faults in the rows and the tests, not in the layer:
+  - three rows didn't run: two held a C string's `\n`, which `mutate.py` reads as a
+    newline, and one deleted the only use of a variable, so `-Werror` refused the build.
+    They were rewritten;
+  - "earliest not notified" was caught only by the 300-second limit, as a hang: each
+    await then waited its 30 s. Hence `ht_stop`; the bug now fails in 30 s;
+  - once rewritten, "create where it may not block" was missed: the create went on, and
+    `kzalloc` refused with its own warning, so the outcome was the same. The test now
+    requires the layer's own warning, which comes before anything is joined or allocated.
+
+  *Not run:* `layer/src/renku/thread.cpp` on RenkuOS, and so RenkuOS's own spawn, join,
+  priorities and reschedule. How far the µs and ns clocks drift apart (§11). The timers'
+  lateness on RenkuOS, which the host's scheduler doesn't model.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -2976,6 +3149,18 @@ this in M1.
   desktop's latency is to be seen at bring-up.
 - **How soon a woken layer thread runs** (§3.16.3): the reschedule after a wake is read
   from RenkuOS's scheduler, not measured.
+- **How far RenkuOS's µs and ns clocks drift apart** (§3.16.3, as built): two separately
+  rounded factors over one TSC, read from the source, not measured. The timer thread's
+  relative wait doesn't depend on it; anything that mixes an absolute µs deadline with the
+  ns clock would.
+- **The layer's thread calls on RenkuOS** (§3.16.3): `layer/src/renku/thread.cpp` passed
+  the host syntax check only. Spawning, resuming, joining, priorities and the reschedule
+  are tested on the harness's pthreads.
+- **A callback that blocks anyway** (§3.16.3): the layer busy-waits a callback's sleeps,
+  but RenkuOS code it calls could still block (a mutex). RenkuOS then switches the thread
+  out with preemption disabled (`scheduler.cpp:519-527`), and another thread on that CPU
+  would read the callback mark as its own (`in_interrupt` true). That is a driver bug Linux
+  would report too; the layer doesn't detect it.
 
 ## Licences of the sources drawn on
 
