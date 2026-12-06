@@ -791,7 +791,7 @@ helpers unchanged, and writes the headers that describe Linux's own kernel objec
 groups, in the order they are designed, each needing those before it:
 
 1. **Data structures** (done for lists, below): lists, red-black trees, bitmaps, sort,
-   hashing, xarray and idr.
+   hashing, xarray and idr (§3.17, with per-CPU variables).
 2. **Memory:** `slab.h`, `gfp.h`, `vmalloc.h`, the part of `mm.h` used, DMA mapping and
    scatterlists (§3.4).
 3. **Time:** `ktime.h`, `delay.h`, jiffies (§3.15). Timers go with group 4.
@@ -938,8 +938,9 @@ sleep" is "interrupts are disabled" in the layer.
   `drivers/gpu/buddy.c:1623`), none `SLAB_TYPESAFE_BY_RCU` and none with a constructor.
   *Corrected:* the first version of this note counted three. So a cache is a size and an
   alignment over `kmalloc`. Its objects are freed like any block. A
-  `SLAB_TYPESAFE_BY_RCU` cache, or one with a constructor, would need more, and is
-  refused at creation with a warning. `SLAB_HWCACHE_ALIGN` follows Linux's
+  `SLAB_TYPESAFE_BY_RCU` cache would need more, and is refused at creation with a
+  warning. A cache with a constructor, refused at first, is designed in §3.17 for the radix
+  tree's. `SLAB_HWCACHE_ALIGN` follows Linux's
   `calculate_alignment` (`mm/slab_common.c:128`), with `cache_line_size()` 64:
   `ARCH_HAS_CACHE_LINE_SIZE` (`arch/x86/Kconfig:76`) is off, because x86's reads the CPU's
   through `boot_cpu_data` (`arch/x86/include/asm/processor.h:237`), so it is
@@ -2949,6 +2950,141 @@ not dropped, and a rate limit that doesn't limit.
 **Results** (2026-12-07): the host tests pass (§9, "rw semaphores…"), and so do the six new
 planted bugs. On the VM, the layer builds, both sides; it links as a kernel add-on, and the
 census rises to 15 files (§7). Nothing of this part has run on RenkuOS or the card.
+
+### 3.17 Per-CPU variables, the radix tree, xarray and idr (part 1 design)
+
+The rest of group 1 (§3.12). After `kgdb.h` (§7), `xarray.h` stops the most files after the
+device model: 154 in the host census, 148 on the VM.
+
+**What the ported code uses** (the dev tree's `linux/drivers` and `include/drm`,
+2026-12-07):
+- **xarray:** `xa_for_each` 30, `xa_lock` 18, `xa_load` 13, `xa_alloc` 10, `xa_init` 9,
+  `xa_erase` 9, `xa_destroy` 9, `xa_store` 5, `__xa_*` 5, and one each of `xa_insert`,
+  `xa_cmpxchg`, `xa_find` and `XA_STATE`.
+- **idr and ida:** `idr_alloc` 11, `idr_remove` 11, `idr_destroy` 11, `idr_for_each` 10,
+  `idr_init` 8, `idr_find` 7, `idr_replace` 7; `ida_*` 13. `idr_preload` once, on the GEM
+  handle path (`drm_gem.c:495-501`).
+- **The radix tree, directly:** amdgpu's RAS code (`ras/core/ras_umc.c:131-148`,
+  `:479-487`; `ras/core/log_ring.c:88-155`, `:276`).
+
+**Linux's, unchanged:** `xarray.h`, `idr.h`, `radix-tree.h`, `lib/xarray.c`
+(GPL-2.0+), `lib/idr.c` (GPL-2.0-only), `lib/radix-tree.c` (GPL-2.0-or-later) and its
+private `lib/radix-tree.h`, as built-in objects like `lib/ratelimit.c`. Neither BSD can be
+followed here: both write their own idr and xarray
+(`openbsd-src/sys/dev/pci/drm/drm_linux.c:808`, `:1046`;
+`freebsd-src-15.1.0/sys/compat/linuxkpi/common/include/linux/idr.h:79`). Linux's need four
+things the layer doesn't have yet, designed below:
+1. per-CPU variables: `radix_tree_preloads` (`radix-tree.c:62-65`);
+2. `local_lock`, which guards them (`radix-tree.c:334`, `:383`, `:1472`);
+3. a `kmem_cache` with a constructor (`radix-tree.c:1601-1604`);
+4. a CPU-hotplug callback (`radix-tree.c:1605-1607`).
+
+And `radix_tree_init` (`radix-tree.c:1594`), which Linux runs at boot, is run at the
+layer's start.
+
+**1. Per-CPU variables: Linux's generic scheme, on a section of the add-on's own.**
+- **Linux:** a per-CPU variable is defined once, in the section `PER_CPU_BASE_SECTION`
+  (`percpu-defs.h:47-48`, `:97-98`); at boot each CPU gets a copy of the section, and
+  `per_cpu_ptr(ptr, cpu)` adds `__per_cpu_offset[cpu]` to the variable's address
+  (`percpu-defs.h:229-235`; `asm-generic/percpu.h`, `per_cpu_offset`). `this_cpu_ptr` adds
+  the current CPU's (`percpu-defs.h:245-251`). x86 reaches its copy through `%gs`
+  (`arch/x86/include/asm/percpu.h`), which RenkuOS keeps for its own per-CPU data (the
+  layer's `asm/percpu_types.h`).
+- **The BSDs have none.** OpenBSD changes `dc_fpu.c`'s per-CPU counter into one atomic
+  counter (`openbsd-src/sys/dev/pci/drm/amd/display/amdgpu_dm/dc_fpu.c:43-49`).
+- **The layer:** Linux's `percpu-defs.h` and `asm-generic/percpu.h`, unchanged; its own
+  `asm/percpu.h` names the section `renku_percpu` (`PER_CPU_BASE_SECTION`, which
+  `asm-generic/percpu.h` leaves to the architecture) and includes the generic header,
+  without x86's `%gs` operations. As the name is a C identifier, the linker gives its
+  bounds, `__start_renku_percpu` and `__stop_renku_percpu`. At its start the layer copies
+  the section once per CPU that RenkuOS runs (`renku_cpu_count`) and sets
+  `__per_cpu_offset`: Linux's `setup_per_cpu_areas` (`HAVE_SETUP_PER_CPU_AREA`, on in
+  Linux's x86 build too). Each copy starts at the same offset within a page as the
+  section, so every variable keeps its alignment up to a page. The section itself stays
+  as the template, unused afterwards, as Linux's.
+- **Refused:** Linux's other per-CPU sections append a suffix (`..shared_aligned`,
+  `..read_mostly`, `..page_aligned`; `percpu-defs.h`), which is no longer a C identifier,
+  so it would get no bounds and its variables no copies. `renku_percpu..*` joins the
+  refused sections (`config/refused-sections.tsv`), with `.data..percpu`. No ported code
+  uses one.
+- **The CPU number:** `raw_smp_processor_id` is `renku_current_cpu` (RenkuOS's
+  `smp_get_current_cpu`), in the layer's own `smp.h`, which has only that,
+  `smp_processor_id` (Linux's without `DEBUG_PREEMPT`, `smp.h:268-269`, `:293`),
+  `get_cpu` and `put_cpu` (`:296-297`). Linux's `smp.h` brings `cpumask.h`, and no ported
+  file uses a CPU mask. The current CPU stays the same while preemption is disabled (§3.16.2,
+  `preempt.h`), which `this_cpu_ptr` requires, as in Linux.
+- *Not checked until the VM build:* that the add-on's link defines the two bounds, and
+  that RenkuOS's loader relocates them. *Not until hardware:* that it loads.
+
+**2. `local_lock`: Linux's, unchanged.** Without `PREEMPT_RT` a local lock is
+`preempt_disable` and lockdep hooks that are empty without `DEBUG_LOCK_ALLOC`
+(`local_lock_internal.h:12-20`, `:69-76`, `:124-129`, `:198-203`). Both options are off.
+
+**3. A `kmem_cache` with a constructor.** §3.13 refused constructors because no ported cache
+had one; `radix_tree_node_cachep` has (`radix-tree.c:1601-1604`).
+- **Linux** runs the constructor when an object is first made in a new slab
+  (`mm/slub.c:2795-2803`), not at each allocation. A freed object goes back as it is, so
+  code must free objects in their constructed state: the radix tree frees only zeroed
+  nodes (`radix_tree_node_rcu_free`, `radix-tree.c:290-302`). `__GFP_ZERO` with a constructor is a bug, warned once
+  (`slub.c:3509`), and neither zeroing at allocation nor at free applies to such a cache
+  (`mm/slab.h:903-922`).
+- **The layer** runs the constructor at every `kmem_cache_alloc`, on the zeroed block
+  (§3.13). An object is then always as the constructor leaves it, one of the states Linux
+  allows, as long as a cache isn't `SLAB_TYPESAFE_BY_RCU`, which stays refused. It warns
+  once for `__GFP_ZERO`, as Linux does.
+- **`kmem_cache_alloc_lru`:** the `lru` argument reaches only the memory cgroup hook
+  (`slub.c:5018-5035`, `:2500-2517`), and `MEMCG` is off (Linux's build too). It is
+  `kmem_cache_alloc`.
+- **`SLAB_PANIC`:** Linux panics if the cache can't be made (`mm/slab_common.c:397`). The
+  layer doesn't panic RenkuOS for an add-on: it warns and returns `NULL`, and the layer's
+  start checks `radix_tree_node_cachep`, the only cache made with it, and fails the load.
+  The failure is still caught, only reported as a load error instead of a panic.
+- `SLAB_RECLAIM_ACCOUNT` only groups pages by mobility (`slab.h:233-240`): nothing to do.
+
+**4. CPU hotplug.** RenkuOS doesn't take a CPU away. Disabling one
+(`_user_set_cpu_enabled`, `cpu.cpp:440-497`; `scheduler_set_cpu_enabled`,
+`scheduler.cpp:602-630`) stops scheduling on it, but it stays counted
+(`smp_get_num_cpus`) and can come back. So Linux's teardown at a CPU's death has no moment
+to run while the add-on is loaded. The layer takes Linux's `cpuhotplug.h` unchanged; its
+`__cpuhp_setup_state` (`cpuhotplug.h:249-251`) records the callbacks, runs the startup
+callback for each CPU when asked to (`invoke`), and refuses a multi-instance state, which
+no ported code asks for. At the layer's exit it runs each recorded teardown for each
+CPU, as if every CPU went away, so `radix_tree_cpu_dead` frees each CPU's preloaded nodes
+(`radix-tree.c:1578-1592`) and the add-on leaves nothing behind. A disabled CPU keeps its
+preloads until then: at most `RADIX_TREE_PRELOAD_SIZE` nodes, 21 with 64-bit indices
+(`radix-tree.c:48`).
+
+**Configuration** (rows, Linux's build values from `build-m1/.config`):
+`HAVE_SETUP_PER_CPU_AREA` on (the layer's), `XARRAY_MULTI` on, `DEBUG_PREEMPT` and
+`AMD_MEM_ENCRYPT` off as in Linux's build, `HOTPLUG_CORE_SYNC_DEAD` off (on in Linux's;
+RenkuOS takes no CPU away), `ARCH_MODULE_NEEDS_WEAK_PER_CPU` off (x86 doesn't select it).
+`xarray.h` includes `sched/mm.h`, of which xarray and idr use only `might_alloc`; the
+layer's `sched/mm.h` has that, as Linux's (`sched/mm.h:314-323`), and nothing else.
+
+**Threats** (AGENTS.md §9): programs reach the radix tree, xarray and idr only through
+amdgpu's and DRM's own code, which keeps its checks: GEM handles (`drm_gem.c:495-501`),
+contexts and the rest. The layer's part is memory.
+- A handle is allocated with `GFP_NOWAIT` under the file's table lock, after
+  `idr_preload`. Linux tries the cache before the preloads (`radix-tree.c:245-262`). On the
+  layer that allocation, with interrupts disabled under a layer spinlock, comes from the
+  atomic reserve (§3.13). A program making handles in a loop takes reserve blocks; a full
+  reserve's failure is silent (`__GFP_NOWARN`, `slab.c` `kmalloc_failed`) and the preload
+  answers; the reserve refills at the next blocking `kmalloc`, which handle creation
+  makes. So the program can't make allocation fail, but it can lower the reserve that
+  interrupt-time allocations share. *To measure at bring-up,* with the reserve's sizes
+  (§3.13).
+- How many handles a program can make is Linux's matter (memory only), unchanged.
+- Preloads are per CPU, at most 21 nodes each, and freed at exit.
+
+**Tests (host):** the per-CPU copies (each CPU's distinct, the template untouched, the
+alignment kept); `local_lock` pinning the thread; a constructor cache; the hotplug
+teardown at exit; then xarray (store, load, erase, `xa_alloc` with limits and wrap,
+marks, iteration, `xa_destroy`), idr (alloc in a range, find, replace, remove, for_each,
+`idr_preload` with `GFP_NOWAIT` under a spinlock), ida, and the radix tree (insert,
+tags, gang lookup by tag, delete); the heap empty at exit, after RCU has freed the nodes.
+Planted bugs only for the safety rules: a per-CPU offset not applied (every CPU shares one
+copy), a preload not taken under the local lock, a constructor not run, a teardown not
+run at exit (a leak), a node freed without RCU.
 
 ## 4. The driver on RenkuOS
 
