@@ -3285,9 +3285,11 @@ as in Linux's build, with the stubs left to this design (§3.16.3).
     another way; M2 designs it. In M1 the log line shows it.
 
 **4. Devices: `drivers/base/core.c`, the parts the port reaches.**
-- **As marked blocks:** `device_initialize` (`core.c:3231-3250`) without the DMA-coherence
-  and swiotlb lines, which come with DMA mapping in part 3; `device_release`
-  (`:2616-2644`), which frees managed resources, then calls the device's, its type's or
+- **As marked blocks:** `device_initialize` (`core.c:3231-3250`): its lines `:3233-3246` as
+  a block; the DMA-coherence line (`:3247`) as `dev_assign_dma_coherent(dev, true)`,
+  since `dma_default_coherent` is true on x86 (`dma-map-ops.h:232`); and the swiotlb line
+  (`:3248`) left out, as `swiotlb_dev_init` is empty with `SWIOTLB` off
+  (`swiotlb.h:200-202`). `device_release` (`:2616-2645`), which frees managed resources, then calls the device's, its type's or
   its class's release, and warns if there is none; `device_ktype`, `dev_uevent_filter`
   and `dev_uevent_name` (`:2665-2696`); `get_device` and `put_device` (`:3870-3885`);
   `dev_set_name` (`:3558-3567`); `dev_driver_string` (`:2468-2478`);
@@ -3336,7 +3338,8 @@ the level after formatting.
 
 **7. Modules: one `struct module` per Linux module, run in Linux's order.**
 - **Linux:** each `.ko` gets a `struct module __this_module`, written by `modpost`, with
-  its name, `init_module` and `cleanup_module` (`scripts/mod/modpost.c:1870-1880`).
+  its name, `init_module` and `cleanup_module` (`scripts/mod/modpost.c:1872-1882`), which
+  it finds by those symbols (`:666-669`).
   `module_init(fn)` makes `init_module` an alias of `fn` (`module.h:131-136`), and
   `THIS_MODULE` is `&__this_module` (`init.h:172-174`).
 - **Here every module is linked into one add-on,** so each name would be defined many
@@ -3360,9 +3363,11 @@ the level after formatting.
   `drm_panel_backlight_quirks` on `drm`; `drm_display_helper` on `drm`, `drm_kms_helper`
   and `cec`; `drm_ttm_helper` on `drm` and `ttm`; `amdgpu` on all of them and
   `i2c-algo-bit`. The generator orders them so that each comes after its dependencies, and
-  refuses a cycle. Code Linux builds into the kernel (`modules.builtin`: `buddy`, the
-  `lib` files, `aperture`, `hdmi`, `dma-resv`) runs first, since Linux runs initcalls
-  before any module loads; of those, only `buddy` has an init (`buddy.c:1630-1631`).
+  refuses a cycle. Code Linux builds into the kernel runs first, since Linux runs initcalls
+  before any module loads. Of it, only `buddy` is a module built in (P1's
+  `modules.builtin:147`), and only it has an init and an exit (`buddy.c:1630-1631`).
+  `aperture`, `hdmi` and `dma-resv` are bool options (P1's `.config`: `APERTURE_HELPERS`,
+  `HDMI`, `DMA_SHARED_BUFFER`), plain kernel code with no module, like the `lib` files.
 - **When:** at the control node's start, after the layer's own start (§3.17), never at
   load (§4.1). If an init fails, the inits already run are undone in reverse and the
   start fails, as `modprobe` stops at a module that fails to load.
@@ -3397,9 +3402,12 @@ threat note: it would reach `ppfeaturemask` and the parameters Linux marks unsaf
 - **`struct firmware`** (`firmware.h:13-19`) is allocated by the layer; `data` and `size`
   point at the module's read-only copy, and `priv` holds the module's handle.
   `release_firmware(NULL)` does nothing, as Linux's.
-- **Errors:** `B_ENTRY_NOT_FOUND` is `-ENOENT`, Linux's for a missing file
+- **Errors:** RenkuOS's errno values are not Linux's, and the bridge carries shared
+  constants, never either side's headers (§3.6). So the RenkuOS side gives the module's
+  status as one of the bridge's `RENKU_FIRMWARE_*` codes, and `firmware.c` gives each code
+  as Linux's errno. `B_ENTRY_NOT_FOUND` is `-ENOENT`, Linux's for a missing file
   (`main.c:498`); `B_BAD_VALUE` is `-EINVAL`, `B_NAME_TOO_LONG` `-ENAMETOOLONG`
-  (`:532-536`), `B_NO_MEMORY` `-ENOMEM`. The other refusals (not a regular file, empty,
+  (`:532-536`), `B_NO_MEMORY` `-ENOMEM`; without the module, `-ENODEV`. The other refusals (not a regular file, empty,
   too large, changed between `stat` and `fstat`, a short read) are `-EIO`. *Not verified:*
   Linux's codes for those come from `fs/kernel_read_file.c`, outside the sparse clone. No
   ported caller tests the code: amdgpu turns every failure into `-ENODEV`
@@ -3418,6 +3426,51 @@ held and the order is kept; firmware's checks and error codes against a fake mod
 `dev_printk`'s prefix. Planted bugs only for the safety rules: a release run twice or not
 at all, a stop that ignores a reference, a failed firmware request leaving `*firmware_p`
 set, and firmware requested where blocking is not allowed.
+
+**As built (2026-12-07).** What the build showed, and what it changed:
+- **The files.** The layer's `device.c` (`core.c`, `class.c` and `power/power.h` blocks, 22
+  in all, with the layer's `device_add`, `device_del` and registry), `kobject.c`
+  (`lib/kobject.c:13-19`, `:21-1111`), `uevent.c`, `devres.c` (`devres.c:19-1228`),
+  `base.h` (`base.h:219-241`), `module.c` and `firmware.c`, and the RenkuOS side's
+  `firmware.cpp`. Headers taken unchanged besides those in item 2: `stat.h` with its uapi
+  and x86 uapi parts, and `kdev_t.h` with its uapi part (`device.h` reaches them). The
+  layer's own: `numa.h` (Linux's, with `nodemask_types.h` for `nodemask.h`, which brings
+  `random.h`, `nodemask.h:94`), `asm/sections.h` (`is_kernel_rodata` false: the add-on
+  has no kernel rodata, so `devm_kstrdup_const` always copies, `devres.c:1099-1105`) and
+  `asm/device.h` (Linux's generic one).
+- **The module table:** `tools/gen-modules.py` reads the link's objects with `nm` and
+  writes `renku-modules.c`: a `struct module` for each module whose objects define an init
+  or exit or use `THIS_MODULE`, and `renku_modules[]` in the order of
+  `config/modules.tsv`. Names are fixed as Linux fixes them (`-` and `,` to `_`,
+  `scripts/Makefile.lib:19`), since `depends=` holds file names (`gpu-sched`,
+  `modpost.c:2010-2037`). It refuses a module missing from the table, an unknown
+  dependency, a cycle, an init or exit defined twice, and a built-in that uses
+  `THIS_MODULE`: Linux builds built-in code without `MODULE`, where `THIS_MODULE` is NULL
+  (`init.h:172-176`). The objects are passed in a list file, one path a line, as paths
+  may hold spaces.
+- **Three headers needed what Linux's include chains bring.** Each layer header that
+  cuts a chain now includes what the chain brought, as §3.16.3's `irqflags.h` does:
+  - `struct device_node`: `bus.h` and `class.h` name it before `device.h` declares it
+    (`device.h:29-30`, `:42`). Linux's comes through `energy_model.h`'s
+    `sched/topology.h`, `topology.h:30` and `arch_topology.h:14` (`gcc -H` on Linux's
+    build), so the layer's `energy_model.h` declares it;
+  - `vsnprintf` in `lib/kasprintf.c`: Linux's `gfp.h` brings `kernel.h` through
+    `mmzone.h` (`gfp.h:7`) and eight more headers to `random.h:7`. The layer's `gfp.h`
+    doesn't include `mmzone.h`, so it includes `kernel.h`.
+- **Two functions `kobject.c` calls,** which the layer lacked: `strreplace`
+  (`lib/string_helpers.c:985-994`, a block in the layer's `vsprintf.c`, beside that file's
+  other blocks), and `dump_stack_lvl` with `dump_stack` (`lib/dump_stack.c:103-131`). The
+  layer has no stack walker: RenkuOS's `arch_get_stack_trace`
+  (`headers/private/kernel/arch/debug.h:38`) is the kernel's private interface, which only
+  its own debug code calls. So the layer's `dump_stack_lvl` names the caller, as its WARN
+  does (§3.9).
+- **`device_del` drops both of a device's holds on its parent:** `kobject_del`'s
+  (`kobject.c:619-629`) and its own (`core.c:3988`). So a parent unregistered while a child
+  is still added goes at the child's `device_del`, before the child's last put. The test
+  had expected the parent to go last; Linux's order is the one kept.
+- **The module start has nothing to run yet:** the test link holds the layer alone, so its
+  table is empty (`renku_module_count` 0). It fills as part 2 onward brings modules'
+  files in.
 
 ## 4. The driver on RenkuOS
 
@@ -3604,6 +3657,15 @@ The stages, a choice of this design:
     `dev_printk.h` 20. Between VM builds, `tools/host-census.sh` runs the same census with
     the host's GCC in seconds; its counts differ a little (554 for `i2c.h`), so the VM's
     are the ones recorded.
+  - *Rerun after §3.18's part 1 (2026-12-07, the VM at hrev60072+1826):* every step ok,
+    with no warning in steps 1 to 3; the module table built (0 modules: the test link
+    holds the layer alone), and the link 306,040 bytes, no undefined symbol. Census 28 of
+    1,067 (1,066 before, with `lib/kasprintf.o` added): amdgpu 11 of 949, the builtin
+    files 14 of 18, drm 1 of 46, `drm_display_helper` 1 of 9, `drm_kms_helper` 1 of 17.
+    First missing headers: `i2c.h` 548 (part 2), `dma-fence.h` 202, `pci.h` 67 (part 3),
+    `seq_file.h` 29, `stackdepot.h` 26, `mempool.h` 21, `irqreturn.h` 21. `firmware.h`,
+    `module.h` and `dev_printk.h` no longer appear. The host census agrees (557 for
+    `i2c.h`, 204 for `dma-fence.h`).
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -4292,6 +4354,49 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   would be changes to Linux's own files, and a use after free needs a reader racing the
   free, which the host can't make reliably; a disabled CPU; the atomic reserve drained
   by handle allocations (§3.17, threats); any of it on RenkuOS.
+- **Devices, kobjects, managed resources, modules and firmware** (§3.18.1):
+  - `tests/host/test_device.c`: a kobject released once, at the last put, the child before
+    the parent it holds; a put of an uninitialized kobject warns and releases nothing
+    (failure path); `device_add` takes the parent twice (device and kobject) and
+    `device_del` drops both; a parent unregistered first goes at its child's
+    `device_del`; a device with no name is refused with `-EINVAL` and released by its put
+    (failure path); `init_name` becomes the name; managed resources released in reverse
+    at `device_del`, a group alone and in reverse, and an action that can't be added run
+    at once with `-ENOMEM` (failure path); `dev_printk`'s prefix with no bus or class, a
+    class, and a bus; a class or bus registered twice `-EEXIST` (failure path), again
+    after unregistering, and `class_release` called once; the heap empty at the end;
+  - `tests/host/test_module.c`, over fake modules built with the layer's `module_init`,
+    `module_exit` and `THIS_MODULE` (`tests/host/modules/`) and the table
+    `gen-modules.py` writes from them: built-ins first and each module after its
+    dependencies, from rows out of order with a `-` in a name; an init and exit only
+    where defined; `THIS_MODULE` the module's own entry; a second start refused with a
+    warning; a stop refused with `-EWOULDBLOCK` at a referenced module, the later ones
+    stopped and the earlier ones kept, then finished after the put; a failing init: its
+    exit not run, the earlier ones stopped in reverse, the error returned and `-EEXIST`
+    given as `-EBUSY` (failure paths); an init returning 1 logged and kept;
+  - `tests/host/test_gen_modules.sh`: the generator refuses, with its message and no
+    table written, a module missing from the table, a built-in using `THIS_MODULE`, a
+    cycle, an unknown dependency, an init or exit defined twice, an unfixed name, and a
+    built-in with a dependency;
+  - `tests/host/test_firmware.c`, with a fake RenkuOS side: a file's data and size, its
+    handle returned at release, `release_firmware(NULL)`; the nowarn and direct variants
+    ask for an optional file; no `firmware_p`, no name and an empty name `-EINVAL`, the
+    loader not asked; each of the bridge's codes as its errno, `*firmware_p` NULL after
+    each failure even when set before; a spinlock held: a warning, `-EINVAL`, the loader
+    not asked; no memory: `-ENOMEM` (failure paths); the heap empty at the end.
+
+  **Result, 2026-12-07, on the desktop host:** `test_device` 58 checks, `test_module` 61,
+  `test_firmware` 34, `test_gen_modules.sh` 7, 0 failures; the whole suite (twenty host
+  tests and the script) run three times, each exiting 0, with all 21 reporting 0
+  failures. Six new rows, all caught: a kobject
+  never released, a child not holding its parent, `device_del` keeping managed resources,
+  a module stop ignoring a reference, a failed firmware request leaving `*firmware_p` set,
+  and firmware loaded where blocking is not allowed. The full table was not rerun.
+
+  *Not run:* a release run twice (the harness would see the double free only as a
+  warning from `kfree`, not as the release itself); uevents, which only log; the
+  generator on real module objects, which don't compile yet (the census); any of it on
+  RenkuOS.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -4472,6 +4577,16 @@ this in M1.
   lowers the reserve that interrupt-time allocations share; to measure at bring-up.
 - **`lib/find_bit.c` and `lib/bitmap.c`** (§3.17) are in as blocks only; the whole files
   wait for `random.h` and `device.h`.
+- **Firmware's `-EIO`** (§3.18.1): Linux's codes for a file that isn't regular, is empty,
+  too large or short to read come from `fs/kernel_read_file.c`, outside the sparse clone.
+  No ported caller tests them: amdgpu gives every failure as `-ENODEV`.
+- **The module table on real modules** (§3.18.1): `gen-modules.py` has run only on the test's
+  fake modules and on the layer alone (0 modules). It meets real ones as their files compile.
+- **Uevents** (§3.18.1) are logged, not delivered. DRM's hotplug event reaches app_server
+  another way, which M2 designs.
+- **No call trace** (§3.18.1): `dump_stack` names its caller only. RenkuOS's
+  `arch_get_stack_trace` could give a trace, but it is the kernel's private interface;
+  using it from an add-on would be a decision of its own.
 
 ## Licences of the sources drawn on
 
@@ -4500,6 +4615,13 @@ this in M1.
   GPL-2.0-or-later, unchanged; `lib/find_bit.c` GPL-2.0-or-later and `lib/bitmap.c`
   GPL-2.0-only, as marked blocks; the marked lines of `kgdb.h`, `smp.h`, `irqflags.h` and
   `sched/mm.h`, GPL-2.0 (§3.12, §3.17).
+  `lib/kobject.c`, `lib/kobject_uevent.c`, `drivers/base/core.c`, `class.c`, `devres.c`,
+  `base.h` and `power/power.h` GPL-2.0, as marked blocks; `kernel/module/main.c`
+  GPL-2.0-or-later, as marked blocks; `lib/kasprintf.c` GPL-2.0, unchanged; the marked
+  lines of `module.h` (GPL-2.0-only), `moduleparam.h`, `numa.h` and `energy_model.h`
+  (GPL-2.0); `lib/string_helpers.c`'s `strreplace` with that file's other blocks (§3.18).
+  The layer's `firmware.c`, `firmware.cpp`, `asm/device.h`, `asm/sections.h` and
+  `tools/gen-modules.py` are MIT.
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
