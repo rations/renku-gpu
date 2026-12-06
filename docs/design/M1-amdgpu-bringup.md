@@ -2427,7 +2427,7 @@ checkout, SOURCES.md):
     "stopped since?" checked against the snapshot (`:312-325`).
 - **SRCU's readers** count themselves per CPU: an increment and `smp_mb()` on entry, and
   `smp_mb()` and an increment of a separate "unlocks" counter on exit, which "may well be a
-  different CPU" (`kernel/rcu/srcutree.c:771-791`). The writer sums them:
+  different CPU" (`kernel/rcu/srcutree.c:771-790`). The writer sums them:
   - all the unlocks, `smp_mb()`, then all the locks, and equal sums mean no reader is left
     on that index (`srcu_readers_active_idx_check`, `:515-600`);
   - a grace period checks the inactive index, flips, then checks the other
@@ -2514,7 +2514,7 @@ checkout, SOURCES.md):
     `preempt_enable` counts out there. A thread that blocks inside, against the rule, comes
     back elsewhere: that is warned about, and the right CPU is counted out.
   - The cost is two locked operations per section. SRCU's readers pay one increment and one
-    `smp_mb()` each way (`srcutree.c:771-791`).
+    `smp_mb()` each way (`srcutree.c:771-790`).
 - **A grace period** (`synchronize_rcu`):
   - Only where the thread may block; elsewhere a warning, as Linux's `might_sleep`.
   - `smp_mb()`, then for each CPU below `smp_get_num_cpus()`: `exits` with acquire, then
@@ -2549,7 +2549,7 @@ checkout, SOURCES.md):
 - **SRCU, the layer's own `srcu.h`,** on `srcutree.c`'s algorithm:
   - an index and, per CPU, lock and unlock counts for each of the two indices, in the
     `srcu_struct` itself (`DEFINE_STATIC_SRCU` defines it statically: no per-CPU section);
-  - readers as `__srcu_read_lock`/`__srcu_read_unlock` (`srcutree.c:771-791`), which may
+  - readers as `__srcu_read_lock`/`__srcu_read_unlock` (`srcutree.c:771-790`), which may
     sleep and move CPUs;
   - `synchronize_srcu` under the struct's mutex: wait for the inactive index to drain, flip,
     then wait for the other (`:1790-1852`), each check as `:515-600`. It sleeps between
@@ -2585,6 +2585,81 @@ section, as RenkuOS keeps it there:
   The harness poisons freed memory, and readers check they never see the poison.
 
 Planted bugs for each rule above.
+
+**As built** (2026-12-06):
+- **Linux's code, unchanged:**
+  - taken headers (`config/taken-headers.tsv`): `rcupdate.h`, `rcutree.h`, `rculist.h`,
+    `rcupdate_wait.h`, and `context_tracking_irq.h`, which `rcupdate.h` includes; with
+    `CONTEXT_TRACKING_IDLE` off it declares only empty inlines (`:12-19`);
+  - in `layer/src/linux/rcu.c`, one marked block: `kvfree_call_rcu`'s headless lines
+    (`mm/slab_common.c:1336-1339`). The file is GPL-2.0, with the credits of
+    `slab_common.c` and `srcutree.c`, whose algorithm the SRCU part follows.
+- **Configuration** (`config/port-config.tsv`): `TREE_RCU` on; off: `PREEMPT_RCU`,
+  `TINY_RCU`, `RCU_NOCB_CPU`, `RCU_LAZY`, `RCU_STRICT_GRACE_PERIOD`, `TASKS_RCU`,
+  `TASKS_RUDE_RCU`, `TASKS_RCU_GENERIC`, `PROVE_RCU`, `PROVE_RCU_LIST`,
+  `DEBUG_OBJECTS_RCU_HEAD`, `DEBUG_LOCK_ALLOC`, `NO_HZ_FULL`, `PREEMPT_RT`,
+  `GENERIC_ENTRY`, `VIRT_XFER_TO_GUEST_WORK`, `ARCH_WEAK_RELEASE_ACQUIRE`. Each row cites
+  its Kconfig. Two depart from what Linux's Kconfig would give, and the rows say so:
+  - `RCU_STALL_COMMON` is `def_bool TREE_RCU` (`kernel/rcu/Kconfig:167-168`). It is off
+    here: the stall code it enables is `tree.c`'s, which isn't built, and the layer warns
+    of a stall itself;
+  - `CONTEXT_TRACKING_IDLE`, which `TREE_RCU` selects (`kernel/rcu/Kconfig:12`), is off:
+    the layer has no context tracking. Its counter is what the layer's sections replace.
+- **Two small headers of the layer's own**, which `rcupdate.h` needs:
+  - `asm/processor.h` includes only `asm/vdso/processor.h`, the part of x86's
+    (`arch/x86/include/asm/processor.h:29`) that is used: `cpu_relax`;
+  - `linux/bottom_half.h`: `local_bh_disable`/`enable` are `preempt_disable`/`enable`.
+    `rcu_read_lock_bh` is `local_bh_disable` (`rcupdate.h:899-923`), and such a region
+    counts as a reader (`:445-448`), so it has to be a counted section. The layer has no
+    softirqs, so nothing more is blocked.
+- **The layer's own:**
+  - `layer/src/linux/sections.c` and `renku/sections.h`: the per-CPU `depth` and `exits`;
+  - `preempt.h`, `spinlock.h` and `irqflags.h` count in and out; `task.c` counts the
+    interrupt handler's entry;
+  - `rcu.c`: the grace period, the callback list and thread, `call_rcu`,
+    `kvfree_call_rcu`, `rcu_barrier`, and SRCU;
+  - `srcu.h`;
+  - the bridge's `renku_cpu_count` (`smp_get_num_cpus`), and `renku_rcu_init` and
+    `renku_rcu_exit`, called after `renku_timer_init` and before `renku_timer_exit`.
+    Contrary to the design's last point, the bridge did gain these: the CPU count is
+    RenkuOS's, and the start and stop are the add-on's order. The counters do live on the
+    Linux side, beside the entries they count.
+- **Changed from the design while building:**
+  - **The callback marks are not counted on their own.** Both the timer's and RCU's are
+    set only with preemption already disabled (`timer.c`, `call_timer_fn`; `rcu.c`,
+    `invoke`), which is counted. A second count would only add cost.
+  - **The CPU of a preemption section is kept per CPU, not in the task.** Each CPU has four
+    slots of (thread id + 1, nesting). The interrupt handler runs under the interrupted
+    thread's id, and the task is reached through a lookup, so a per-CPU slot is both
+    cheaper and right in the handler. A thread that comes back elsewhere finds its slot by
+    scanning the other CPUs, and counts out there, with a warning. More than four threads
+    away at once on one CPU is warned about; the section then counts out where it ends.
+  - **A race in claiming the slot** was found in review before any test: an interrupt
+    between finding no slot and claiming one could, in the handler, claim the same slot.
+    `renku_section_preempt_in` and `_out` now run with interrupts disabled (the bridge's
+    `renku_local_irq_save`, which doesn't count), and count in before claiming.
+  - **A depth below 0** is repaired, and warned about once: it can only be a layer bug, and
+    left there it would make a later section on that CPU invisible. The repair moves
+    `exits` too. The first version didn't, and a planted bug showed why it must: a grace
+    period that had read the −1 waited for an exit that never came, and RCU stopped.
+    Back at 0 the CPU is outside by its counts, and once the counts are wrong, stalling
+    every later grace period adds no safety.
+  - **The timer thread's preemption-leak repair** now uses the counted
+    `preempt_enable`/`preempt_disable`, so it keeps the sections balanced.
+  - **`kvfree_call_rcu` refuses a head 4096 bytes or more into the object** with a
+    warning, leaking it, rather than queue a `func` that would be read as a function. The
+    macro refuses that at build time (`rcupdate.h:1121`); a direct call could still pass
+    it.
+- **The harness** now models CPUs: a thread takes a free CPU number when it first asks
+  while interrupts or preemption are disabled, and gives it back once both are enabled
+  again. So concurrent sections are on different CPUs, as on RenkuOS, and a thread's next
+  section may be on another. `ht_cpu_move` moves a thread that holds one, for the reader
+  that blocks. `renku_cpu_count` is 64 there.
+- **Cost:** two fully ordered atomic operations per section, and for `preempt_disable` a
+  short scan of four slots with interrupts disabled. Not measured: the only timed host
+  test, `test_ww_mutex`'s stress (`test_ww_mutex.c:709`), ran 42 million checks with
+  counting against about 45 million before, but its count moves with the host's load, so
+  that is no measurement. To measure on the hardware (§11).
 
 ## 4. The driver on RenkuOS
 
@@ -3243,6 +3318,55 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   *Not run:* `layer/src/renku/thread.cpp` on RenkuOS, and so RenkuOS's own spawn, join,
   priorities and reschedule. How far the µs and ns clocks drift apart (§11). The timers'
   lateness on RenkuOS, which the host's scheduler doesn't model.
+- **RCU and SRCU** (§3.16.4), `tests/host/test_rcu.c`, over `sections.c`, `rcu.c`, the
+  counting headers, and the layer's kthreads, timers and waits, with the harness's CPUs:
+  - a grace period waits for a reader in each kind of section: `rcu_read_lock`,
+    `preempt_disable`, `local_bh_disable`, `spin_lock`, `spin_lock_irqsave`,
+    `local_irq_save`, the interrupt handler, and `rcu_read_lock` after a
+    `preempt_disable` and a spinlock nested in it have ended; it ends once the reader
+    leaves, and the reader gets no warning;
+  - it doesn't wait for a reader on another CPU that began after it;
+  - a reader that keeps leaving and coming back is seen to have left;
+  - a reader that blocks inside and comes back on another CPU is still waited for, is
+    warned about once at its end ("left its CPU"), and is counted out on its first CPU: the
+    next grace period ends, and no depth went below 0;
+  - callbacks: three in order, in the "amdgpu rcu" kthread, with the soft mark,
+    preemption disabled and interrupts enabled; one held while a spinlock reader is
+    inside; one from the interrupt handler; a preemption leak warned about and repaired,
+    the next callback's count as before; a `func` of 24 refused with a warning, and
+    nothing queued;
+  - `kfree_rcu` with the head at offset 0 and at 800, freed after a barrier and not
+    before; a head 4096 bytes into the object refused, and the object not freed; headless
+    `kvfree_rcu_mightsleep`, freed; and, with a reader inside, not returning and not
+    freeing until it leaves;
+  - a stress test: four readers in four kinds of section follow a pointer that a writer
+    replaces 3,000 times, freeing the old object with `call_rcu`, whose callback poisons it
+    before `kfree`. No reader saw the poison, the readers ran over 1,000 sections, and the
+    heap came back to where it was;
+  - SRCU: `synchronize_srcu` with no readers returns; with a reader sleeping inside, it
+    waits; after the flip, a new reader is on the other index and isn't waited for; an
+    index of 7 and a cleanup with a reader inside are each warned about; a struct made
+    with `init_srcu_struct` works and cleans up;
+  - a section left that was never entered: warned about, and the next grace period ends;
+  - exit: a queued callback runs at `renku_rcu_exit`, a second exit does nothing, the
+    RCU and timer threads are joined, and the heap is empty.
+
+  A grace period, an `rcu_barrier` or an SRCU flip that doesn't come within 30 s ends the
+  test (`ht_stop`): each barrier runs in a thread joined with that limit.
+
+  **Result, 2026-12-06, on the desktop host:** 3,143 checks, 0 failures, in three runs of
+  the whole suite, with the thirteen other tests passing each time. The 25 new rows of
+  `mutations.tsv` (sections, the counting headers, the interrupt handler, RCU, SRCU) were
+  all caught. The full table (171 rows) was not rerun for this part: the existing tests,
+  which the counting headers touch, passed unchanged instead. The first run of the 25 found:
+  - one row that didn't build (it called a function the layer hasn't got), rewritten;
+  - two rows caught only by the 300-second limit, as hangs. Both were the test's
+    `rcu_barrier` waiting without a limit for RCU that had stopped. One of the two showed a
+    fault in the layer, the depth repair that didn't move `exits` (as built, above). Each
+    barrier now runs in a thread joined within 30 s, and both rows fail at once.
+
+  *Not run:* RenkuOS's side (`log.cpp`'s CPU count passed the host syntax check only);
+  the races in §11; the stall warning.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -3374,6 +3498,29 @@ this in M1.
   out with preemption disabled (`scheduler.cpp:519-527`), and another thread on that CPU
   would read the callback mark as its own (`in_interrupt` true). That is a driver bug Linux
   would report too; the layer doesn't detect it.
+- **The sections and RCU on RenkuOS** (§3.16.4): that a thread with interrupts or
+  preemption disabled stays on its CPU, so `smp_get_current_cpu` names the CPU counted in
+  on, is read from RenkuOS (`thread_types.h:429-432`, `scheduler.cpp:514-527`), not run.
+  The host harness models it. `renku_cpu_count` in `layer/src/renku/log.cpp` passed the
+  host syntax check only.
+- **The cost of counting sections** (§3.16.4, as built): two fully ordered atomics per
+  section, plus a short slot scan for `preempt_disable`. To measure on the hardware; the
+  host's only timed test can't tell it from load.
+- **Memory ordering** (§3.16.4): the host tests ran on x86-64, as RenkuOS's target is, and
+  x86's ordering hides a missing barrier the compiler doesn't move. No row plants a
+  missing or weakened barrier, and none could be caught there; the barriers are read
+  from Linux's (`tree.c:820-835`, `context_tracking_state.h:101-105`,
+  `srcutree.c:771-790`).
+- **Four rules no planted bug tests** (§3.16.4), each a race the host can't make happen
+  on demand. Read, not tested:
+  - the snapshot's order, `exits` before `depth` (the other order only waits longer);
+  - SRCU's wait on the inactive index before the flip, which matters for a reader that
+    read the index before an earlier flip and counted after it;
+  - `rcu_barrier` at exit, whose absence the RCU thread usually hides by running the last
+    list before it stops;
+  - the depth repair's move of `exits`: a grace period has to read the −1 in the moment
+    before the repair.
+- **The stall warning** (§3.16.4) after 21 s is not run by the host tests.
 
 ## Licences of the sources drawn on
 
