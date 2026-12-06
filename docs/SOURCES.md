@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base,drivers/pci,drivers/i2c,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic,kernel/module,kernel/printk,mm,Documentation/core-api,kernel/dma,arch/x86/mm,kernel/time,kernel/sched,include/trace/events,kernel/rcu,Documentation/RCU
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base,drivers/pci,drivers/i2c,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic,kernel/module,kernel/printk,mm,Documentation/core-api,kernel/dma,arch/x86/mm,kernel/time,kernel/sched,include/trace/events,kernel/rcu,Documentation/RCU,include/acpi
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
@@ -115,6 +115,8 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   `drivers/i2c` were added on 2026-12-07, for M1's device model (M1 note, 3.18): the driver
   core's devices, reference counts, managed resources and `dev_printk`, the PCI core's
   probe and config-space calls, and the I2C core's transfers.
+  `include/acpi` was added on 2026-12-07, for the device model's part 2 (M1 note, 3.18.2):
+  ACPICA's types, which `linux/acpi.h` builds on (`acpi_handle`, `actypes.h:424`).
 - **OpenBSD:** the GitHub mirror carries only `master`, with no release tags, so it is pinned
   to a commit.
   `sys/kern` and `sys/sys` were added to the sparse checkout on 2026-12-04, for

@@ -3155,7 +3155,7 @@ planted bugs are caught. On the VM the layer builds, both sides, and links with 
 per-CPU section and its bounds; the census rises to 25 files (§7). Nothing of this part
 has run on RenkuOS or the card.
 
-### 3.18 The device model (part 1 design)
+### 3.18 The device model
 
 Group 5 (§3.12). After `kgdb.h`, `xarray.h`, `asm/ioctl.h` and `average.h`, it stops the
 most files: on the host census (2026-12-07), `i2c.h` 555 (all display files, through
@@ -3471,6 +3471,158 @@ set, and firmware requested where blocking is not allowed.
 - **The module start has nothing to run yet:** the test link holds the layer alone, so its
   table is empty (`renku_module_count` 0). It fills as part 2 onward brings modules'
   files in.
+
+#### 3.18.2 Part 2: I2C
+
+`i2c.h` stops 548 files on the VM's census (§7), all through `drm_dp_helper.h`. amdgpu's
+display buses, DRM's DP AUX channels and the SMU's I2C controllers register adapters
+with the I2C core; DRM reads each monitor's EDID through `i2c_transfer`
+(`drm_edid.c`). So this part is on the display path.
+
+**What the ported code uses** (`tools/header-uses.py`; P1's imports, §3.18): 21 of
+`i2c.h`'s 165 names, chiefly `struct i2c_adapter` (39 files), `i2c_algorithm` 13,
+`devm_i2c_add_adapter` 11, `i2c_adapter_quirks` 11, the adapter-data calls,
+`i2c_transfer` 8, `i2c_add_adapter` 3, `i2c_del_adapter` 2, `i2c_lock_operations` 2
+(`smu_v11_0_i2c.c:641`, `drm_dp_helper.c:2253`); and `i2c-algo-bit.h`'s bit-banging bus.
+The modules import six functions of the core: `i2c_add_adapter`,
+`i2c_add_numbered_adapter`, `devm_i2c_add_adapter`, `i2c_del_adapter`,
+`i2c_new_client_device` and `i2c_transfer` (`i2c-core-base.c:1693`, `:1725`, `:1884`,
+`:1858`, `:1048`, `:2355`).
+
+**Threats first** (AGENTS.md §9).
+- **No program reaches a bus.** Linux gives programs three ways in, and none exists here:
+  - `i2c-dev`'s `/dev/i2c-N` (`drivers/i2c/i2c-dev.c`, `CONFIG_I2C_CHARDEV`), not
+    ported;
+  - sysfs's `new_device` and `delete_device` (`i2c-core-base.c:1265-1377`), which create
+    and remove devices on a bus; sysfs is off (§3.18.1);
+  - RenkuOS's own I2C bus manager would be a third: it publishes `bus/i2c/<n>/bus_raw`
+    for every bus it has (`bus_managers/i2c/I2CBus.cpp:227-229`), whose `I2CEXEC` ioctl
+    runs any transfer a program gives it (`bus_raw.cpp:67-124`). FreeBSD gives
+    LinuxKPI's adapters to its own I2C framework (`linux_i2c.c:315-340`). Here the
+    adapters stay inside the layer. One of them reaches the board's EEPROM through the
+    SMU (bad-page records and FRU data); a program able to write there could corrupt
+    them. A later way in, such as DDC/CI for monitor brightness, gets its own threat
+    note.
+- **A monitor is untrusted.** Its EDID comes over the cable and is parsed by Linux's
+  `drm_edid.c`, unchanged, with its checks. The core adds Linux's own: no messages or
+  none at all is refused with a warning, an adapter's quirks refuse transfers its
+  hardware can't do, and a retry loop is bounded by the adapter's timeout
+  (`i2c-core-base.c:2254-2312`).
+- **No priority inheritance.** Linux's bus lock is an `rt_mutex`, which lends a waiting
+  thread's priority to the holder. RenkuOS's kernel mutex has none: `locks/lock.cpp`
+  has no such code, and the kernel mentions none. So a holder at a lower priority can
+  delay a waiter at a higher one, for at most one transfer. The bus users are display
+  and SMU work, which run at normal priority.
+- **An adapter goes only when unused.** `i2c_del_adapter` waits for the last reference
+  to the adapter's device (`:1838-1847`), as in Linux; managed adapters go at the
+  parent's `device_del` (§3.18.1).
+
+**1. Taken unchanged:** `i2c.h`, `i2c-algo-bit.h`, `device-id/i2c.h`,
+`uapi/linux/i2c.h`; and what `i2c.h` includes that compiles as it is: `irqdomain.h`,
+`irqdomain_defs.h`, `irqhandler.h`, `of.h` (with `OF` off, its stubs), `property.h` and
+`fwnode.h`. Found by compiling `i2c.h` through the port's include path with
+`gcc -M -MG` until nothing was missing (2026-12-07): with the three headers below
+written by the layer, these nine are all it needs.
+
+**2. Written by the layer: three headers.** Each of Linux's brings in far more than
+`i2c.h` uses. Taking them unchanged would take 201 headers, from `suspend.h` through
+`swap.h` and `fs.h` to cgroups and quotas (the same test).
+- **`acpi.h`** (`ACPI` is on, for the VBIOS, `port-config.tsv`). Here only
+  `acpi_handle` (ACPICA's, `include/acpi/actypes.h:424`) and `struct acpi_device`,
+  which `i2c.h`'s declarations name (`i2c.h:1077-1115`). The rest is part 4's: the
+  ACPI tables, methods and companions amdgpu uses, over RenkuOS's ACPI module.
+- **`regulator/consumer.h`:** `REGULATOR` is off in Linux's build (`.config:3293`), and
+  no ported file uses a name of it. So it has Linux's forward declarations only
+  (`consumer.h:38-41`, `:124`): `i2c_adapter` holds a `struct regulator *` (`i2c.h:762`),
+  which only Linux's client probe uses.
+- **`rtmutex.h`:** Linux's interface (`rtmutex.h:69-140`), with `struct rt_mutex`
+  holding the layer's `struct mutex` (§3.7), which is RenkuOS's. The only users are the
+  I2C core's bus lock and mux lock (`i2c.h:741-742`); no ported file names an
+  `rt_mutex`. Linux's own `kernel/locking/rtmutex.c` needs the scheduler's priority
+  chain, which RenkuOS hasn't got, and a new lock written over Linux's fields would be
+  new code where the layer already has a tested mutex. With lockdep off,
+  `rt_mutex_lock_nested` is `rt_mutex_lock` (`rtmutex.h:124-128`).
+
+**3. The core: `drivers/i2c/i2c-core-base.c`, the parts amdgpu reaches,** as marked
+blocks in the layer's `i2c.c`, like `core.c` (§3.18.1). Linux's file can't be taken
+whole: it defines its tracepoints (`CREATE_TRACE_POINTS`), and it reaches GPIO bus
+recovery, ACPI and OF device scanning, runtime PM and debugfs.
+- **As blocks:** the core lock and the adapter ids (`:63-64`, an idr); the transfer
+  tracing key (`:69`); the bus lock operations (`:840-875`, `:1439-1443`);
+  `i2c_adapter_dev_release` and `i2c_adapter_depth` (`:1232-1252`);
+  `i2c_allocate_adapter_id` (`:1520-1545`); `i2c_add_adapter` and
+  `i2c_add_numbered_adapter` (`:1680-1725`; `of_alias_get_id` is `OF`'s stub);
+  `devm_i2c_del_adapter` and `devm_i2c_add_adapter` (`:1860-1884`); the quirk checks,
+  `__i2c_transfer` and `i2c_transfer` (`:2177-2355`), with the private header's first
+  dynamic bus number, atomic-mode test, lock helper and suspend check (`i2c-core.h:21`,
+  `:28-62`). The tracepoints are
+  in the empty form Linux's `tracepoint.h` gives without them, with the events'
+  prototypes (`include/trace/events/i2c.h`), as for kthreads (§3.16.3).
+- **`i2c_register_adapter`: Linux's steps that apply,** in Linux's order (`:1547-1678`):
+  - the checks: the core started, a name, an algorithm;
+  - the default lock operations, the locks, the default timeout of one second;
+  - the id, the name `i2c-N`, the bus and type, `device_initialize`;
+  - the idr entry, `device_add`.
+
+  Left out, each with its reason:
+  - Host Notify interrupts (`:1473-1488`) are set up only for an adapter that declares
+    `I2C_FUNC_SMBUS_HOST_NOTIFY`, which none of the ported ones does. Since they need
+    IRQ domains (part 4), such an adapter is refused with `-EOPNOTSUPP` and a warning,
+    not registered without them.
+  - Bus recovery (`:426-474`) runs only for an adapter with `bus_recovery_info`, which no
+    ported adapter has. It is refused the same way, as it needs GPIO.
+  - Runtime PM and async suspend (PM is off, their stubs); debugfs (off, as in Linux's
+    build).
+  - The SMBus alert and the OF and ACPI device scans (`:1622-1624`, `:1628-1631`): the GPU's buses
+    have no firmware-described devices in M1. ACPI's scan comes back with part 4 if a
+    machine needs it.
+  - The static board list (`:1633-1634`): no board info is registered, so every bus
+    number is dynamic.
+  - Notifying I2C drivers (`:1636-1639`): the port has none.
+- **`i2c_del_adapter`: Linux's steps that apply** (`:1804-1858`): find and clear the
+  id; deregister clients (none can exist, below); `device_unregister`, then wait for
+  the release; free the id; clear the device.
+- **`i2c_new_client_device` refuses,** with `ERR_PTR(-EOPNOTSUPP)` and a warning. Its
+  one caller is `amdgpu_add_thermal_controller` (`legacy_dpm.c:745`), which only the SI
+  and CIK power code calls (`si_dpm.c:7363`, `kv_dpm.c:2715`), neither built here
+  (`DRM_AMDGPU_SI`, `_CIK` off in Linux's build). A client would need the adapter's
+  children walked at removal (`:1765-1802`), and the layer's devices keep no lists.
+- **The bus type and adapter type:** Linux's `i2c_bus_type` (`:700-706`) carries the
+  client driver hooks and `i2c_adapter_type` (`:1387-1390`) the sysfs groups; here
+  the bus has its name only and the type its release only.
+- **`i2c_init` and `i2c_exit`** (`:2118-2164`): `bus_register`, `is_registered`, at the
+  layer's start after the devices (§3.18.1), and the reverse at its end. The dummy
+  driver, the OF and ACPI reconfiguration notifiers and debugfs are left out, for the
+  reasons above.
+
+**4. `system_state`** (`init/main.c:134`), which the core's atomic-mode test reads
+(`i2c-core.h:32-36`) and amdgpu too (`amdgpu_device.c:4416`): the add-on runs only on a
+running system, so it starts at `SYSTEM_RUNNING`. The reboot hook (§4.2) sets it as
+Linux's `kernel_shutdown_prepare` does (`kernel/reboot.c:312-316`).
+
+**5. Configuration rows,** each from Linux's build: `I2C_BOARDINFO` y, `I2C_SLAVE` n,
+`I2C_MUX` n, `IRQ_DOMAIN` and `IRQ_DOMAIN_HIERARCHY` y (I2C selects IRQ domains,
+`drivers/i2c/Kconfig:10-11`; the layer's are part 4), and the `OF` options n, with
+`OF` off.
+
+**6. `i2c-algo-bit`,** Linux's module, unchanged: it joins the module table (§3.18.1,
+`i2c_algo_bit`, no init).
+
+**Tests (host, lighter, §9):**
+- an adapter registered gets `i2c-N`, the next number free; managed adapters go at the
+  parent's `device_del`; the number is reused after removal;
+- refused: no name, no algorithm, a numbered bus already taken (`-EBUSY`), before the
+  core starts, Host Notify, bus recovery;
+- `i2c_del_adapter` waits while a reference to the adapter is held;
+- the bus lock is held around each transfer, and an adapter's own lock operations are
+  used in its place;
+- `-EAGAIN` is retried up to `retries` and stops at the timeout;
+- each quirk refuses, without calling the hardware; no messages, and none at all, warn
+  and are refused;
+- `i2c_new_client_device` refuses.
+
+Planted bugs only for the safety rules: quirks not checked, the bus lock not taken, a
+removal that doesn't wait, a retry loop without its timeout.
 
 ## 4. The driver on RenkuOS
 
