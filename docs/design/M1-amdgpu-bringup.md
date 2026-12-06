@@ -163,7 +163,8 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 |---|---|---|
 | spinlocks, `spin_lock_irqsave` | `spinlock` with interrupts disabled | R4 §5 |
 | mutexes, rw semaphores, `ww_mutex` | `mutex`, `rw_lock`; `ww_mutex` the layer's own, from Linux's rules | §3.7; rw semaphores *to design in part 1* |
-| wait queues, completions | `ConditionVariable` | R4 §5 |
+| wait queues, completions, `schedule_timeout`, signals | Linux's `wait.c`, `swait.c` and `completion.c`; a `ConditionVariable` per task; RenkuOS's signal check | §3.16.2 |
+| `preempt_disable` | the thread's `preemption_disabled`, as NVMM uses it | §3.16.2 |
 | `jiffies`, ktime, delays, sleeps | `system_time_nsecs()`, `snooze`; `jiffies` computed when read | §3.15 |
 | timers, hrtimers | a layer thread and timed waits, not `add_timer`'s interrupt-context hooks | §3.15; group 4 |
 | workqueues, delayed work, kthreads | kernel threads (`spawn_kernel_thread`) and condition variables | R4 §5; OpenBSD's structure |
@@ -1642,6 +1643,241 @@ Group 4 is designed in parts, each before its code:
   - Its calls to the Linux side's notice functions are weak, so tests without `task.c`
     still link.
 
+#### 3.16.2 Waits: wait queues, completions, `schedule_timeout`, signals and preemption
+
+**What the ported code asks** (the imported files, 2026-12-06; calls, not mentions):
+- **Wait queues:** `init_waitqueue_head` 11; `wait_event` 3, `_timeout` 4, `_interruptible`
+  4, `_interruptible_timeout` 5, `_killable` 1, `_lock_irq` 2, `_interruptible_locked` 1;
+  `wake_up` 6, `wake_up_all` 9, `wake_up_all_locked` 1, `wake_up_interruptible` 7,
+  `wake_up_interruptible_poll` 2. None calls `add_wait_queue`, `prepare_to_wait` or
+  `DEFINE_WAIT` itself: the macros do.
+- **Completions:** `init_completion` 9, `reinit_completion` 6, `complete` and
+  `complete_all` (12), `try_wait_for_completion` 6, and `wait_for_completion` in its plain,
+  `_timeout`, `_interruptible`, `_interruptible_timeout` and `_killable` forms (19).
+- **A task waited on by hand:** `drm_syncobj.c` stores `current` in a wait entry (`:486`),
+  loops on `set_current_state(TASK_INTERRUPTIBLE)`, `signal_pending(current)` and
+  `schedule_timeout` (`:490-507`), and is woken by `wake_up_process(wait->task)` from a
+  fence callback (`:1010`) or under the syncobj's lock (`:1031`). A fence callback can run
+  in the interrupt handler, where amdgpu signals its fences.
+- **`-ERESTARTSYS`** comes back from interruptible waits, and amdgpu, TTM and DRM compare
+  against it (for example `amdgpu_cs.c:1216`, `ttm_bo.c:387`, `drm_vblank.c:1857`). It is
+  Linux's 512 (`include/linux/errno.h:14`), never a RenkuOS code.
+- **Preemption:** `preempt_disable`/`preempt_enable` around the GPU clock reads
+  (`smuio_v15_0_8.c:52-59`, `gfx_v9_0.c:4339-4350`, `gfx_v10_0.c:7730-7788`,
+  `gfx_v11_0.c:5319-5341`), the scheduler queue's push (`include/drm/spsc_queue.h:71-85`)
+  and DC's floating point (`amdgpu_dm/dc_fpu.c:98`, `:130`).
+- **Context tests:** `in_interrupt` 6 (`drm_cache.c:306`, `:344`; `amdgpu_gfx.c:1267`,
+  `:1339`, `:1439`; `amdgpu_gmc.c:899`), `in_task` 2 (`amdgpu_device.c:918`,
+  `dc_fpu.c:97`), `in_atomic` and `irqs_disabled` once (`include/drm/drm_util.h:64`).
+- `cond_resched` 3, `yield` 1 (`i2c-algo-bit.c:333`), `might_sleep` 8.
+
+**Linux's rules** (`linux-7.3`):
+- **Everything reduces to four operations.** `wait.h`'s macros loop on
+  `prepare_to_wait_event`, the condition, and `schedule` or `schedule_timeout`, then
+  `finish_wait` (`___wait_event`, `include/linux/wait.h:302-327`; `kernel/sched/wait.c:290-316`,
+  `:376-399`). Completions do the same over simple wait queues
+  (`kernel/sched/completion.c:85-110`; `kernel/sched/swait.c`). A wake calls the entry's
+  function, by default `try_to_wake_up(entry->private, mode, flags)`
+  (`kernel/sched/core.c:7614-7619`). So the layer has to supply only:
+  - **the state store:** `set_current_state` is `smp_store_mb(current->__state, state)`
+    (`include/linux/sched.h:247-251`);
+  - **`try_to_wake_up(p, state)`:** "if (`@state` & `@p->state`) `@p->state` = TASK_RUNNING",
+    and make `p` runnable; it returns whether it did (`core.c:4238-4274`). It issues a full
+    barrier before reading the state, pairing with `set_current_state` (`sched.h:203-238`);
+  - **`schedule`:** a task still `TASK_RUNNING` doesn't sleep. One with a signal pending that
+    its state allows is set running and doesn't sleep either (`try_to_block_task`,
+    `core.c:6748-6762`, checked under the run-queue lock, `:7142-7155`);
+  - **`signal_pending`:** an unblocked signal waits for the task (`sched/signal.h:387-397`),
+    and `signal_pending_state` applies it to a state: `TASK_INTERRUPTIBLE` for any signal,
+    `TASK_WAKEKILL` for `SIGKILL` only (`:409-417`).
+- **A wake can be missed only by not looking.** The waiter stores its state, then checks its
+  condition; the waker sets the condition, then reads the state. One of the two sees the
+  other (`sched.h:203-238`). A wake that comes early leaves the task running, so its
+  `schedule` returns at once. Every caller loops and checks its condition again, so an early
+  or spurious return is allowed (`sched.h:232-236`).
+- **`wake_up_interruptible` wakes only `TASK_INTERRUPTIBLE` sleepers** (its mode is
+  `TASK_INTERRUPTIBLE`, `wait.h:228`), while `wake_up` and `wake_up_process` wake both
+  (`TASK_NORMAL`, `wait.h:221`, `core.c:4568-4571`).
+- **`schedule_timeout(t)`** (`kernel/time/sleep_timeout.c:61-108`):
+  - `MAX_SCHEDULE_TIMEOUT` (`LONG_MAX`, `sched.h:330`) sleeps with no limit and returns it;
+  - a negative `t` logs "wrong timeout value", sets the task running and returns 0;
+  - otherwise it sleeps until `expire = t + jiffies` or a wake, and returns
+    `expire - jiffies`, never below 0. A timer wakes the task with `wake_up_process`, so the
+    task is always running on return.
+- **`io_schedule_timeout` is `schedule_timeout` with I/O-wait accounting** (`core.c:8184-8212`).
+  `yield` sets the task running and gives up the CPU (`kernel/sched/syscalls.c:1388-1392`).
+- **`preempt_disable`** keeps the thread on its CPU and unpreempted until `preempt_enable`.
+  Hardware interrupts still come. Sleeping inside is a bug.
+  - DC's floating point counts its depth per CPU (`dc_fpu.c:99`, `this_cpu_inc_return`). If
+    another thread could run on the CPU in between, it would see depth 2, skip its own
+    `kernel_fpu_begin`, and compute with the program's MXCSR (M0 §7).
+  - The scheduler queue's consumer waits for the producer's store between its `xchg` and
+    `WRITE_ONCE` (`spsc_queue.h:76-77`), spinning (`:114`). A producer preempted there
+    leaves it spinning.
+
+  So `preempt_disable` must really stop preemption, not only migration.
+- **`in_interrupt()`** is true in hard and soft interrupts. **`in_task()`** is its opposite,
+  NMIs aside. **`in_atomic()`** is a non-zero preemption count, which a spinlock held also
+  makes.
+
+**What RenkuOS offers** (`renkuos-source` ba6f37a4):
+- **`ConditionVariable`** (`headers/private/kernel/condition_variable.h:25-101`;
+  `src/system/kernel/condition_variable.cpp`):
+  - An entry added before the wait catches a notify that comes in between: `Wait` then
+    returns at once (`:187-191`). The layer's `ww_mutex` already relies on that (§3.7).
+  - `NotifyAll` takes only spinlocks with interrupts disabled (`:364-377`), so it may be
+    called from an interrupt handler. A handler doesn't switch threads in the middle: the
+    switch waits for its end (`scheduler.cpp:500-507`).
+  - `Wait` takes `B_CAN_INTERRUPT` (any unblocked signal) or `B_KILL_CAN_INTERRUPT`
+    (`SIGKILL` and `SIGKILLTHR`, `ksignal.h:33-34`), and `B_RELATIVE_TIMEOUT`, in µs
+    (`:179-203`; `thread.cpp:3136-3171`).
+  - The signal check is made under the scheduler lock before the thread blocks
+    (`thread_block_locked`, `thread.cpp:3082-3092`; `thread_is_interrupted`,
+    `thread.h:194-201`). A signal sent later interrupts the wait (`signal.cpp:1524-1533`; kills,
+    `:1460-1467`).
+    So no signal is missed between the check and the sleep.
+  - `Wait` panics with interrupts disabled on a KDEBUG kernel (`:167-172`).
+- **RenkuOS's own compatibility layer builds its sleeps this way.** FreeBSD's `msleep`,
+  `wakeup` and `cv_*` are `ConditionVariable` and `ConditionVariableEntry`
+  (`src/libs/compat/freebsd_network/synch.cpp:17-41`, `condvar.cpp:19-66`). The C struct
+  holds the object as sized storage, checked with `static_assert` (`condvar.cpp:15`,
+  `compat/sys/condvar.h:16-22`). The layer's bridge already does the same (§3.7).
+- **The thread blocking API, `thread_prepare_to_block` and `thread_block`, is not usable
+  for `set_current_state`.** "In between these two steps no functionality that uses the
+  thread blocking API for this thread shall be used" (`thread.h:240-242`). Linux code may
+  lock a mutex between `set_current_state` and `schedule`, so the RenkuOS block may begin
+  only inside the layer's `schedule`.
+- **Signals:**
+  - A program's thread gets signals pending in its own set or its team's
+    (`Thread::AllPendingSignals`, `thread_types.h:782-785`).
+  - A kernel thread never has one pending: a signal only wakes it (`signal.cpp:1430-1434`).
+  - An ignored signal is still added to the pending set until the thread leaves the kernel
+    (`:1436-1439`), so an interruptible wait can end early for it. RenkuOS's own
+    interruptible waits end the same way.
+- **An interrupted ioctl is restarted, as Linux restarts `-ERESTARTSYS`.** `_user_ioctl`
+  returns through `SyscallRestartWrapper` (`src/system/kernel/fs/fd.cpp:965-967`), which marks
+  `B_INTERRUPTED` for restart (`headers/private/kernel/syscall_restart.h:80-90`). The restart
+  is kept when no handler runs (`signal.cpp:1305-1316`) or the handler has `SA_RESTART`
+  (`:1264-1267`); otherwise the program sees `EINTR`, which is `B_INTERRUPTED`
+  (`headers/os/support/Errors.h:203`). libdrm retries on `EINTR` (`libdrm-2.4.134/xf86drm.c:695-697`).
+- **Preemption, per thread:** `Thread::preemption_disabled`
+  (`headers/private/kernel/thread_types.h:430-433`, commit `75322b3c`, an ancestor of the
+  pin; the test machine runs the pin's commit, M0-shared-core.md:75, :788). While it is above 0, the scheduler doesn't
+  preempt the thread, and a reschedule asked for meanwhile stays pending
+  (`scheduler/scheduler.cpp:514-518`). A thread that blocks anyway is switched out, and the
+  scheduler logs it (`:519-527`). RenkuOS's NVMM driver uses it like this: it counts up,
+  then a full barrier, and on the way down a full barrier, then
+  `scheduler_reschedule_if_necessary` at 0 (`src/add-ons/kernel/drivers/nvmm/nvmm_haiku.cpp:193-223`).
+  That function does nothing with interrupts disabled (`kscheduler.h:118-136`).
+- `thread_yield` (`thread.h:89`).
+
+**The design:**
+- **Linux's wait code, unchanged.** `wait.h`, `swait.h` and `completion.h` are taken whole.
+  `kernel/sched/wait.c`, `swait.c` and `completion.c` come in as marked blocks, like
+  `scatterlist.c` (§3.14). Their licences are GPL-2.0-only (`wait.c`) and GPL-2.0, as for the blocks taken
+  before. A function
+  that needs something not designed yet is left out: `wait_woken` (kthreads, part 3),
+  `woken_wake_bit_function` (`wait_bit.h`) and `__wake_up_pollfree` (poll). A later caller
+  fails to link; it doesn't get a stand-in.
+- **Each task gets a wait lock and a condition variable** (the bridge's storage, checked
+  against the real types as in §3.7). The layer writes the four operations:
+  - **`try_to_wake_up(p, state, flags)`:** under `p`'s wait lock, if `p->__state & state`,
+    set `TASK_RUNNING` and notify `p`'s variable. Returns whether it did. The flags are
+    placement hints (`WF_SYNC`, `WF_CURRENT_CPU`) and are ignored. Linux's
+    `default_wake_function` check stays. Any context, the interrupt handler too.
+    `wake_up_process` and `wake_up_state` are Linux's one-line callers.
+  - **`schedule_timeout(t)`**, and `schedule` as `schedule_timeout(MAX_SCHEDULE_TIMEOUT)`:
+    1. Linux's limits first: `MAX_SCHEDULE_TIMEOUT`, and the negative-value message
+       (`sleep_timeout.c:66-91`).
+    2. Under the wait lock: if the task is running, don't sleep. Else, if
+       `signal_pending_state` holds, set it running and don't sleep. Else, add an entry
+       to the task's variable.
+    3. Drop the lock and wait: `B_CAN_INTERRUPT` for `TASK_INTERRUPTIBLE`,
+       `B_KILL_CAN_INTERRUPT` for `TASK_WAKEKILL`, neither otherwise. The timeout is
+       `t` jiffies in µs, or none for `MAX_SCHEDULE_TIMEOUT`, or none when `t` × 1000 µs
+       would pass `INT64_MAX`.
+    4. Set the task running. Return `expire - jiffies`, never below 0, Linux's arithmetic
+       (`:93`, `:106-108`).
+
+    A wake before step 2 is seen there; one after it ends the wait. A signal before the
+    wait is seen by step 2 or by RenkuOS's own check before blocking. The entry is the
+    thread's own, and nothing else notifies the variable. A mutex taken between
+    `set_current_state` and `schedule` waits on its own RenkuOS object, so it can't take the
+    task's wake: if the wake comes then, the task is left running, and `schedule` returns.
+  - **`signal_pending(p)`** for `current` asks RenkuOS whether a wait with `B_CAN_INTERRUPT`
+    would be interrupted (`thread_is_interrupted`, under the scheduler lock as
+    `thread.h:183` asks). **`__fatal_signal_pending`** asks the same with
+    `B_KILL_CAN_INTERRUPT`. `signal_pending_state` and `fatal_signal_pending` are Linux's
+    (`sched/signal.h:399-417`, marked). For a task other than `current` it warns once and
+    answers "pending", which ends a wait rather than lengthening it. Every caller found
+    passes `current`.
+- **A sleep where sleeping isn't allowed** (interrupts disabled, which an interrupt handler
+  and a held layer spinlock both mean; preemption disabled; or no task of the thread's own,
+  §3.16.1) warns once per call site, as the sleeps in §3.15 do. It then busy-waits until the
+  task is running, a signal its state allows is pending, or one jiffy has passed, whichever
+  comes first. Then it returns as a spurious wake. The callers loop, so the code works,
+  slowly; the machine stays up, and the warning names the caller.
+- **`-ERESTARTSYS` is kept inside the layer.** The device hooks (group 6) turn it and
+  `-EINTR` into `B_INTERRUPTED`, which `_user_ioctl` restarts as Linux does.
+- **`preempt_disable`/`preempt_enable`** use the thread's `preemption_disabled`, as NVMM
+  does: count, then barrier; barrier, then count down, with the deferred reschedule at 0.
+  `preemptible()` is "count 0 and interrupts enabled".
+  - Interrupts disabled would also stop preemption, but for the whole of DC's floating-point
+    sections, which Linux runs with hardware interrupts enabled.
+  - Pinning alone (`thread_pin_to_current_cpu`) stops migration, but another thread could
+    still run in between, which breaks `dc_fpu.c`'s per-CPU depth.
+- **"May this thread block?"** is one test for the whole layer: interrupts enabled and
+  preemption not disabled. *Amends* §3.13, §3.14 and §3.15, which test only
+  `irqs_disabled()`. A `kmalloc`, `kfree` or sleep with preemption disabled now takes the
+  path for interrupts disabled, because a thread that blocks there is switched out anyway
+  (`scheduler.cpp:519-527`), and `dc_fpu.c`'s count would then belong to the wrong CPU.
+- **`in_interrupt()`** is the layer's interrupt mark (§3.16.1, `renku_irq_enter`): the
+  layer has no soft interrupts. `in_task()` is its opposite. `in_atomic()` is "may not
+  block" from the test above.
+- **`cond_resched`** returns 0, as Linux's preemptible build does (`sched.h:2168-2172`):
+  RenkuOS preempts kernel threads (`PREEMPT_VOLUNTARY_BUILD` row, §3.11).
+  **`yield`** is Linux's two lines over `thread_yield`. **`io_schedule_timeout`** is
+  `schedule_timeout` without the accounting. `might_sleep` stays as §3.11 left it.
+
+**What a hostile program could do:**
+- **Make its own threads wait, and only those.** Its timeouts reach `schedule_timeout`
+  through Linux's own conversions, which clamp: for example `drm_timeout_abs_to_jiffies`
+  stops at `MAX_SCHEDULE_TIMEOUT - 1` (`drm_syncobj.c:1203-1226`). The µs conversion
+  saturates, so no timeout wraps into a short or negative one.
+- **Interrupt its own waits with signals:** the ioctl ends with `-ERESTARTSYS`, after
+  Linux's cleanup, and is restarted. It loops only itself.
+- **Name a task: it can't.** Tasks are kernel objects reached through the driver's own
+  structures, never by an id from the program. A wake reaches a task only through a wait
+  entry the waiter made. A task kept by `get_task_struct` after its thread has left the
+  layer still holds its variable, with no entry on it, so a late wake does nothing.
+- **Hang a wait without a timeout on a GPU that never answers.** An uninterruptible wait,
+  `wait_event` or `wait_for_completion`, can't be killed, as on Linux. The program's thread
+  then stays in the driver until the GPU scheduler's timeout resets the job. This is
+  Linux's behaviour, kept; it isn't made worse.
+- **Make the driver hold preemption off longer:** only through work the driver does under
+  it, as on Linux, for example DC's mode checks for a program that is DRM master.
+
+**Tests (host):**
+- wait queues: wake one exclusive waiter, wake all, `wake_up_interruptible` leaving an
+  uninterruptible waiter asleep, `wait_event_timeout`'s three return values,
+  `wait_event_interruptible_locked`;
+- no missed wake: threads waiting and waking in many rounds, each round finishing, with a
+  watchdog that fails instead of hanging;
+- completions: before and after the wait, counted, `complete_all`, `reinit_completion`,
+  `try_wait_for_completion`, timeouts;
+- `schedule_timeout`: running (no sleep), negative (message, 0), `MAX_SCHEDULE_TIMEOUT`,
+  past `INT64_MAX` µs (no timeout), the remaining time;
+- signals: interruptible ends at once with `-ERESTARTSYS`, killable only for a kill, and
+  uninterruptible for neither; a signal during the wait ends it;
+- a wake from the harness's interrupt context;
+- sleeping where it isn't allowed: one warning per site, no RenkuOS wait, a return within
+  one jiffy;
+- `preempt_disable` nesting, the reschedule at the outermost `preempt_enable`, and
+  `kmalloc` taking the reserve inside;
+- the `drm_syncobj` pattern: `current` stored, woken by `wake_up_process` from another
+  thread;
+- planted bugs (`tests/host/mutations.tsv`).
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -2240,6 +2476,11 @@ Linux's own build.
   against `:127`). Read, not run; the design doesn't use them. To raise with RenkuOS.
 - **That every place RenkuOS calls the layer goes through `renku_enter`** (§3.16.1) is
   checked by the warning outside an entry, at run time. A path never run is not checked.
+- **How long DC's floating-point sections keep preemption off on RenkuOS** (§3.16.2): Linux
+  runs them so too, but their length on this card is to be measured on the hardware.
+- **That the scheduler's log line for a thread blocking with preemption disabled**
+  (`scheduler.cpp:519-527`) **never appears** in a driver run is to be read from the syslog
+  on the hardware; the layer's own check should make it impossible.
 
 ## Licences of the sources drawn on
 
@@ -2259,6 +2500,8 @@ Linux's own build.
   `lib/errname.c`, `lib/hexdump.c` and `lib/hweight.c` GPL-2.0 (§3.10, §3.11); and
   `lib/vsprintf.c` and `lib/string_helpers.c` GPL-2.0-only, the formatter adapted from them
   (§3.10).
+  `kernel/sched/wait.c` GPL-2.0-only, `kernel/sched/swait.c` and `completion.c` GPL-2.0, as
+  marked blocks (§3.16.2).
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
