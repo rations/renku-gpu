@@ -819,6 +819,17 @@ groups, in the order they are designed, each needing those before it:
 
 **Tests (host):** §9, the lists.
 
+**`kgdb.h`** (2026-12-07), which stopped 537 files on the VM, all through DC's
+`os_types.h:31`. The ported code reads only `in_dbg_master()` (`drm_util.h:64`);
+`kgdb_breakpoint()` is used only under options that are off (`DEBUG_KERNEL_DC`,
+`os_types.h:75-79`; `KGDB`, `spl_debug.h:8-13`). Linux's header includes `kprobes.h`
+(`kgdb.h:17`), which brings `ftrace.h`, `objpool.h` and `rethook.h`. So the layer's
+`kgdb.h` has Linux's includes but that one, and its lines for `KGDB` off (`:350-354`) as
+a marked block. FreeBSD's LinuxKPI has an empty file
+(`freebsd-src-15.1.0/sys/compat/linuxkpi/dummy/include/linux/kgdb.h`); OpenBSD's defines
+`in_dbg_master` only (`openbsd-src/sys/dev/pci/drm/include/linux/kgdb.h`). The 554 display
+files on the host census then stop at `i2c.h`, the device model (group 5).
+
 ### 3.13 `kmalloc`, `kfree` and `vmalloc` (part 1 design)
 
 The ported code calls `kfree` 1,674 times, `kzalloc_obj` 940, and `kvfree`, `kcalloc`,
@@ -3046,10 +3057,15 @@ had one; `radix_tree_node_cachep` has (`radix-tree.c:1601-1604`).
 `scheduler.cpp:602-630`) stops scheduling on it, but it stays counted
 (`smp_get_num_cpus`) and can come back. So Linux's teardown at a CPU's death has no moment
 to run while the add-on is loaded. The layer takes Linux's `cpuhotplug.h` unchanged; its
-`__cpuhp_setup_state` (`cpuhotplug.h:249-251`) records the callbacks, runs the startup
-callback for each CPU when asked to (`invoke`), and refuses a multi-instance state, which
-no ported code asks for. At the layer's exit it runs each recorded teardown for each
-CPU, as if every CPU went away, so `radix_tree_cpu_dead` frees each CPU's preloaded nodes
+`__cpuhp_setup_state` (`cpuhotplug.h:249-251`) records the callbacks, with Linux's checks
+(`-EINVAL` for a state out of range or no name, `kernel/cpu.c:2250-2255`, `:2479-2480`;
+`-EBUSY` for a state taken, `:2314-2315`). It takes only the PREPARE section, whose
+callbacks Linux runs on a control CPU (`cpuhotplug.h:30-38`), as the layer's exit can.
+STARTING and ONLINE callbacks run on the hotplugged CPU itself; those states, the dynamic
+ones, multiple instances and running the startup callbacks at once (`invoke`) are
+refused with a warning: no ported code asks for any of them. At the layer's exit it runs
+each recorded teardown for each CPU, highest state first (`cpuhotplug.h:21-25`), as if
+every CPU went away, so `radix_tree_cpu_dead` frees each CPU's preloaded nodes
 (`radix-tree.c:1578-1592`) and the add-on leaves nothing behind. A disabled CPU keeps its
 preloads until then: at most `RADIX_TREE_PRELOAD_SIZE` nodes, 21 with 64-bit indices
 (`radix-tree.c:48`).
@@ -3085,6 +3101,48 @@ tags, gang lookup by tag, delete); the heap empty at exit, after RCU has freed t
 Planted bugs only for the safety rules: a per-CPU offset not applied (every CPU shares one
 copy), a preload not taken under the local lock, a constructor not run, a teardown not
 run at exit (a leak), a node freed without RCU.
+
+**As built** (2026-12-07):
+- **Linux's, unchanged:** `lib/xarray.c`, `lib/idr.c`, `lib/radix-tree.c` (built-in
+  objects); taken: `xarray.h`, `idr.h`, `radix-tree.h`, `lib/radix-tree.h`,
+  `percpu-defs.h`, `asm-generic/percpu.h`, `local_lock.h`, `local_lock_internal.h`,
+  `cpuhotplug.h`. The layer's own `percpu-defs.h`, which only declared, is gone.
+- **The layer's:** `asm/percpu.h`, `linux/percpu.h`, `smp.h`, `cpu.h` and `sched/mm.h`
+  (as designed); `layer/src/linux/percpu.c` (the copies, `renku_percpu_init`), `cpu.c`
+  (the hotplug states), `radix.c` (`renku_radix_tree_init` and `_exit`); the constructor,
+  `SLAB_PANIC` and `kmem_cache_alloc_lru` in `slab.c` and `slab.h`.
+- **Found while building:**
+  - **Two more lib functions sets.** The xarray and idr call `_find_next_bit` and the
+    other searches (`lib/find_bit.c`) and `__bitmap_clear` (`lib/bitmap.c`). Neither file
+    builds yet: `find_bit.c` includes `random.h` for `find_random_bit` (`:21`, `:290-310`),
+    and `bitmap.c` includes `device.h` (`:10`) for its device-managed bitmaps. Randomness
+    is a design of its own, and the device model is group 5. So
+    `layer/src/linux/bitsearch.c` holds `find_bit.c:23-288` and `bitmap.c:394-413` as
+    marked blocks, unchanged, until the whole files can come in.
+  - **`local_irq_disable` and `local_irq_enable`** were missing from the layer's
+    `irqflags.h`; `local_lock.h`'s guards use them (`:89-91`). They are RenkuOS's
+    `disable_interrupts` and `enable_interrupts` (`interrupts.h:57-61`; a bridge pair),
+    each an atomic section, as `local_irq_save` is. With them: Linux's `irq` and
+    `irqsave` guards (`irqflags.h:265-269`), its `cleanup.h` include (`:17`), and the raw
+    forms, which without `TRACE_IRQFLAGS` are the same (`:237-240`) and which
+    `asm-generic/percpu.h`'s `this_cpu` operations use (`:170-172`).
+  - **Include order:** Linux's `lockdep.h` includes `smp.h` and `asm/percpu.h` (`:14-15`),
+    and `local_lock_internal.h` relies on that. The layer's `lockdep.h` now does too.
+  - **A failed start left its hotplug state:** `radix_tree_init` records the state even
+    when the cache wasn't made (`radix-tree.c:1605-1607`), so a second start would get
+    `-EBUSY` and Linux's warning. `renku_radix_tree_init` forgets the states when it
+    fails.
+  - **The design's `invoke`** was changed to a refusal (point 4 above): running a
+    startup callback from the calling thread would be right only for the PREPARE section,
+    and nothing asks for it.
+  - **`test_slab`** expected §3.13's refusal of a constructor; it now expects one taken.
+  - **`xa_alloc_cyclic`** returns 0 when it wraps; only `__xa_alloc_cyclic` returns 1
+    (`xarray.h:968-974`, `:985`). The test had it wrong, not the layer.
+
+**Results** (2026-12-07): the host tests pass (§9, "Per-CPU variables…"), and the five new
+planted bugs are caught. On the VM the layer builds, both sides, and links with the
+per-CPU section and its bounds; the census rises to 25 files (§7). Nothing of this part
+has run on RenkuOS or the card.
 
 ## 4. The driver on RenkuOS
 
@@ -3259,6 +3317,18 @@ The stages, a choice of this design:
     949, drm 1 of 46). First missing headers: `kgdb.h` 537, `xarray.h` 148, `firmware.h`
     83, `module.h` 29, `pci.h` 27, `seq_file.h` 22, `dev_printk.h` 19. `seqlock.h` is no
     longer among them.
+  - *Rerun after `kgdb.h` and §3.17 (2026-12-07, the VM at hrev60072+1826):* every step
+    ok; the link 260,344 bytes, no undefined symbol. The per-CPU section is in it,
+    `renku_percpu`, 16 bytes (the radix tree's preloads), between `.data` and `.bss` in
+    the writable segment, with `__start_renku_percpu` and `__stop_renku_percpu` defined
+    (protected, so no dynamic relocation names them); *not yet seen loaded.* Census 25 of
+    1,063: amdgpu 11 of 949 (4 before `kgdb.h`), the builtin `lib/` files 13 of 17 (with
+    `xarray.c`, `idr.c`, `radix-tree.c`), drm 1 of 46. First missing headers: `i2c.h`
+    536 (the display files, after `kgdb.h`), `asm/ioctl.h` 168 (most of the files that
+    stopped at `xarray.h`), `firmware.h` 82, `module.h` 29, `pci.h` 28, `seq_file.h` 22,
+    `dev_printk.h` 20. Between VM builds, `tools/host-census.sh` runs the same census with
+    the host's GCC in seconds; its counts differ a little (554 for `i2c.h`), so the VM's
+    are the ones recorded.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -3909,6 +3979,44 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   no writer priority, so a test would only show the model); a reader stream long enough to
   reach `RWSEM_WAIT_TIMEOUT` (the handoff came sooner); real-time priorities; any of it on
   RenkuOS.
+- **Per-CPU variables, xarray, idr and the radix tree** (§3.17),
+  `tests/host/test_xarray.c`:
+  - per-CPU: CPUs 0 and 1 have distinct copies, both from the template's initial value,
+    neither the template, which stays as it was; `per_cpu` reads each; a 64-byte aligned
+    variable keeps its alignment on every CPU; under `preempt_disable`, `this_cpu_ptr` is
+    the holding CPU's and `this_cpu_write`/`this_cpu_inc` work; two threads with
+    preemption disabled at once hold different CPUs and see their own copies;
+  - `local_lock` keeps the thread on its CPU;
+  - constructor: run at each allocation, also after the object was changed and freed;
+    `__GFP_ZERO` with one warns once; `SLAB_PANIC`'s failure is `NULL` and a warning
+    naming the cache (failure path);
+  - hotplug: `CPUHP_OFFLINE` and no name `-EINVAL` silently, as Linux's; an ONLINE state,
+    `invoke`, a dynamic state refused with warnings; a state recorded, then `-EBUSY`;
+  - the radix tree's start with the cache's allocation failing: `-ENOMEM`; the next
+    start works, without a warning (failure path);
+  - xarray: store and load at 5 and 2^40, erase, marks and `xa_for_each_marked`,
+    `__xa_store` with `GFP_ATOMIC` under `xa_lock_irqsave`, `xa_for_each`, `xa_destroy`;
+    `xa_alloc` within a limit of three, `-EBUSY` when full, reuse after erase;
+    `xa_alloc_cyclic` in order and wrapping, `__xa_alloc_cyclic`'s 1 on a wrap;
+  - idr: `idr_alloc` from 1, `idr_find`, `idr_replace`, `-ENOSPC` when the range is
+    full, `idr_for_each`, `idr_remove`; 300 rounds of `idr_preload`, `spin_lock`,
+    `idr_alloc(GFP_NOWAIT)`, as `drm_gem.c:495-501`, with this CPU's preloads filled;
+    `idr_destroy`; ida: alloc, a range of one, full, free, `ida_destroy`;
+  - radix tree: insert at four indices up to 2^30, `-EEXIST`, tags, gang lookup by tag,
+    tag clear, lookup, delete, empty;
+  - exit: RCU ends, each hotplug teardown ran once for every CPU, the cache destroyed,
+    the per-CPU copies freed; the heap empty.
+
+  **Result, 2026-12-07, on the desktop host:** 107 checks, 0 failures, in three runs; all
+  seventeen host tests pass, three times. Five new rows, all caught: a per-CPU offset
+  not applied, the per-CPU copies never freed, a constructor not run, a teardown not run
+  at exit, a failed start keeping its hotplug state. The full table (193 rows) was not
+  rerun.
+
+  *Not run:* a preload taken outside the local lock, and a node freed without RCU: both
+  would be changes to Linux's own files, and a use after free needs a reader racing the
+  free, which the host can't make reliably; a disabled CPU; the atomic reserve drained
+  by handle allocations (§3.17, threats); any of it on RenkuOS.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -4082,6 +4190,13 @@ this in M1.
   compiler changes, the row has to follow; nothing checks it yet.
 - **A block marked short** (§3.16.5): `check-linux-blocks.py` compares the lines a block
   names, so a block that ends a line early passes it. Twice now the compiler caught it.
+- **The per-CPU section on RenkuOS** (§3.17): that RenkuOS's loader relocates the
+  section's bounds in the add-on, and that the copies work there. The VM's link is the
+  only check so far (§7).
+- **The atomic reserve and handles** (§3.17): how far a program making handles in a loop
+  lowers the reserve that interrupt-time allocations share; to measure at bring-up.
+- **`lib/find_bit.c` and `lib/bitmap.c`** (§3.17) are in as blocks only; the whole files
+  wait for `random.h` and `device.h`.
 
 ## Licences of the sources drawn on
 
@@ -4106,6 +4221,10 @@ this in M1.
   `kernel/locking/rwsem.c` GPL-2.0, as marked blocks; `lib/ratelimit.c` GPL-2.0-only,
   unchanged; and as marked blocks, `kernel/sched/core.c`'s wake queue and
   `kernel/printk/printk.c`'s `__printk_ratelimit`, both GPL-2.0-only (§3.16.5).
+  `lib/xarray.c` GPL-2.0+, `lib/idr.c` GPL-2.0-only, `lib/radix-tree.c`
+  GPL-2.0-or-later, unchanged; `lib/find_bit.c` GPL-2.0-or-later and `lib/bitmap.c`
+  GPL-2.0-only, as marked blocks; the marked lines of `kgdb.h`, `smp.h`, `irqflags.h` and
+  `sched/mm.h`, GPL-2.0 (§3.12, §3.17).
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
