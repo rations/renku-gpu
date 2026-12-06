@@ -166,8 +166,8 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | wait queues, completions, `schedule_timeout`, signals | Linux's `wait.c`, `swait.c` and `completion.c`; a `ConditionVariable` per task; RenkuOS's signal check | §3.16.2 |
 | `preempt_disable` | the thread's `preemption_disabled`, as NVMM uses it | §3.16.2 |
 | `jiffies`, ktime, delays, sleeps | `system_time_nsecs()`, `snooze`; `jiffies` computed when read | §3.15 |
-| timers, hrtimers | a layer thread and timed waits, not `add_timer`'s interrupt-context hooks | §3.15; group 4 |
-| workqueues, delayed work, kthreads | kernel threads (`spawn_kernel_thread`) and condition variables | R4 §5; OpenBSD's structure |
+| timers, hrtimers | one layer thread at `B_REAL_TIME_PRIORITY`, waiting with absolute timeouts; callbacks with preemption disabled (and interrupts, for irq-safe and hard ones), not `add_timer`'s interrupt-context hooks | §3.15; §3.16.3 |
+| workqueues, delayed work, kthreads | kthreads on `spawn_kernel_thread`, joined with `wait_for_thread`; Linux's kthread worker; the layer's own workqueues after `workqueue.c`, all as unbound queues | §3.16.3 |
 | `current`, pids, the program | a task per thread made at the layer's entry points; one leader per team, gone on the "teams" service's `TEAM_REMOVED` | §3.16.1 |
 | interrupts | one MSI vector (`configure_msi`, `install_io_interrupt_handler`) | R4 §1, §5; R3 §2.4 |
 | PCI config space, BARs, bus mastering | the PCI module | R4 §1 |
@@ -1348,7 +1348,8 @@ as on Linux.
 Group 4 is designed in parts, each before its code:
 1. task identity: `current`, pids, the program (below);
 2. waits: wait queues, completions, `schedule_timeout`, signals;
-3. the layer's threads: workqueues, kthreads, timers and hrtimers, as one design;
+3. the layer's threads: workqueues, kthreads, timers and hrtimers, as one design, built in
+   two steps: kthreads and timers, then (after RCU) workqueues and hrtimers (§3.16.3);
 4. RCU;
 5. rw semaphores and seqlocks.
 
@@ -1776,7 +1777,8 @@ Group 4 is designed in parts, each before its code:
   `kernel/sched/wait.c`, `swait.c` and `completion.c` come in as marked blocks, like
   `scatterlist.c` (§3.14). Their licences are GPL-2.0-only (`wait.c`) and GPL-2.0, as for the blocks taken
   before. A function
-  that needs something not designed yet is left out: `wait_woken` (kthreads, part 3),
+  that needs something not designed yet is left out: `wait_woken` (kthreads, part 3; part 3
+  then found no ported caller, §3.16.3),
   `woken_wake_bit_function` (`wait_bit.h`) and `__wake_up_pollfree` (poll). A later caller
   fails to link; it doesn't get a stand-in.
 - **Each task gets a wait lock and a condition variable** (the bridge's storage, checked
@@ -1884,7 +1886,8 @@ Group 4 is designed in parts, each before its code:
     (`config/taken-headers.tsv`);
   - `layer/src/linux/wait.c` holds `kernel/sched/wait.c:10-227` and `:236-411`. It leaves
     out `__wake_up_pollfree` (`:229-234`, for epoll, which RenkuOS hasn't got), and
-    `wait_woken` with its two wake functions, which come with kthreads (part 3);
+    `wait_woken` with its two wake functions, which were to come with kthreads (part 3),
+    but no ported code calls them (§3.16.3);
   - `swait.c` holds `kernel/sched/swait.c:7-145`, and `completion.c` holds
     `kernel/sched/completion.c:21-358`;
   - `layer/src/linux/sched_internal.h` holds the `WF_` flags (`kernel/sched/sched.h:2525-2533`)
@@ -1928,6 +1931,356 @@ Group 4 is designed in parts, each before its code:
     `sched.h:2177-2180`. The checker had passed it, because the lines it held matched.
     `check-linux-blocks.py` now reports a block whose last line continues (ends in a
     backslash) as cut short.
+
+#### 3.16.3 The layer's threads: kthreads, timers, workqueues and hrtimers
+
+**What the ported code asks** (the imported files, 2026-12-06; calls, not mentions; every file
+named is compiled, `objects.tsv`):
+- **Workqueues,** the most used:
+  - `INIT_WORK` 52, `INIT_DELAYED_WORK` 32, `INIT_WORK_ONSTACK` 2 (`drm_framebuffer.c:464`,
+    `:819`), `DECLARE_WORK` 1 (`drm_client_sysrq.c:30`);
+  - `schedule_work` 37, `schedule_delayed_work` 47, `queue_work` 26, `queue_delayed_work` 5,
+    `mod_delayed_work` 10;
+  - `cancel_work` 5, `cancel_work_sync` 12, `cancel_delayed_work` 16,
+    `cancel_delayed_work_sync` 75, `disable_delayed_work_sync` 4 and `enable_delayed_work` 2
+    (`amdgpu_dm_ism.c:568-629`, `cec-adap.c:996`);
+  - `flush_work` 23, `flush_delayed_work` 9, `flush_workqueue` 3, `drain_workqueue` 2
+    (`amdgpu_device.c:4279`, `ttm_device.c:260`);
+  - `work_pending` (`gfx_v8_0.c:6659`), `delayed_work_pending` (`amdgpu_dm_irq.c:1424`),
+    `work_busy` (`amdgpu_dev_coredump.c:558`), `current_work` (`drm_probe_helper.c:880`).
+- **The queues it makes:**
+  - ordered: the GPU scheduler's, one per scheduler, `WQ_MEM_RECLAIM`
+    (`sched_main.c:1087-1089`); `create_singlethread_workqueue` 5 (`amdgpu_reset.c:289`;
+    `amdgpu_dm.c:729`, `:752`, `:764`; `amdgpu_dm_irq.c:1221`); `drm_dp_mst_wq`
+    (`drm_dp_mst_topology.c:5756`);
+  - unbound: `ttm`, `WQ_MEM_RECLAIM | WQ_HIGHPRI | WQ_UNBOUND`, at most 16 active
+    (`ttm_device.c:220-221`); DC's `amdgpu_dm_irq` (`WQ_HIGHPRI`) and `amdgpu_dm_vmin_vmax`
+    (`amdgpu_dm_irq.c:401-407`);
+  - the system ones: `system_percpu_wq` (through `schedule_work`, and
+    `drm_self_refresh_helper.c:221`, `drm_probe_helper.c:629`, `amdgpu_dm_irq.c:1416`, and the
+    GPU scheduler's timeouts, `sched_main.c:1110`), `system_dfl_wq` 12 (for example
+    `amdgpu_irq.c:548`, `drm_atomic_helper.c:2316`), `system_long_wq` 5
+    (`drm_dp_mst_topology.c`, `drm_writeback.c:576`).
+  - No call names a CPU: `queue_work_on`, `schedule_work_on` and `queue_delayed_work_on` are
+    reached only through `workqueue.h`'s inlines, with `WORK_CPU_UNBOUND`.
+- **Kthreads:** `kthread_run`, `kthread_should_stop` and `kthread_stop` in RAS
+  (`ras_process.c:202-270`) and CEC (`cec-core.c:299-314`, `:431-433`; `cec-adap.c:493-607`,
+  `:1654`).
+- **A kthread worker per CRTC:** `kthread_run_worker` then `sched_set_fifo`
+  (`drm_vblank_work.c:282-290`); `kthread_queue_work`, `kthread_flush_work`,
+  `kthread_cancel_work_sync`, `kthread_flush_worker` (`:62-255`); `kthread_destroy_worker`
+  (`drm_internal.h:128`).
+- **Timers,** in three places (§3.15): `timer_setup`, `mod_timer`, `timer_delete`,
+  `timer_delete_sync`, `timer_pending` (`drm_vblank.c:533-1281`, `amdgpu_fence.c:192-894`,
+  `amdgpu_ring_mux.c:127-170`). Every `delayed_work` holds one too (`workqueue.h:114-121`).
+- **One hrtimer:** DRM's vblank timer (`drm_vblank.c:2180-2280`, reached from
+  `drm_vblank_helper.c:129`, `:145`): `hrtimer_setup` with `CLOCK_MONOTONIC` and
+  `HRTIMER_MODE_REL`, `hrtimer_start`, `hrtimer_forward_now`, `hrtimer_active`,
+  `hrtimer_try_to_cancel`, `hrtimer_cancel`.
+- **Not asked for:** `wait_woken` and `woken_wake_function` are only declared
+  (`wait.h:1229-1230`). §3.16.2 said they would come with kthreads: no ported code calls
+  them, so they stay out.
+
+**Linux's rules** (`linux-7.3`):
+- **Kthreads** (`kernel/kthread.c`):
+  - `kthread_create_on_node` makes a thread that waits, uninterruptibly, for its first
+    `wake_up_process` before calling `threadfn` (`:380-439`). `kthread_run` wakes it at once
+    (`kthread.h:69`). It returns the task or `ERR_PTR(-ENOMEM)`/`ERR_PTR(-EINTR)`
+    (`:548`).
+  - `kthread_stop` takes a task reference, sets `KTHREAD_SHOULD_STOP`, sets
+    `TIF_NOTIFY_SIGNAL`, wakes the thread and waits for its `exited` completion. It returns
+    `threadfn`'s result, or `-EINTR` if the thread was never woken, in which case `threadfn`
+    never runs (`:733-766`, `:431-438`). `TIF_NOTIFY_SIGNAL` makes `signal_pending` true
+    (`include/linux/sched/signal.h:387-396`), so the thread's interruptible waits end.
+  - A thread that returns on its own is freed at its last reference: "If threadfn() may
+    call kthread_exit() itself, the caller must ensure task_struct can't go away"
+    (`:741-742`). CEC's configuration thread clears its pointer under its lock before
+    returning (`cec-adap.c:1616`, `:1630`), so it is never stopped after.
+  - `sched_set_fifo` gives `SCHED_FIFO` at `MAX_RT_PRIO / 2`, the middle of the real-time
+    range (`kernel/sched/syscalls.c:812-816`; `include/linux/sched/prio.h:16`).
+  - The kthread worker (`:958-1608`) is plain code over a raw spinlock, lists,
+    `wake_up_process`, completions and timers: a loop that runs one work at a time
+    (`kthread_worker_fn`, `:985-1045`), flushes by queueing a completion behind the work
+    (`:1334-1363`), and cancels with a `canceling` count that blocks queueing meanwhile
+    (`:1373-1391`, `:1490-1525`).
+- **Timers** (`kernel/time/timer.c`):
+  - `timer_pending` is `workqueue.h`'s and `timer.h`'s inline test of `timer->entry`
+    (`timer.h:145-148`). A pending timer is linked there; removal sets `entry.pprev` to NULL
+    (`detach_timer`, `:885-895`).
+  - `mod_timer` returns 1 if the timer was pending, 0 if not (`:1166-1196`); a timer whose
+    `function` is NULL (shut down) is never armed again (`:1057-1058`, `:1091-1092`). `add_timer` warns
+    if it is pending (`:1245-1250`).
+  - `timer_delete` returns whether it was pending and doesn't wait (`:1360-1407`).
+    `timer_delete_sync` also waits, by spinning, for a running callback
+    (`:1591-1630`, `:1451-1470`), and warns in a hard interrupt unless the timer is
+    `TIMER_IRQSAFE` (`:1611`). `timer_shutdown(_sync)` also sets `function` to NULL.
+  - **Callbacks run in soft-interrupt context:** with interrupts enabled, or with them
+    still disabled for a `TIMER_IRQSAFE` timer (`expire_timers`, `:1766-1805`). The base
+    marks the timer running for `timer_delete_sync` (`:1781`). A callback may free its
+    timer (`:1729-1735`). A changed preemption count is warned about and repaired
+    (`call_timer_fn`, `:1754-1763`).
+  - A timer fires at a tick at or after `expires`, late by up to its wheel level's
+    granularity (`:64-81`). One past the wheel's range, about 41 days at `HZ` 1000, is
+    expired at the range's end (`:93-97`, `:104`).
+- **Workqueues** (`kernel/workqueue.c`, `Documentation/core-api/workqueue.rst`):
+  - **The work word.** `work->data` holds `PENDING` and, while queued, a pointer to the
+    queue with a flush colour; off queue, the disable count and the last pool
+    (`workqueue.h:26-108`). `work_pending` reads `PENDING` inline (`:356-357`).
+  - **Queueing** succeeds only if it sets `PENDING` and the work isn't disabled
+    (`queue_work_on`, `:2491-2507`). It is done with interrupts disabled (`:2339-2344`). A
+    queue being drained or destroyed takes only work queued from its own work items, and
+    warns for anything else (`:2351-2366`).
+  - **A delayed work** queues at once for a delay of 0, "for both optimization and
+    correctness" (`:2607-2619`); otherwise it arms its timer, which is `TIMER_IRQSAFE`
+    (`workqueue.h:318-324`) and whose callback queues the work (`:2591-2597`).
+  - **Cancel** takes `PENDING` from any state: from the timer by `timer_delete`, from a
+    list under the pool lock, or by busy-retrying while another CPU is between the two
+    (`try_to_grab_pending`, `:2136-2223`). The retry is short only because the timer is
+    irq-safe and callers keep interrupts disabled (`:2125-2131`). The `_sync` forms then
+    wait for a running instance, with the work disabled meanwhile (`:4552-4574`).
+    `disable_work` counts up to 65535 and `enable_work` back down; a disabled work isn't
+    queued (`:4515-4531`, `:4658-4707`).
+  - **Flush** inserts a barrier work right behind the work, or at the head of the list of
+    the worker running it, and waits for its completion (`:3964-4015`, `:4346-4453`).
+    `flush_workqueue` waits for everything queued before the call, "not livelocked by new
+    incoming ones" (`:4134-4139`). `drain_workqueue` flushes until the queue is empty,
+    warning after 10, then each 100, tries (`:4302-4343`).
+  - **Running a work:** the worker records the work and its function, clears `PENDING`,
+    then calls the function, which may requeue or free the work (`:3285-3454`,
+    `:3296-3302`). A work is never run by two workers at once, system-wide, while it keeps
+    its function and queue (`workqueue.rst:772-786`): a worker that picks one already
+    running elsewhere hands it to that worker (`find_worker_executing_work`, `:1129-1141`,
+    matching work and function).
+  - **Concurrency:** up to `max_active` items of a queue run at once, 1024 by default, at
+    most 2048 (`workqueue.h:418-429`; `:5770-5778`). An ordered queue runs one at a time in
+    queue order (`workqueue.rst:265-269`; `alloc_ordered_workqueue`, `workqueue.h:597-598`).
+    Work items of one queue may block on each other: "when the last running worker goes
+    to sleep, it immediately schedules a new worker" (`workqueue.rst:123-134`).
+  - **Workers are made by workers.** Before running work, a worker makes sure the pool
+    keeps an idle one, creating it if needed (`worker_thread`, `:3505-3577`;
+    `may_start_working`, `:958-961`; `maybe_create_worker`, `:3165-3195`). On failure it
+    retries each second (`CREATE_COOLDOWN`, `:119`) and, after 10 ms and then each 100 ms
+    (`MAYDAY_INITIAL_TIMEOUT`, `MAYDAY_INTERVAL`, `:115-118`), hands the waiting work of
+    each `WQ_MEM_RECLAIM` queue to that queue's own rescuer thread, made with the queue
+    (`init_rescuer`, `:5784-5825`; `rescuer_thread`, `:3656-3754`). Idle workers beyond two,
+    and beyond a quarter of the busy ones, exit after five minutes (`:112-113`, `:976-983`).
+  - `WQ_HIGHPRI` workers run at nice −20 (`HIGHPRI_NICE_LEVEL`, `:128`). The system queues
+    are made at boot: `system_percpu_wq` (per CPU, 1024), `system_long_wq` (per CPU),
+    `system_dfl_wq` (unbound, 2048) (`:8224-8240`).
+  - `destroy_workqueue` drains, stops the rescuer, and refuses to free a queue still busy
+    (`:6138-6210`). It doesn't cancel delayed work whose timer is still armed
+    (`:6127-6136`).
+- **Hrtimers** (`kernel/time/hrtimer.c`):
+  - Without `HRTIMER_MODE_SOFT` a callback runs in hard-interrupt context, interrupts
+    disabled (`__hrtimer_setup`, `:1908-1948`; `__run_hrtimer`, `:2032-2103`). A relative
+    `CLOCK_REALTIME` timer becomes `CLOCK_MONOTONIC` (`:1929-1934`).
+  - `HRTIMER_RESTART` requeues it at its (forwarded) expiry (`:2089-2090`).
+    `hrtimer_forward` returns the overruns and moves the expiry past `now`, by at least
+    `hrtimer_resolution` (`:1088-1120`).
+  - `hrtimer_active` is true while queued or running (`:1997-2012`).
+    `hrtimer_try_to_cancel` returns 0 (inactive), 1 (dequeued) or −1 (callback running)
+    (`:1645-1672`); `hrtimer_cancel` retries with `cpu_relax` (`:1779-1790`,
+    `hrtimer.h:176-179`).
+  - DRM's vblank timer relies on this: it spins `while (hrtimer_active)
+    hrtimer_try_to_cancel` (`drm_vblank.c:2238-2239`), and its cancel doesn't wait, to
+    avoid a lock cycle (`:2267-2278`).
+- **Freezing:** `kthread_worker_fn` calls `try_to_freeze` (`kthread.c:1042`). `FREEZER` is
+  `PM_SLEEP || CGROUP_FREEZER` (`kernel/Kconfig.freezer:2-3`). The port has `PM` and
+  `SUSPEND` off (`port-config.tsv`), so `FREEZER` is off too, and `freezer.h` gives its stubs
+  (`include/linux/freezer.h:78-92`).
+
+**What RenkuOS offers** (`renkuos-source` ba6f37a4):
+- **Kernel threads:** `spawn_kernel_thread(function, name, priority, arg)`
+  (`headers/os/drivers/KernelExport.h:180`) makes a suspended thread in the kernel team;
+  `resume_thread` starts it (`src/system/kernel/thread.cpp:3601-3614`). The function runs from
+  `common_thread_entry`, the kernel's own code, which ends the thread when it returns
+  (`:819-834`). So once the layer's entry function has returned, no add-on code is left
+  on that thread.
+- **Joining:** `wait_for_thread` waits on the thread's exit semaphore; if the thread is
+  already gone it looks for a death entry in the caller's team, else returns
+  `B_BAD_THREAD_ID` (`:2684-2781`). RenkuOS's own compat code ends its threads this way
+  before unloading: the FreeBSD callout thread (`src/libs/compat/freebsd_network/callout.cpp:152-161`)
+  and taskqueue threads (`taskqueue.c`, `taskqueue_terminate`).
+- **The whole system has at most 4096 threads** (`thread.cpp:85`, `:1145-1160`).
+- **Priorities** (`headers/os/kernel/OS.h:325-339`): normal 10, urgent display 20, and the
+  real-time band from `B_REAL_TIME_DISPLAY_PRIORITY` (100) to `B_REAL_TIME_PRIORITY` (120).
+  A real-time thread keeps its priority, with no penalty
+  (`scheduler/scheduler_thread.h:159-161`, `:203`; `scheduler_thread.cpp:303-304`).
+- **RenkuOS's own ports run these things on threads:**
+  - FreeBSD callouts: one thread, `B_DISPLAY_PRIORITY`, waiting with an absolute timeout
+    for the earliest callout, and woken when an earlier one is added (`callout.cpp:56-114`,
+    `:241-275`). It keeps its list under a mutex, so it can't be armed from an interrupt
+    handler, as Linux's timers are.
+  - FreeBSD's software-interrupt and fast taskqueues: threads at `B_REAL_TIME_PRIORITY`
+    (`taskqueue.c`, `init_taskqueues`).
+- **Absolute timeouts:** `ConditionVariableEntry::Wait` passes `B_ABSOLUTE_TIMEOUT` on to
+  `thread_block_with_timeout`, in `system_time()` µs (`condition_variable.cpp:200-201`;
+  `thread.cpp:3112-3175`), the clock `jiffies` is computed from (§3.15).
+- **A notify doesn't reschedule.** `NotifyAll` unblocks the waiter
+  (`condition_variable.cpp:383-431`). The scheduler then sends another CPU an interrupt, but
+  for the current CPU it only sets `invoke_scheduler` (`scheduler/scheduler.cpp:130-139`),
+  which is acted on at interrupt exit (`arch/x86/arch_int.cpp:276`) or by
+  `scheduler_reschedule_if_necessary`. That does nothing with interrupts disabled
+  (`kscheduler.h:118-136`). `release_sem` calls it unless told not to (`sem.cpp:972-978`), and
+  the compat taskqueue explains why: otherwise "the woken worker only runs at the next
+  scheduling event, which on an idle system is the next (device) interrupt"
+  (`taskqueue.c`, `taskqueue_thread_enqueue`).
+- `set_thread_priority` (`thread.cpp:3538`).
+
+**The design:**
+- **Built in two steps,** because of the include graph:
+  - `kthread.h` includes `err.h` and `sched.h` only, and `timer.h` includes list, ktime and
+    debugobjects (`kthread.h:5-6`, `timer.h:5-10`). Neither reaches RCU, so **kthreads,
+    kthread workers and timers** come first.
+  - `workqueue.h` includes `rcupdate.h` (`workqueue.h:17`), and `hrtimer.h` includes
+    `rbtree.h` (`:20`), which includes it too (`rbtree.h:24`). `rcupdate.h` turns on
+    some 20 RCU options (`PREEMPT_RCU`, `TREE_RCU`, `TINY_RCU`, …), which are part 4's
+    decisions. So **workqueues and hrtimers** are built after RCU, on what this part builds.
+- **Kthreads: the layer's own, following `kthread.c`.**
+  - `kthread_create_on_node` (process context, may sleep) formats the name, makes the
+    task (a kernel leader, `PF_KTHREAD`, §3.16.1) in `TASK_UNINTERRUPTIBLE`, and a kthread
+    record (stop bit, `threadfn`, data, result, `exited` completion). It calls
+    `spawn_kernel_thread` at `B_NORMAL_PRIORITY`, as Linux's `SCHED_NORMAL` (`:409`). Then
+    it puts the task in the thread map under the new thread's id, as one entry
+    (§3.16.1), and resumes the thread. So the task is `current` from the thread's first
+    instruction, and the creator can wake or stop it at once. A failed spawn returns
+    `ERR_PTR(-ENOMEM)`, one of Linux's two documented results.
+  - The thread's entry function sleeps until woken (`schedule` while not running), then
+    runs `threadfn` unless the stop bit is set (result `-EINTR`), stores the result,
+    completes `exited`, and leaves the layer (`renku_leave`), dropping the task's own
+    reference. A `kthread_stop` holding another reference keeps the task until it returns,
+    as Linux's `get_task_struct` does (`:754`).
+  - `kthread_stop` and `kthread_should_stop` are Linux's lines without parking (no ported
+    code parks). For a kthread being stopped, `signal_pending(current)` is true, as
+    `TIF_NOTIFY_SIGNAL` makes it on Linux. **Amends §3.16.2:** the signal check asks the
+    stop bit before RenkuOS.
+  - **Joining before unload:** the record also holds the RenkuOS thread id, and outlives
+    the task until the thread is joined with `wait_for_thread`. Joining happens:
+    - at the next `kthread_create` (process context), for threads that have finished;
+    - and at the layer's exit, for all of them.
+
+    A thread the driver never stopped is reported at exit and still waited for. A hang at
+    unload is safer than unmapping code under a running thread.
+  - `sched_set_fifo` sets `B_REAL_TIME_DISPLAY_PRIORITY`, the first real-time priority, as
+    Linux's middle real-time priority is above every normal task. Only it is defined; the
+    other policy calls fail to link.
+- **Kthread workers: Linux's code, taken as marked blocks** of `kernel/kthread.c`
+  (GPL-2.0-only, as the blocks taken before): `__kthread_init_worker`, `kthread_worker_fn`,
+  the worker's creation, queueing, flush, cancel and destroy (`:958-1074`, `:1155-1212`,
+  `:1321-1418`, `:1490-1608`). `kthread_queue_delayed_work` and `kthread_mod_delayed_work`,
+  which nothing calls, stay out. `FREEZER` is off, as above.
+- **The callback context.** Linux runs timer callbacks in soft-interrupt context and hard
+  hrtimer callbacks in hard-interrupt context. On the layer's timer thread:
+  - each callback runs with preemption disabled, so a sleep in it warns and busy-waits
+    (§3.16.2) as Linux would complain;
+  - a per-CPU mark counts callbacks running, read by `in_interrupt()` and `in_task()`. A
+    hard one is read by `in_hardirq()` too. It is per CPU, like the interrupt mark,
+    because preemption is disabled for its whole span. Unlike the interrupt mark, it
+    doesn't change `current`;
+  - `TIMER_IRQSAFE` timers and hard hrtimers run with interrupts disabled as well.
+
+    This is what makes Linux's busy-retries finite:
+    - `try_to_grab_pending` for a delayed work;
+    - `timer_delete_sync`;
+    - `hrtimer_cancel`;
+    - DRM's `hrtimer_active` loop.
+
+    A callback can't be preempted, and none can run under a thread that spins with
+    interrupts disabled on the same CPU.
+- **Timers: one layer thread, as RenkuOS's callout thread, with Linux's rules.**
+  - One timer lock (a layer spinlock, so interrupts disabled: timers are armed from
+    interrupt handlers). Pending timers are on one list sorted by `expires`, linked through
+    `timer->entry`, so `timer_pending` stays Linux's inline. Insertion is linear: the
+    ported code has a few hundred delayed works at most. A timer fires at the first jiffy
+    at or after `expires`, at any distance. That is never earlier than Linux's wheel fires
+    it, and never later by more than the thread's wake-up.
+  - `timer_init_key`, `mod_timer`, `add_timer`, `add_timer_global`, `timer_delete`,
+    `timer_delete_sync`, `timer_shutdown` and `timer_shutdown_sync` keep Linux's return
+    values, warnings and shutdown rule. The running timer is recorded for
+    `timer_delete_sync`, which spins, as Linux's (`del_timer_wait_running` is
+    `cpu_relax` without `PREEMPT_RT`, `:1566`).
+  - The thread runs at `B_REAL_TIME_PRIORITY`, as RenkuOS's software-interrupt taskqueue.
+    It runs every expired timer, then waits, with an absolute timeout, for the earliest
+    expiry. Arming a timer that becomes the earliest notifies it, under the timer lock,
+    so no arming is missed between its check and its wait.
+  - A changed preemption count or interrupt state after a callback is warned about and
+    repaired, as `call_timer_fn` does.
+- **Wakes reschedule.** *Amends §3.16.2:* `try_to_wake_up`, and the timer thread's and
+  workers' notifies, call `scheduler_reschedule_if_necessary` after their lock is dropped,
+  as `release_sem` does. It does nothing with interrupts disabled, so a wake under a
+  spinlock is acted on at the next interrupt, as RenkuOS's `B_DO_NOT_RESCHEDULE` wakes are.
+  With preemption disabled the scheduler defers it (`scheduler.cpp:514-518`).
+- **Workqueues (second step): the layer's own, following `workqueue.c`'s structure.**
+  `workqueue.c` is built on per-CPU pools, CPU masks, pods, the scheduler's sleep hooks
+  and sysfs, none of which the layer has. So its functions are written again from the
+  lines cited above, keeping:
+  - `workqueue.h` unchanged, and the work word's encoding (`PENDING`, queue pointer and
+    colour while queued; disable count off queue), so `work_pending` and the disable
+    rules are Linux's;
+  - `try_to_grab_pending`, queueing with interrupts disabled, delayed work through an
+    irq-safe timer, `mod_delayed_work`'s and the cancels' return values;
+  - barriers for `flush_work`, behind the work or at the head of its worker's list, with
+    Linux's `LINKED` bit so a moved work keeps its barrier;
+  - non-reentrance: a worker that picks a work running elsewhere hands it over;
+  - `max_active` per queue, with the clamp and its warning; ordered queues one at a
+    time, in order; draining and destroying with Linux's warnings.
+
+  **Different from Linux, with reasons:**
+  - **All queues behave as Linux's unbound ones,** in two pools: normal at
+    `B_NORMAL_PRIORITY`, and `WQ_HIGHPRI` at `B_URGENT_DISPLAY_PRIORITY`, the top of the
+    non-real-time band, as nice −20 is Linux's top. Per-CPU pools need the scheduler to
+    say when a worker sleeps (`workqueue.rst:123-134`), which RenkuOS's doesn't. No ported
+    call names a CPU. Linux promises no serialization of a per-CPU queue's items: they run
+    at once on different CPUs, and on the same CPU after a sleep. So nothing correct can
+    depend on it.
+  - **Flush colours:** flushers of a queue take turns under a mutex, so two colours are
+    enough. Linux's 16 colours let flushers overlap, which only saves time.
+  - `WQ_BH` is refused (`alloc_workqueue` returns NULL with a warning). The layer has no
+    soft interrupts, and no ported code asks for it. `WQ_FREEZABLE` does nothing without
+    `FREEZER`.
+
+  Workers are made by workers, with Linux's numbers. The pools start with one idle worker
+  each. Each `WQ_MEM_RECLAIM` queue gets its rescuer thread when it is made. Each worker is
+  a layer kthread, and `current_work` reads the worker of the current task.
+- **Hrtimers (second step):** on the same thread, queued by expiry in nanoseconds with
+  Linux's own `lib/timerqueue.c` and `lib/rbtree.c` (GPL-2.0-or-later), which come with RCU.
+  - Hard mode by default, soft with `HRTIMER_MODE_SOFT`, as above.
+  - `CLOCK_MONOTONIC`, and `CLOCK_BOOTTIME`, which is monotonic here (§3.15). A relative
+    `CLOCK_REALTIME` timer becomes monotonic, as Linux's does. Any other clock is refused
+    with a warning, and such a timer is never armed. No ported code uses one.
+  - `hrtimer_forward` is Linux's lines. `hrtimer_resolution` is 1000 ns, since RenkuOS's
+    timeouts are in µs.
+- **Unloading:** the layer's exit destroys its system queues, stops the timer thread
+  (warning about any timer still pending, whose callback would be in unloaded code), then
+  joins every thread it made.
+
+**What a hostile program could do:** in M1 no program reaches any of this (no ioctl). From M2:
+- **Make work, through the driver's own paths:** fences, page flips, hotplug. Each work item
+  is a driver object, queued at most once while pending, so a program can't queue one
+  twice.
+- **Make the layer make threads.** A worker is added only while work is waiting and every
+  worker is busy, as on Linux. A program that makes many work items block at once could
+  push the worker count up, against RenkuOS's limit of 4096 threads for the whole
+  system. Linux bounds this only by `max_active` (1024 or 2048 per system queue) and
+  memory. *For the person before M2:* whether to cap the pools below RenkuOS's limit. A
+  cap could deadlock work items that wait on each other, which Linux allows.
+- **Time:** no program value sets a timer's expiry directly; DRM's timers are set from the
+  driver's own constants and the mode's frame time.
+
+**Tests (host):**
+- kthreads: a thread doesn't run before its wake; `kthread_stop` before the wake returns
+  `-EINTR` without running `threadfn`; `kthread_stop` returns `threadfn`'s result; an
+  interruptible wait ends at `kthread_stop`; a thread that returns on its own is freed and
+  joined; the priorities asked of RenkuOS;
+- kthread workers: run in order, flush, cancel while running, destroy;
+- timers: fire at, not before, their jiffy; `mod_timer`'s and `timer_delete`'s returns;
+  shutdown; `timer_delete_sync` waiting for a running callback; a callback that re-arms or
+  frees its timer; `TIMER_IRQSAFE` with interrupts disabled; a sleep in a callback warns;
+  `in_interrupt` in a callback; an earlier timer waking the thread;
+- wakes asking for a reschedule only with interrupts enabled;
+- planted bugs (`tests/host/mutations.tsv`).
+
+Workqueue and hrtimer tests come with their step.
 
 ## 4. The driver on RenkuOS
 
@@ -2546,6 +2899,14 @@ and the other string functions (`include/linux/fortify-string.h:17-19`), and the
 provide `__fortify_panic`. Recommended on, once the build links; it is a hardening beyond
 Linux's own build.
 
+**For the person to decide, before M2** (not blocking M1): whether the layer's workqueue
+pools get a cap on their workers (§3.16.3). Linux bounds them only by each queue's
+`max_active` (1024 or 2048 for the system queues) and memory. RenkuOS allows 4096 threads in
+the whole system (`thread.cpp:85`). From M2, a program could make many work items block at
+once and push the worker count towards that limit. A cap protects the system's thread limit
+but can deadlock work items that wait on each other, which Linux allows. No ioctl reaches
+this in M1.
+
 ## 11. Not verified
 
 - amdgpu starting with blocks masked (§6.1).
@@ -2606,6 +2967,15 @@ Linux's own build.
 - **That the scheduler's log line for a thread blocking with preemption disabled**
   (`scheduler.cpp:519-527`) **never appears** in a driver run is to be read from the syslog
   on the hardware; the layer's own check should make it impossible.
+- **Joining by thread id** (§3.16.3): `wait_for_thread` finds a thread by id, and ids wrap
+  (§3.16.1). A layer thread joined long after it ended could, after a wrap, name another
+  thread. RenkuOS's own compat code relies on the same call (`callout.cpp:157`,
+  `taskqueue.c`). Read, not run.
+- **The timer thread's and the vblank workers' real-time priorities on the hardware**
+  (§3.16.3): chosen from RenkuOS's own threads of the same kind. Their effect on the
+  desktop's latency is to be seen at bring-up.
+- **How soon a woken layer thread runs** (§3.16.3): the reschedule after a wake is read
+  from RenkuOS's scheduler, not measured.
 
 ## Licences of the sources drawn on
 
