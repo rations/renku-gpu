@@ -3624,6 +3624,39 @@ Linux's `kernel_shutdown_prepare` does (`kernel/reboot.c:312-316`).
 Planted bugs only for the safety rules: quirks not checked, the bus lock not taken, a
 removal that doesn't wait, a retry loop without its timeout.
 
+**As built (2026-12-07).** What the build showed, and what it changed:
+- **The files.** The layer's `i2c.c`: 20 marked blocks, of `i2c-core-base.c`
+  (`:13`, `:59-64`, `:69-70`, `:841-875`, `:1232-1252`, `:1439-1443`, `:1520-1545`,
+  `:1680-1725`, `:1860-1884`, `:2177-2355`, and inside the layer's register and delete
+  `:1549-1575`, `:1589-1595`, `:1612-1620`, `:1646-1649`, `:1653-1659`, `:1806-1817`,
+  `:1838-1857`), of `i2c-core.h` (`:21`, `:27-62`) and of `i2c-boardinfo.c` (`:25-26`,
+  where Linux defines `__i2c_first_dynamic_bus_num`). Some ranges above were off by a
+  line or two before the build: the private header's block starts at its comment
+  (`:27`), the lock functions run to `:875`, and the core lock's block takes its comment
+  (`:59-62`). The layer's `main.c` holds `system_state`. Its headers `rtmutex.h`,
+  `acpi.h` and `regulator/consumer.h` are as item 2 says; `struct rt_mutex` holds one
+  `struct mutex`.
+- **Bus recovery is refused where Linux goes on.** Linux registers an adapter whose
+  recovery can't be set up, without recovery (`:466-473`: it clears `bus_recovery_info`
+  and only `-EPROBE_DEFER` stops the registration, `:1597-1599`). The layer refuses any
+  adapter that asks for recovery, before anything is allocated, at Host Notify's place
+  (`:1577`). No ported adapter asks for it; one that does would otherwise run without
+  the recovery its driver expects.
+- **`PREEMPT_COUNT` is on, as in Linux's build** (`config/port-config.tsv`). The atomic-mode
+  test reads it (`i2c-core.h:35`), and the layer's `preempt.h` keeps the count that
+  `preemptible()` reads. The reimport's check of options without a row looks at copied
+  files only, so this one, in a file taken as blocks, was found by reading.
+- **Thirteen option rows,** each from Linux's build: `I2C_BOARDINFO`, `IRQ_DOMAIN` and
+  `IRQ_DOMAIN_HIERARCHY` on (`drivers/i2c/Kconfig:11`, `:39-41`); `I2C_MUX`, `I2C_SLAVE`,
+  `IRQ_DOMAIN_NOMAP`, `GENERIC_IRQ_DEBUGFS`, `SPARC` and five `OF_` options off.
+- **`i2c-algo-bit.c` compiles unchanged** on the host build. It is in the module table's
+  rows (`i2c_algo_bit`, no init); the test link holds the layer alone, so it is not
+  linked yet.
+- **Freeing through RCU and the heap count.** The idr gives its radix-tree nodes back
+  through RCU (`lib/radix-tree.c:310`), and the RCU thread's frees go to RenkuOS's
+  `deferred_free`. So a heap count taken mid-test waits for `rcu_barrier` and the
+  harness's deferred frees; without them it showed a block "leaked" per adapter.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -3818,6 +3851,13 @@ The stages, a choice of this design:
     `seq_file.h` 29, `stackdepot.h` 26, `mempool.h` 21, `irqreturn.h` 21. `firmware.h`,
     `module.h` and `dev_printk.h` no longer appear. The host census agrees (557 for
     `i2c.h`, 204 for `dma-fence.h`).
+  - *Rerun after §3.18's part 2 (2026-12-07, the VM at hrev60072+1826):* every step ok,
+    with no warning in steps 1 to 3 (the layer's new `i2c.c` and `main.c` among them);
+    the module table 0 modules, and the link 314,320 bytes, no undefined symbol. Census
+    29 of 1,067: `i2c_algo_bit` 1 of 1, the rest as before. `i2c.h` no longer appears;
+    the files it stopped now stop at `hdmi.h` (541), then `dma-fence.h` 202, `pci.h` 66
+    (part 3), `seq_file.h` 29, `stackdepot.h` 27, `irqreturn.h` 21, `mempool.h` 20. The
+    host census was not rerun.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -4549,6 +4589,37 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   warning from `kfree`, not as the release itself); uevents, which only log; the
   generator on real module objects, which don't compile yet (the census); any of it on
   RenkuOS.
+- **I2C** (§3.18.2), `tests/host/test_i2c.c`, with fake adapters over the layer's
+  devices, idr, completions and RCU: the first adapters get 0 and 1 and `i2c-0`, the
+  default timeout of one second, Linux's bus and type; a number reused after removal; a
+  numbered adapter its number, `-EBUSY` when taken (logged), and `-1` a dynamic number;
+  deleting an adapter never added does nothing; refused with nothing allocated and no
+  number taken: no name (warning), no algorithm (logged), Host Notify and bus recovery
+  (warnings), and before the core starts or after it stops (`-EAGAIN`, warning) (failure
+  paths); a managed adapter removed at its parent's `device_del`, its number free again;
+  `i2c_del_adapter` still waiting 50 ms while another reference is held, and ending at
+  its put; the bus lock held during the transfer and released after, and an adapter's
+  own lock operations used once each in its place; `-EAGAIN` retried up to `retries`,
+  another error not retried, and many retries stopped at the timeout (the 11th call, with
+  10 jiffies of timeout and 1 ms a call on the fake clock); each of ten quirks refused
+  with its message and without calling the hardware, and a transfer within them sent;
+  no messages and none at all `-EINVAL` with a warning each, a suspended adapter
+  `-ESHUTDOWN` with one warning for two transfers, then sent once resumed, an adapter
+  without `master_xfer` `-EOPNOTSUPP`, `i2c_new_client_device` refused with a warning
+  (failure paths); the heap empty at the end.
+
+  **Result, 2026-12-07, on the desktop host:** `test_i2c` 98 checks, 0 failures; the
+  whole suite (21 host tests and the generator script) run three times, each exiting 0,
+  with all 22 reporting 0 failures. Four new rows, all caught: quirks not checked, the
+  bus lock not taken, a removal that doesn't wait for the last reference, and retries
+  without the timeout. The full table was not rerun. Two test errors were found and
+  fixed on the way: the combined-message quirks need `I2C_AQ_COMB` with them, as
+  Linux tests it (`i2c-core-base.c:2194`); and the heap count mid-test needs RCU's
+  deferred frees run (§3.18.2, as built).
+
+  *Not run:* the atomic transfer path (`system_state` past running, which only the reboot
+  hook sets); a transfer racing a removal; an adapter's own `trylock_bus`; any of it on
+  RenkuOS, or on a real bus.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -4736,6 +4807,13 @@ this in M1.
   fake modules and on the layer alone (0 modules). It meets real ones as their files compile.
 - **Uevents** (§3.18.1) are logged, not delivered. DRM's hotplug event reaches app_server
   another way, which M2 designs.
+- **I2C on hardware** (§3.18.2): the core has run only against fake adapters on the host.
+  amdgpu's display and SMU buses, their quirks and timeouts, and an EDID read through
+  them are first exercised at bring-up.
+- **Priority inversion on the bus lock** (§3.18.2): RenkuOS's mutex lends no priority; how
+  long a display or SMU transfer can hold a waiter back is not measured.
+- **`system_state` at shutdown** (§3.18.2) stays `SYSTEM_RUNNING` until the reboot hook
+  (§4.2) exists, so the I2C core's atomic transfers are never used.
 - **No call trace** (§3.18.1): `dump_stack` names its caller only. RenkuOS's
   `arch_get_stack_trace` could give a trace, but it is the kernel's private interface;
   using it from an add-on would be a decision of its own.
@@ -4774,6 +4852,11 @@ this in M1.
   (GPL-2.0); `lib/string_helpers.c`'s `strreplace` with that file's other blocks (§3.18).
   The layer's `firmware.c`, `firmware.cpp`, `asm/device.h`, `asm/sections.h` and
   `tools/gen-modules.py` are MIT.
+  `drivers/i2c/i2c-core-base.c`, `i2c-core.h` and `i2c-boardinfo.c` GPL-2.0-or-later, as
+  marked blocks; `drivers/i2c/algos/i2c-algo-bit.c` GPL-2.0+, unchanged (§3.18.2). The
+  layer's `main.c`, `rtmutex.h`, `acpi.h` and `regulator/consumer.h` are MIT; `acpi.h`
+  holds ACPICA's `acpi_handle` typedef (`include/acpi/actypes.h`, dual BSD-3-Clause or
+  GPL-2.0 as its header says), one line.
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
