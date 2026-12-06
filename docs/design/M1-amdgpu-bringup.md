@@ -3657,6 +3657,161 @@ removal that doesn't wait, a retry loop without its timeout.
   `deferred_free`. So a heap count taken mid-test waits for `rcu_barrier` and the
   harness's deferred frees; without them it showed a block "leaked" per adapter.
 
+#### 3.18.3 Part 3: PCI
+
+`pci.h` stops 66 files on the VM's census (§7). amdgpu reaches its card through it: config
+space, the registers and VRAM behind the BARs, bus mastering, the interrupt, DMA, the ROM,
+resizable BAR, power states and reset, and its probe and remove.
+
+**What the ported code uses** (`tools/header-uses.py`): 92 of `pci.h`'s 658 names, chiefly
+`struct pci_dev` (21 files), `pcie_link_width` 15, `pci_set_master` 11,
+`pci_resource_start` and `_len` 10, `pci_clear_master` 6, `pci_domain_nr` 6. amdgpu's
+driver file calls `pci_register_driver`, `pci_enable_device`, `pci_disable_device`,
+`pci_set_master`, `pci_set_power_state`, `pci_device_is_present`, `pci_wake_from_d3`,
+`pci_wait_for_pending_transaction`, `pci_ignore_hotplug`, `pci_get_domain_bus_and_slot`
+and `pci_domain_nr` (`amdgpu_drv.c`). The registers and VRAM: `writel` 46 times, `readl`
+43, `memcpy_toio` 31, `memcpy_fromio` 25, `iounmap` 11, `ioremap_wc` 7, `memset_io` 7,
+`ioremap` 6, `ioremap_cache` 3, `memremap` 2, and the write-combining helpers
+(`arch_phys_wc_add`, `arch_io_reserve_memtype_wc`).
+
+**What taking `pci.h` unchanged costs** (`tools/header-closure.py`, new): 38 more
+headers. 25 of them come with `interrupt.h` (`hardirq.h`, `asm/ptrace.h`, x86's vectors);
+`io.h` brings none, as the layer's `asm/io.h` is its own, and `dma-mapping.h` one
+(`dma-direction.h`). With `interrupt.h` written by the layer, `pci.h` needs 11.
+
+**Part 3 is built in four steps,** each designed here before it is built, with a VM build
+after each:
+1. the device, config space, capabilities, the BARs and `ioremap`, enabling and bus
+   mastering, and binding amdgpu's `pci_driver` (below);
+2. the interrupt: `interrupt.h`, `pci_alloc_irq_vectors` over the PCI module's MSI, and
+   amdgpu's handler on a RenkuOS interrupt handler (§4.3);
+3. DMA mapping (§3.14, which waited for `struct device`);
+4. the ROM, resizable BAR, power states and reset, the topology queries
+   (`pci_get_class`, the upstream bridge, the root port, link speed and width) and the
+   error handlers.
+
+**RenkuOS's side** (`renkuos-source`):
+- **The PCI module** (`headers/os/drivers/PCI.h:129-228`): the nth device's `pci_info`,
+  config reads and writes by bus, device and function, capability lookups,
+  `reserve_device` and `unreserve_device`, power states, MSI and MSI-X. Its bus number is
+  a virtual one, which on x86 is the real bus, and the domain is always 0: the bus
+  manager panics on any other (`bus_managers/pci/pci.cpp`, `PCI::_CreateVirtualBus`). So
+  `pci_domain_nr` is 0, as RenkuOS itself has it.
+- **64-bit BARs:** `pci_info` keeps each BAR as 32-bit words; for a 64-bit BAR the bus
+  manager stores the high halves of the address and of the size in the next slot
+  (`pci.cpp`, `PCI::_GetBarInfo`). A resized 16 GiB BAR is read whole that way.
+- **The device-manager interface** (`headers/os/drivers/bus/PCI.h:15-58`) binds a driver
+  to one device node and has no `reserve_device`. M1's driver is a legacy one (§4.1), so
+  it uses the module and reserves the card.
+- **Memory types:** `map_physical_memory` takes `B_UNCACHED_MEMORY`,
+  `B_WRITE_COMBINING_MEMORY` or `B_WRITE_BACK_MEMORY` (`headers/os/drivers/KernelExport.h:
+  118-122`, `:198-200`), as the graphics drivers do (`drivers/graphics/3dfx/driver.cpp:146`).
+  The kernel sets the type for the area itself: through PAT when the CPU has it and safe
+  mode doesn't turn it off (`arch/x86/arch_cpu.cpp:1515-1526`), otherwise through MTRR
+  ranges kept per area (`arch/x86/arch_vm.cpp:576`, `:838`).
+
+**Threats first** (AGENTS.md §9).
+- **No program reaches PCI.** M1 publishes one control node, which starts and stops
+  amdgpu (§4.1). The layer makes a `pci_dev` only for the card it binds in this step;
+  step 4 decides what amdgpu's topology queries may see of other devices, and whether
+  anything of theirs is written.
+- **The card is reserved** with `reserve_device` before the layer touches it, and
+  unreserved after amdgpu is unbound. If another driver holds it, the probe stops with
+  `-EBUSY`.
+- **Registers are mapped for the kernel only.** Each `ioremap` is a kernel area that is
+  not cloneable, so no program can map it (R9 §5.2 describes the existing drivers'
+  register sharing). VRAM mappings for programs are M3's, with their own threat note.
+- **`ioremap` maps only a bound device's BARs.** Linux's x86 `ioremap` refuses a zero
+  size, a wrap (`arch/x86/mm/ioremap.c:198-201`) and normal RAM (`:211-219`), which it
+  tells from its resource tree. The layer has no such tree, and RenkuOS gives no public way
+  to ask whether a physical range is RAM. So the layer is stricter: a range must lie inside
+  a BAR, or the ROM BAR, of a device the layer has bound; anything else gets a warning and
+  NULL, as Linux gives for RAM. Two of amdgpu's mappings are outside BARs: the platform
+  ROM's copy (`amdgpu_bios.c:238`) and the IP discovery table in system memory
+  (`amdgpu_discovery.c:383`). Whether this card reaches either is step 4's to read; until
+  then they are refused.
+- **Bus mastering is off once amdgpu is unbound.** Without an IOMMU a card left mastering
+  can write anywhere in memory (R9 §4.4). Linux leaves a device as the driver left it at
+  unbind, and says why (`drivers/pci/pci-driver.c:545-552`). The layer is stricter: after
+  remove, a device still enabled or mastering is disabled, with a warning.
+- **Managed resources go after a failed probe and after remove,** as Linux's driver core
+  releases them (`drivers/base/dd.c:593-597`).
+- **Config space keeps Linux's checks:** an access not aligned to its size is refused
+  (`drivers/pci/access.c:23-25`, `:35-72`). The layer also refuses an offset past the
+  device's config space size, 4,096 bytes for PCI Express, before the bridge is asked.
+
+**1. Headers.** Taken unchanged: `pci.h` and the 11 it needs (`device-id/pci.h`, `io.h`,
+`resource_ext.h`, `msi_api.h`, `uapi/linux/pci.h`, `pci_ids.h`, `dmapool.h`, `asm/pci.h`,
+`pci_regs.h`, `asm/memtype.h`), and `dma-mapping.h` with `dma-direction.h`, whose
+functions step 3 defines. Written by the layer: `interrupt.h`, with only what `pci.h` and
+the ported files' declarations need in this step; step 2 designs the rest. Options the
+headers test get rows from Linux's build, each with its reason.
+
+**2. The registers: the layer's `asm/io.h`.** x86's accessors (`readl`, `writel`, `readq`,
+`writeq` and the rest, `memcpy_toio`, `memcpy_fromio`, `memset_io`) as marked blocks of
+`arch/x86/include/asm/io.h`: plain moves through a volatile pointer, which run unchanged
+in a kernel add-on. The mapping calls are the layer's, in `io.c` over the bridge:
+- `ioremap` maps with `B_UNCACHED_MEMORY`, as Linux's is uncached (`ioremap.c:343`);
+  `ioremap_wc` and `memremap(MEMREMAP_WC)` with `B_WRITE_COMBINING_MEMORY`;
+  `ioremap_cache` and `memremap(MEMREMAP_WB)` with `B_WRITE_BACK_MEMORY`;
+- each is one kernel area, page-aligned around the range, with the offset added back,
+  as Linux does (`ioremap.c:221-226`); `iounmap` finds the area and deletes it;
+- `arch_phys_wc_add` and `arch_io_reserve_memtype_wc` do nothing and succeed, as the
+  kernel sets the area's type itself (above). *To read at build:* Linux's own
+  `arch_phys_wc_add` with PAT on (`arch/x86/kernel/cpu/mtrr`, outside the sparse clone).
+
+**3. The device.** The RenkuOS side reads the card's `pci_info` and gives it to the layer,
+which makes a `struct pci_dev` as Linux's `pci_setup_device` and `__pci_read_base` do
+(`drivers/pci/probe.c`): vendor and device, subsystem, class and revision, `devfn`, a
+`pci_bus` with the bus number, the six BARs as resources (64-bit ones from two slots;
+memory, I/O, prefetchable and 64-bit flags), the ROM BAR, the config space size, the
+PCI Express capability's offset, and a 32-bit DMA mask until the driver sets its own. Its
+`struct device` is named `0000:BB:DD.F`, on a `pci` bus type, and added with
+`device_add` (§3.18.1). Config reads and writes go through Linux's `access.c` blocks to
+the bridge; capabilities are found by Linux's own walk over config space
+(`drivers/pci/pci.c`), with its loop limit, not by the module's lookup, so a malformed
+list stops as on Linux.
+
+**4. Enabling and bus mastering:** `pci_enable_device` counts its users and sets the
+memory and I/O decode bits for the BARs that have resources
+(`drivers/pci/setup-res.c:488`, `pci.c:2100-2164`); `pci_disable_device` clears bus
+mastering at the last user (`pci.c:2200-2250`); `pci_set_master` and `pci_clear_master`
+are Linux's (`pci.c:4162-4240`). The power state at enable is step 4's: D0 is assumed,
+as the firmware leaves the card.
+
+**5. Binding.** `pci_register_driver` records the driver; the layer holds one, amdgpu's.
+The RenkuOS side's start (§4.1) reserves the card, makes its `pci_dev`, and asks the
+layer to probe it: Linux's `pci_match_id` (`pci-driver.c:163-170`, with the helpers it
+calls) picks the table entry,
+and the probe runs as `local_pci_probe` does (`:336-368`, without runtime PM). A failed
+probe releases the managed resources and removes the device. The stop runs the driver's
+`remove` as `pci_device_remove` does (`:521-555`), then releases the managed resources,
+applies the bus mastering rule above, removes the device and unreserves the card.
+
+**Not in this step:** interrupts (step 2), DMA mapping (step 3), and the ROM, resizable
+BAR, power, reset, topology and error-handler calls (step 4). Their functions stay
+undefined until then, and the test link lists them.
+
+**Tests (host, lighter, §9),** with a fake PCI module behind the bridge (a config space and
+BARs in memory):
+- a `pci_dev` from a `pci_info`: a 64-bit BAR read from two slots, the flags, the ROM,
+  class, name and config space size;
+- config reads and writes reach the bridge; misaligned ones and ones past the config space
+  are refused without asking it;
+- the capability walk finds a capability, and stops on a list that loops;
+- enabling counts and sets the decode bits; bus mastering on and off; disabling at the
+  last user clears it;
+- binding: the table entry passed to probe; a failed probe releases the managed resources
+  and the device, and unreserves; remove runs the driver's remove, releases them, and
+  disables a device left mastering, with a warning; a card reserved elsewhere is not
+  probed;
+- `ioremap` inside a BAR with each memory type, and an unaligned start; outside every BAR,
+  a zero size and a wrap refused with a warning; `iounmap` deletes the area.
+
+Planted bugs only for the safety rules: `ioremap` outside a BAR allowed, managed resources
+kept after a failed probe, bus mastering left on after unbind, a misaligned config access
+allowed.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
