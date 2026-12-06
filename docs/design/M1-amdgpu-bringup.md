@@ -2819,7 +2819,7 @@ Planted bugs for each rule above.
 
   It needs:
   - **Linux's `wake_q`:** `sched/wake_q.h` taken unchanged, the functions as a marked
-    block (`kernel/sched/core.c:1101-1185`), and a `wake_q` field in the layer's task
+    block (`kernel/sched/core.c:1101-1186`), and a `wake_q` field in the layer's task
     (Linux's, `include/linux/sched.h:813-815`, `:1251`);
   - **`schedule_preempt_disabled`** (`core.c:7430-7435`). The layer's `preempt_enable`
     stands for `sched_preempt_enable_no_resched`: a switch it may make is the one
@@ -2899,6 +2899,56 @@ Planted bugs for each rule above.
 Planted bugs only for the locking rules: a read trylock that ignores a writer, a write
 `rwlock_t` that doesn't exclude, an `rwlock_t` section left open, a `wake_q` reference
 not dropped, and a rate limit that doesn't limit.
+
+**As built** (2026-12-07):
+- **Linux's, unchanged:**
+  - taken headers (`config/taken-headers.tsv`): `rwsem.h`, `sched/wake_q.h`, `hung_task.h`,
+    `seqlock_types.h`, `seqlock.h` and `ratelimit.h`;
+  - `lib/ratelimit.c`, in the import's list of built-in objects;
+  - `layer/src/linux/rwsem.c`, made by `tools/expand-linux-blocks.py`. It holds seven
+    marked blocks: `rwsem.c:33-33`, `:35-1565` and `:1566-1701`; `lock_events.h:55-57`;
+    `sched/rt.h:14-17` and `:28-36`; and `trace/events/lock.h:10-16`. The `PREEMPT_RT` half
+    of the file stays as Linux's lines, which the configuration leaves out;
+  - in `sched.c`, the wake queue functions (`core.c:1101-1186`);
+  - in `printk.c`, `__printk_ratelimit` (`printk.c:4733-4745`);
+  - in `lockdep.h`, three blocks (`lockdep.h:467-474`, `:497`, `:500-542`);
+  - in `preempt.h`, the `preempt` guards (`preempt.h:496-497`).
+
+  `tools/check-linux-blocks.py` finds every block identical.
+- **Configuration** (`config/port-config.tsv`):
+  - from the design: `RWSEM_SPIN_ON_OWNER` off (on in Linux's build), `DEBUG_RWSEMS` and
+    `DETECT_HUNG_TASK_BLOCKER` off;
+  - four rows that `seqlock.h:1262-1263` needs, for a workaround for GCC 8:
+    `CC_IS_GCC` on; `GCC_VERSION` 130300, RenkuOS's GCC 13.3 (Linux's build had GCC 14.2,
+    140200); `KASAN` and `UBSAN_ALIGNMENT` off.
+- **The layer's own:**
+  - `rwlock_types.h` and `rwlock.h`;
+  - the bridge's `renku_rw_lock`, `renku_rw_unlock` and `renku_rw_trylock`, in `lock.cpp`,
+    which passed the host syntax check only;
+  - `prio` and `wake_q` in the task. `prio` is set wherever a task is made (`task.c`),
+    and by `sched_set_fifo`;
+  - `schedule_preempt_disabled`, `_printk_deferred` and `vprintk_deferred`.
+- **Found while building:**
+  - **Headers:**
+    - Linux's `sched.h` includes `preempt.h` and `spinlock.h` (`:15`, `:38`), and
+      `wake_q.h` relies on that (`:71-96`). The layer's `sched.h` included only
+      `spinlock_types.h`; it now includes both.
+    - The layer's `spinlock.h` now includes `lockdep.h`, as Linux's does (`:64`), and has
+      the `raw_spinlock_init` and `spinlock_init` guards (`:606`, `:654`) that
+      `__init_rwsem` uses.
+  - **A name clash:** `lockdep.h`'s empty `lock_acquired` macro (`:468`) collided with a
+    static function of the layer's `ww_mutex.c`. The function now has Linux's own name,
+    `ww_mutex_lock_acquired` (`kernel/locking/ww_mutex.h:216`).
+  - **A block one line short, again:** the wake queue block was first marked `:1101-1185`.
+    `wake_up_q` ends at `:1186`. The compiler caught it; `check-linux-blocks.py` didn't,
+    since the lines that were there match. This is the second time (§3.16.2's
+    `cond_resched`).
+  - **Tests link the rate limit:** `printk.o` now calls `___ratelimit`, so every host test
+    links `ratelimit.o`, and `clock.o` for its jiffies.
+
+**Results** (2026-12-07): the host tests pass (§9, "rw semaphores…"), and so do the six new
+planted bugs. On the VM, the layer builds, both sides; it links as a kernel add-on, and the
+census rises to 15 files (§7). Nothing of this part has run on RenkuOS or the card.
 
 ## 4. The driver on RenkuOS
 
@@ -3067,6 +3117,12 @@ The stages, a choice of this design:
     files 9 of 13, with `rbtree.c` and `timerqueue.c`; amdgpu 4 of 949, drm 1 of 46).
     First missing headers: `kgdb.h` 540, `xarray.h` 151, `firmware.h` 82, `module.h` 29,
     `pci.h` 28.
+  - *Rerun after §3.16.5 (2026-12-07, the VM at hrev60072+1826):* every step ok, the
+    RenkuOS side's eight files included; the link 209,912 bytes, no undefined symbol;
+    census 15 of 1,063 (the builtin `lib/` files 10 of 14, with `ratelimit.c`; amdgpu 4 of
+    949, drm 1 of 46). First missing headers: `kgdb.h` 537, `xarray.h` 148, `firmware.h`
+    83, `module.h` 29, `pci.h` 27, `seq_file.h` 22, `dev_printk.h` 19. `seqlock.h` is no
+    longer among them.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -3685,6 +3741,38 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   *Not run:* a rescuer running work, which needs worker creation to fail while the test's
   other allocations go on; the idle workers' cull after five minutes; flush colours
   wrapping past 16 flushers; any of it on RenkuOS.
+- **rw semaphores, `rwlock_t`, seqlocks and rate limits** (§3.16.5),
+  `tests/host/test_rwsem.c`, over Linux's `rwsem.c`, `seqlock.h` and `ratelimit.c`, and
+  the layer's `rwlock.h` on the harness's model of RenkuOS's `rw_spinlock`:
+  - rw semaphores: readers share; a writer is kept out by a reader, and gets in after it;
+    a read trylock fails while a writer waits, and under a writer; with interrupts off, a
+    read trylock fails or succeeds without blocking or a warning; a read lock taken by a
+    thread that ended is released by another with `up_read`; `downgrade_write` lets a waiting reader
+    in and keeps a writer out; a statically defined one;
+  - failure paths: a killed writer and a killed reader both return `-EINTR`, while
+    another signal doesn't end the wait; the lock is still held, no waiter is left, and a
+    later writer gets in;
+  - the handoff: a writer gets in under a stream of readers;
+  - `rwlock_t`: interrupts off while held and back after, the section counted; the
+    `irqsave` forms keep the state before, also released out of order; readers share; a
+    writer is kept out until the last reader leaves; the trylocks; the guards; no CPU
+    left inside a section;
+  - seqlocks: a reader that overlaps a writer thread's updates of two values never sees
+    them differ, and retries;
+  - rate limits: the burst of 3, then suppression, then "3 callbacks suppressed" after the
+    interval; an interval of 0 never limits; `printk_ratelimit` lets 10 through;
+  - exit: the heap empty.
+
+  **Result, 2026-12-07, on the desktop host:** 78 checks, 0 failures, in three runs; all
+  sixteen host tests pass. Six new rows, all caught: a read trylock that ignores a
+  writer, a killed reader left in the queue, a write `rwlock_t` that doesn't exclude, an
+  `rwlock_t` section left open at unlock, a woken task's reference kept in `wake_up_q`, and
+  a rate limit that never limits. The full table (190 rows) was not rerun.
+
+  *Not run:* writer starvation of `rwlock_t` (the harness's model, like RenkuOS's lock, has
+  no writer priority, so a test would only show the model); a reader stream long enough to
+  reach `RWSEM_WAIT_TIMEOUT` (the handoff came sooner); real-time priorities; any of it on
+  RenkuOS.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -3846,6 +3934,18 @@ this in M1.
   wakes when RenkuOS runs it; how late a vblank timer fires is to be seen on the hardware.
 - **A workqueue rescuer running work** (§3.16.3, step 2): made and joined in the test, but
   never run, as worker creation never failed there.
+- **`rwlock_t` writer starvation** (§3.16.5): RenkuOS's `rw_spinlock` has no writer
+  priority (`smp.cpp:390`, `:470`), and a writer that waits 100,000,000 turns panics
+  (`smp.cpp:68`, `:391`). Whether `drm_vma_manager`'s readers, under mmap load, ever keep
+  a writer out that long is to be measured in M2.
+- **The layer's `rw_spinlock` calls** (§3.16.5): `lock.cpp`'s `renku_rw_lock`,
+  `renku_rw_unlock` and `renku_rw_trylock` passed the syntax check and the VM build; the
+  host tests run them on a model. Not run on RenkuOS, nor under `KDEBUG_LEVEL_2`, where a
+  read lock with interrupts on panics (`smp.cpp:467-471`).
+- **`GCC_VERSION`** (§3.16.5) is fixed at 130300, RenkuOS's GCC 13.3. If RenkuOS's
+  compiler changes, the row has to follow; nothing checks it yet.
+- **A block marked short** (§3.16.5): `check-linux-blocks.py` compares the lines a block
+  names, so a block that ends a line early passes it. Twice now the compiler caught it.
 
 ## Licences of the sources drawn on
 
@@ -3867,6 +3967,9 @@ this in M1.
   (§3.10).
   `kernel/sched/wait.c` GPL-2.0-only, `kernel/sched/swait.c` and `completion.c` GPL-2.0, as
   marked blocks (§3.16.2).
+  `kernel/locking/rwsem.c` GPL-2.0, as marked blocks; `lib/ratelimit.c` GPL-2.0-only,
+  unchanged; and as marked blocks, `kernel/sched/core.c`'s wake queue and
+  `kernel/printk/printk.c`'s `__printk_ratelimit`, both GPL-2.0-only (§3.16.5).
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
