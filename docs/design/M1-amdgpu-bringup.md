@@ -178,7 +178,7 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | `request_firmware` | `generic/gpu`'s `request_firmware` | M0 §3; §5 |
 | `kernel_fpu_begin`/`end` | `generic/gpu`'s `fpu_begin`/`fpu_end` | M0 §7, P4 |
 | ACPI tables and methods (VBIOS from VFCT, ATIF, ATCS) | the ACPI module, `get_table` and `evaluate_method` | `renkuos-source/headers/os/drivers/ACPI.h:294`, `:269` |
-| RCU, SRCU | *to design in part 1* | |
+| RCU, SRCU | the layer's own grace periods, from per-CPU counts of its atomic sections; SRCU on `srcutree.c`'s algorithm | §3.16.4 |
 | atomics, barriers, `refcount_t`, `kref` | Linux's own x86-64 headers and `lib/refcount.c`, unchanged; the layer's `alternative.h` and `barrier.h` | §3.8 |
 | `WARN`, `BUG`, `panic` | Linux's generic `bug.h`; a `panic` that never returns | §3.9 |
 | `printk`, `pr_*`, `dev_*`, `snprintf`, `sscanf` | Linux's `lib/vsprintf.c`, adapted; out through `dprintf("%s")` | §3.10 |
@@ -2372,6 +2372,219 @@ Workqueue and hrtimer tests come with their step.
   - joining: waits for the thread's end; an unknown or joined id counts as gone;
   - priorities, recorded;
   - `scheduler_reschedule_if_necessary`, counted apart when interrupts are disabled.
+
+#### 3.16.4 RCU and SRCU (part 4 design)
+
+**What the ported code asks** (the imported files, 2026-12-06; calls, not mentions. The
+`RCU_MISC_CTRL`, `RCU_UC_EVENTS` and `RCU_VIRT_RESET_REQ` names are amdgpu registers, not
+RCU):
+- **The read side:** `rcu_read_lock`/`rcu_read_unlock` 18 each, `rcu_dereference` 7,
+  `rcu_dereference_check` 6, `rcu_dereference_protected` 15, `rcu_access_pointer` 7,
+  `rcu_assign_pointer` 6, `RCU_INIT_POINTER` 8, `rcu_replace_pointer` 2, `__rcu` 11.
+- **Callbacks:**
+  - `call_rcu` 3: `amdgpu_fence.c:925`, `amdgpu_userq_fence.c:343`, `sched_fence.c:135`;
+  - `kfree_rcu` 2 (`dma-resv.c:131`, `:248`);
+  - `rcu_barrier` 2: at unload (`amdgpu_drv.c:3238-3243`, "flush outstanding call_rcu()
+    callbacks"), and in `sched_fence.c:47`.
+- **Waiting:** `synchronize_rcu` 1 (`drm_file.c:480`).
+- **SRCU:**
+  - `DEFINE_STATIC_SRCU` 2 (`drm_drv.c:76`, `drm_bridge.c:246`);
+  - `srcu_read_lock`/`srcu_read_unlock`, in `drm_dev_enter`/`drm_dev_exit`
+    (`drm_drv.c:454-474`) and the bridge's own pair (`drm_bridge.c:262-282`);
+  - `synchronize_srcu` at unplug (`drm_drv.c:491`, `drm_bridge.c:301`).
+
+  No `call_srcu`. `drm_dev_enter` sections may sleep: ioctls run inside them.
+- **Later:** `dma-fence.c`, `dma-buf.c`, `sync_file.c`, `lib/xarray.c` and `idr` are built
+  into Linux, so they are not in `objects.tsv`. The layer supplies them in later groups,
+  and they use RCU too (an `xarray` node is freed with `call_rcu`). This design is for all
+  of them; their own uses are counted when they are designed.
+
+**Linux's rules** (`linux-7.3`; `kernel/rcu` and `Documentation/RCU` added to the sparse
+checkout, SOURCES.md):
+- **The guarantee** (`include/linux/rcupdate.h:802-824`):
+  - `synchronize_rcu` returns, and a `call_rcu` callback runs, only after every read
+    section that began before has ended;
+  - "regions of code with preemption disabled, including regions of code with interrupts
+    or softirqs disabled", count as read sections too;
+  - callbacks may run beside new read sections.
+- **The flavours** (`kernel/rcu/Kconfig`):
+  - `TREE_RCU` is the default with SMP (`:8-17`);
+  - `PREEMPT_RCU` comes with a preemptible kernel (`:19-30`);
+  - `TINY_RCU` only without SMP and without `PREEMPT_RCU` (`:32-39`).
+
+  `rcupdate.h` needs `TREE_RCU` or `TINY_RCU`, or it stops with `#error` (`:266-272`).
+- **Without `PREEMPT_RCU`,** `rcu_read_lock` is `preempt_disable` and `rcu_read_unlock` is
+  `preempt_enable` (`rcupdate.h:102-127`).
+- **Why that is enough** (`Documentation/RCU/whatisRCU.rst:729-768`): blocking in a read
+  section is illegal. So a CPU that has switched threads has ended its earlier readers, and
+  once every CPU has, all earlier readers have ended. The document's "classic" form runs the
+  waiting thread on each CPU in turn.
+- **How Linux knows a CPU has left its readers without a context switch:**
+  - a per-CPU counter changed by a fully ordered `atomic_add_return` at each transition
+    (`include/linux/context_tracking.h:135-138`);
+  - read from another CPU with acquire (`context_tracking_state.h:101-105`);
+  - snapshotted at the start of a grace period (`kernel/rcu/tree.c:820-835`), and
+    "stopped since?" checked against the snapshot (`:312-325`).
+- **SRCU's readers** count themselves per CPU: an increment and `smp_mb()` on entry, and
+  `smp_mb()` and an increment of a separate "unlocks" counter on exit, which "may well be a
+  different CPU" (`kernel/rcu/srcutree.c:771-791`). The writer sums them:
+  - all the unlocks, `smp_mb()`, then all the locks, and equal sums mean no reader is left
+    on that index (`srcu_readers_active_idx_check`, `:515-600`);
+  - a grace period checks the inactive index, flips, then checks the other
+    (`srcu_advance_state`, `:1790-1852`; `srcu_flip`, `:1148`).
+- **Callbacks run in a softirq,** with bottom halves disabled (`rcu_core_si`,
+  `tree.c:2934`; `open_softirq(RCU_SOFTIRQ, …)`, `:4966`; `rcu_do_batch`, `:2573`).
+- **`kfree_rcu`:**
+  - without `KVFREE_RCU_BATCHED` (`mm/Kconfig:168-171`), `kvfree_call_rcu` is `call_rcu`
+    with `kvfree_rcu_cb`, or, with no head, `synchronize_rcu` then `kvfree`
+    (`mm/slab_common.c:1326-1342`);
+  - `kvfree_rcu_cb` finds the object from its head through SLUB's metadata
+    (`mm/slub.c:6756-6773`);
+  - the macro passes the object too, and refuses a head 4096 bytes or more into it
+    (`rcupdate.h:1117-1135`, `BUILD_BUG_ON` at `:1121`);
+  - `struct kvfree_rcu_head` is a plain `rcu_head` then (`include/linux/types.h:260-268`),
+    and an `rcu_head` is `next` and `func` (`:254-258`).
+- **Why Linux's own core can't be taken:**
+  - `tree.c` runs on the scheduler's hooks (`rcu_note_context_switch`, `rcutree.h:21`), the
+    tick, context tracking and its softirq;
+  - `tiny.c` is for one CPU (`Kconfig:32-39`);
+  - `srcutree.c` needs per-CPU allocations, workqueues and `rcu_node` trees for a few
+    `drm_dev_enter` calls. Its per-CPU variables would be in sections the layer refuses
+    (§3.11).
+
+**What RenkuOS offers** (`renkuos-source` ba6f37a4):
+- **No RCU.** The FreeBSD compat's network epochs are empty macros
+  (`src/libs/compat/freebsd_network/compat/sys/epoch.h:13-15`).
+- **A thread with `preemption_disabled` above 0 "stays on its CPU"** and "must not block"
+  (`headers/private/kernel/thread_types.h:429-432`). The scheduler defers a reschedule
+  meanwhile (`scheduler/scheduler.cpp:514-518`) and logs a thread that blocks anyway
+  (`:519-527`). The layer's `preempt_disable` uses it (§3.16.2). So Linux's
+  non-preemptible read side holds here.
+- **Running a thread on each CPU in turn can't be relied on:**
+  - the scheduler honours `Thread::cpumask` (`thread_types.h:235`;
+    `scheduler_thread.cpp:62`, `:168`);
+  - but a thread that isn't pinned goes into its core's queue, and "with SMT a thread that
+    may only use one of them runs on the others, too" (`scheduler.cpp:411-412`);
+  - the affinity call refuses kernel-team threads anyway (`thread.cpp:4184-4185`).
+- **Calls on every CPU** exist (`call_all_cpus`, `call_all_cpus_sync`,
+  `headers/os/drivers/KernelExport.h:231-232`). Linux's expedited form decides in such a
+  handler from the preemption count (`kernel/rcu/tree_exp.h:870-885`). But
+  `acquire_spinlock` runs pending calls while it spins with interrupts disabled
+  (`src/system/kernel/smp.cpp:307`). A handler can then run inside a region with interrupts
+  disabled, and the layer's `local_irq_save` leaves no trace to tell it so
+  (`layer/src/renku/lock.cpp`, `renku_local_irq_save`).
+- **The scheduler's listeners** see every context switch (`scheduler.cpp:454-456`). They are
+  rejected: a private interface, run on every switch of the whole system while the driver is
+  loaded, and an idle CPU doesn't switch at all.
+- `smp_get_num_cpus` (`headers/private/kernel/smp.h:97`, `smp.cpp:1394-1397`),
+  `smp_get_current_cpu` (`smp.cpp:1401-1404`), `SMP_MAX_CPUS` 64.
+- x86-64 kernel code lies from `KERNEL_BASE`, `0xffffff0000000000`
+  (`headers/private/kernel/arch/x86/arch_kernel.h:37`).
+
+**The design:**
+- **Configuration:**
+  - `TREE_RCU` on, for `rcutree.h`'s declarations; `PREEMPT_RCU` and `TINY_RCU` off;
+  - `KVFREE_RCU_BATCHED` off;
+  - off: `RCU_LAZY`, `RCU_STRICT_GRACE_PERIOD`, `TASKS_RCU` and its kin, `PROVE_RCU`,
+    `DEBUG_OBJECTS_RCU_HEAD`, `RCU_NOCB_CPU`, `RCU_STALL_COMMON`, `NO_HZ_FULL`,
+    `PREEMPT_RT`;
+  - each with its reason, checked against Linux's Kconfig when the rows are written.
+
+  `rcupdate.h`, `rcutree.h`, `rculist.h` and `rcupdate_wait.h` are taken as Linux's.
+  `srcu.h` is the layer's own (below).
+- **Atomic sections, counted per CPU.** Every region that Linux counts as a read section
+  is entered through the layer:
+  - `preempt_disable`, and so `rcu_read_lock`;
+  - the layer's spinlocks;
+  - `local_irq_save`;
+  - the interrupt handler's entry;
+  - the timer and RCU callback marks.
+
+  Each counts in and out on a per-CPU record of two atomics, `depth` and `exits`
+  (`SMP_MAX_CPUS` entries, 64-byte aligned):
+  - in: once the thread can no longer move (preemption counted or interrupts disabled), a
+    fully ordered `atomic_inc_return(depth)`;
+  - out: `atomic_dec_return(depth)`, and at 0 a fully ordered increment of `exits`.
+
+  An interrupt between the two leaves both balanced. This is Linux's own technique for
+  CPUs that leave RCU without switching (`context_tracking.h:135-138`, `tree.c:312-325`),
+  turned round: the counter is raised while the CPU is in a section, not while it is out
+  of RCU.
+  - The CPU of the outermost `preempt_disable` is kept in the task, and its
+    `preempt_enable` counts out there. A thread that blocks inside, against the rule, comes
+    back elsewhere: that is warned about, and the right CPU is counted out.
+  - The cost is two locked operations per section. SRCU's readers pay one increment and one
+    `smp_mb()` each way (`srcutree.c:771-791`).
+- **A grace period** (`synchronize_rcu`):
+  - Only where the thread may block; elsewhere a warning, as Linux's `might_sleep`.
+  - `smp_mb()`, then for each CPU below `smp_get_num_cpus()`: `exits` with acquire, then
+    `depth` with acquire. A CPU at depth 0 is done. For any other, the grace period waits
+    for its `exits` to differ from the value read.
+  - The order matters. `exits` read first means a CPU that leaves and re-enters between the
+    two reads is seen as done, rightly. The other order would miss that exit and wait for
+    another.
+  - It waits by checking again: briefly busy, then a jiffy's sleep each round, as readers
+    are short. It ends with `smp_mb()`.
+  - Uncertain means waiting: a CPU is never counted done unless a counter says so.
+- **Callbacks** (`call_rcu`, `kfree_rcu`, `rcu_barrier`):
+  - `call_rcu` may be called in any context, an interrupt handler included. It adds the
+    head to one FIFO list under a layer spinlock, and wakes the layer's RCU thread
+    ("amdgpu rcu", a kthread at normal priority).
+  - The thread takes the whole list, runs a grace period, then calls each callback with the
+    soft callback mark and preemption disabled, as a softirq would (`tree.c:2934`). A
+    preemption leak is warned about and repaired, as for timers. Callbacks added meanwhile
+    wait for the next round.
+  - `kvfree_call_rcu`:
+    - with a head, as Linux's unbatched form, but the object is found without slab
+      metadata: the head's offset in the object, below 4096 by Linux's own check
+      (`rcupdate.h:1121`), is kept in the head's `func`;
+    - the thread treats a `func` below 4096 as such an offset, and `kvfree`s the object.
+      No function can lie there (`KERNEL_BASE`), and `call_rcu` warns about a function
+      pointer below 4096;
+    - with no head, Linux's lines unchanged (`slab_common.c:1336-1339`).
+  - `rcu_barrier` adds a callback that completes a completion, and waits for it. The list
+    is FIFO, so every callback added before has run.
+  - At the layer's exit: `rcu_barrier`, then the thread is stopped. A callback added after
+    that is a warning.
+- **SRCU, the layer's own `srcu.h`,** on `srcutree.c`'s algorithm:
+  - an index and, per CPU, lock and unlock counts for each of the two indices, in the
+    `srcu_struct` itself (`DEFINE_STATIC_SRCU` defines it statically: no per-CPU section);
+  - readers as `__srcu_read_lock`/`__srcu_read_unlock` (`srcutree.c:771-791`), which may
+    sleep and move CPUs;
+  - `synchronize_srcu` under the struct's mutex: wait for the inactive index to drain, flip,
+    then wait for the other (`:1790-1852`), each check as `:515-600`. It sleeps between
+    checks, since readers may sleep (ioctls in `drm_dev_enter`).
+- **The bridge** gains no thread interface: the counters live beside the entries they count
+  (`lock.cpp`, the preemption calls), and the RCU thread is a layer kthread (§3.16.3).
+
+**What a hostile program could do:** in M1 no program reaches this. From M2:
+- **A grace period that ends early is a use after free.** Fences are reached under
+  `rcu_read_lock` and freed by `call_rcu` (`amdgpu_fence.c:925`), and a program can wait on
+  them (`drm_syncobj`). So the detection errs only towards waiting, and the tests plant
+  each way of ending early.
+- **A reader that blocks** stalls grace periods. Callbacks then pile up, which means
+  memory. Linux's build warns after 21 s (`RCU_CPU_STALL_TIMEOUT`); the layer warns once
+  per stall, naming the CPU. The layer already refuses to block in its atomic sections
+  (§3.16.2), so only a bug can cause one.
+- **Programs can make many callbacks** (fence churn). A round takes about a jiffy, and the
+  memory held is what was freed during it.
+- **Unload** waits for every callback (`rcu_barrier`, at `amdgpu_drv.c:3243` and at the
+  layer's exit), so no callback runs after the code is gone.
+
+**Tests (host):** the harness gives each thread a CPU number while it is in an atomic
+section, as RenkuOS keeps it there:
+- a grace period waits for a reader in each kind of section, and not for one that began
+  after it;
+- a CPU that leaves and re-enters between the two reads;
+- a blocking reader: warned about, counted out on the right CPU;
+- callbacks in order, from the interrupt handler too; `rcu_barrier`;
+- `kfree_rcu` with and without a head, the heap back where it was;
+- SRCU: `synchronize_srcu` waits for a sleeping reader that moved CPUs, not for one after
+  the flip;
+- a stress test: readers follow a pointer that a writer replaces and frees with `call_rcu`.
+  The harness poisons freed memory, and readers check they never see the poison.
+
+Planted bugs for each rule above.
 
 ## 4. The driver on RenkuOS
 
