@@ -798,7 +798,9 @@ groups, in the order they are designed, each needing those before it:
 4. **Threads and waiting:** `current`, `sched.h`, wait queues, completions, workqueues,
    kthreads, RCU, seqlocks, rw semaphores. Designed in parts (§3.16); task identity first (§3.16.1).
 5. **The device model:** `device.h`, `pci.h`, `module.h` and parameters, `firmware.h`,
-   ACPI, DMI, power management, `i2c.h`, backlight.
+   ACPI, DMI, power management, `i2c.h`, backlight. Designed in parts (§3.18). With sysfs
+   off, Linux's `device.h` turned out takeable unchanged, so the layer doesn't write it
+   (§3.18.1).
 6. **Files, fences and user copy:** `fs.h`, `file.h`, `dma-fence`, `dma-resv`, `dma-buf`,
    `sync_file`, `uaccess.h`. Each gets its threat note first (AGENTS.md §9).
 7. **Stubs that only hide** (§3.2): debugfs, tracepoints, dynamic debug.
@@ -3152,6 +3154,270 @@ run at exit (a leak), a node freed without RCU.
 planted bugs are caught. On the VM the layer builds, both sides, and links with the
 per-CPU section and its bounds; the census rises to 25 files (§7). Nothing of this part
 has run on RenkuOS or the card.
+
+### 3.18 The device model (part 1 design)
+
+Group 5 (§3.12). After `kgdb.h`, `xarray.h`, `asm/ioctl.h` and `average.h`, it stops the
+most files: on the host census (2026-12-07), `i2c.h` 555 (all display files, through
+`drm_dp_helper.h`), `firmware.h` 83, `module.h` 29, `pci.h` 28, `dev_printk.h` 21,
+`device.h` 13.
+
+**What the ported code uses.** Two sources:
+- the symbols P1's build of the modules imports (R3 §8.3,
+  `captures/2026-12-04-p1/out-dc/vmlinux-syms-sites.txt`): about 150 in this group, from
+  `drivers/base` (devices, managed resources, components, platform devices, firmware), `drivers/pci`,
+  `drivers/acpi`, `drivers/i2c`, `drivers/video` (backlight, aperture), `kernel/params.c`,
+  `kernel/module`, `kernel/irq` and power management;
+- `tools/header-uses.py` (new), which lists each name a Linux header declares and counts
+  the ported files using it. In `device.h`: `struct device` 315 files, `dev_get_drvdata` 24,
+  `dev_name` 12, `device_create_file` 11, `put_device` 7, `device_add` 2. `dev_printk.h`:
+  `dev_err` 170, `dev_info` 110, `dev_warn` 102, `dev_dbg` 72. `devres.h`: `devm_kzalloc` 6,
+  `devm_add_action_or_reset` 4, the group calls 2. `module.h`: `MODULE_FIRMWARE` 48,
+  `MODULE_LICENSE` 19, `module_init` 5, `module_exit` 7. `moduleparam.h`:
+  `module_param_named` 8, `module_param` 4. `firmware.h`: `request_firmware` 4,
+  `release_firmware` 6, `firmware_request_nowarn` 2, `request_firmware_direct` 1. `i2c.h`:
+  `struct i2c_adapter` 39, `devm_i2c_add_adapter` 11, `i2c_transfer` 8.
+
+  No ported file walks a device, class or bus list: `device_for_each_child`,
+  `class_find_device`, `class_for_each_device`, `bus_for_each_dev`, `driver_register` and
+  `class_interface_register` are unused, and `bus_find_device` is used only under
+  `CONFIG_DRM_AMD_ISP` (`amdgpu_acpi.c:1590-1619`), which is off.
+
+**The parts,** each designed from the sources before it is built, with a VM build after
+each:
+1. **Devices, kobjects, managed resources, `dev_printk`, modules and parameters, firmware**
+   (below). It brings `device.h`, `module.h`, `firmware.h` and `dev_printk.h`.
+2. **I2C:** `i2c.h` and the I2C core amdgpu's display buses and DRM's DP AUX adapters
+   register with (`devm_i2c_add_adapter`, `i2c_transfer`), and what `i2c.h` includes
+   (`acpi.h`, `irqdomain.h`, `of.h`, `regulator/consumer.h`, `rtmutex.h`). The EDID is read
+   through it (`drm_edid.c`), so it is on the display path.
+3. **PCI:** `pci.h`, config space, BARs and `ioremap`, the interrupt (§4.3), DMA masks and
+   mapping (§3.14 waits for `struct device`), the ROM, resizable BAR, and binding amdgpu's
+   `pci_driver` to the card (§4.1), with managed resources released at remove and after a
+   failed probe. Device links (`smu_v14_0_0_ppt.c:1826`, after `pci_get_class`) come here.
+4. **The platform:** ACPI (VFCT, ATIF, ATCS), DMI, backlight, platform devices, components,
+   IRQ domains, the VGA arbiter, the aperture handover (§6.3) and the power notifiers.
+
+#### 3.18.1 Part 1: devices, kobjects, managed resources, modules and firmware
+
+**Threats first** (AGENTS.md §9). Part 1 gives programs no new way in: M1 publishes no node
+for them (§0, §8).
+- **sysfs is off (below), so nothing amdgpu registers there exists.** On Linux that
+  includes writable files that set clocks, power limits and fans:
+  `power_dpm_force_performance_level`, `pp_dpm_sclk`, `pp_power_profile_mode`,
+  `pp_od_clk_voltage` and `pp_features` (`amd/pm/amdgpu_pm.c:2583`, `:2588`, `:2610`,
+  `:2611`, `:2617`), and hwmon's `pwm1`, `pwm1_enable` and `power1_cap` (`:3649-3650`,
+  `:3668`). No program can reach them. That agrees with §6.2: nothing in M1 changes
+  clocks, power or fans. A RenkuOS interface to any of them later gets its own threat note.
+- **No module parameter can be changed.** Linux sets them from the module loader's command
+  line or sysfs; here neither exists. Each keeps its default, which §6.2 relies on
+  (`ppfeaturemask`, `amdgpu_drv.c:202`). The test sets `ip_block_mask` through the control
+  node (§4.1).
+- **Firmware names come from the card.** amdgpu builds them from IP versions it reads from
+  the card's discovery table, and checks the length (`amdgpu_ucode.c:1515-1518`). The
+  module refuses an empty name, a leading `/` and any `..` component (M0 §3.2), so a name
+  can't leave the firmware folders.
+- **No code is unloaded while in use.** A stop is refused while any module holds a
+  reference, as Linux refuses `delete_module` (below).
+- **Lifetimes are Linux's.** A kobject or device is freed by its release function at the
+  last `put`, by Linux's own code (`lib/kobject.c:663-740`); tests check the layer's
+  release paths and order (§9).
+- **Uevents carry nothing out** of the kernel in M1 (below).
+
+**1. sysfs off: Linux's own stubs.** *This changes the port configuration:* `SYSFS` was on,
+as in Linux's build, with the stubs left to this design (§3.16.3).
+- With `CONFIG_SYSFS` off, Linux's `sysfs.h` gives stubs: creating a directory, file,
+  group or link returns 0 and creates nothing, and removing one does nothing
+  (`include/linux/sysfs.h:503-769`). That is Linux's own answer for a kernel without
+  sysfs, as `DEBUG_FS` off gives `-ENODEV` (§2). No ported file tests `CONFIG_SYSFS`. In
+  the headers it reads, the difference is stubs too: `pci_dev_assign_slot`
+  (`pci.h:1260-1264`), `msi_device_populate_sysfs` (`msi.h:394-400`),
+  `kernel_param_lock` (`moduleparam.h:319-329`), and `workqueue_sysfs_register`, which
+  returns 0 (`workqueue.h:891-896`; no ported queue sets `WQ_SYSFS`). No `Kconfig` of the
+  ported directories depends on `SYSFS`.
+- **`KERNFS` off too:** sysfs selects it; nothing else in the port does. `kernfs.h` then
+  gives its own stubs.
+- A departure from §3.2: these stubs don't log once, since they are Linux's own, as
+  `DEBUG_FS`'s are.
+
+**2. The headers, taken unchanged** (a change to §3.12, which had the layer write
+`device.h`): `device.h`, `dev_printk.h`, `device/bus.h`, `device/class.h`,
+`device/driver.h`, `device/devres.h`, `kobject.h`, `kobject_ns.h`, `klist.h`, `sysfs.h`,
+`kernfs.h`, `pm.h`, `pm_runtime.h`, `pm_wakeup.h`, `ioport.h`, `uidgid.h`,
+`uidgid_types.h`, `highuid.h`, `device-id/acpi.h`, `device-id/of.h`, `notifier.h`,
+`firmware.h` and `asm-generic/device.h`.
+- With sysfs off, every header `device.h` includes can be taken but one:
+  `energy_model.h` (`device.h:16`), which brings the CPU frequency and scheduler topology
+  headers (`energy_model.h:4-11`). Its only use in `device.h` is a field under
+  `CONFIG_ENERGY_MODEL` (`device.h:731-733`), which is off, and no ported file uses it.
+  So the layer's `energy_model.h` is Linux's structures and its stubs for
+  `ENERGY_MODEL` off (`energy_model.h:13-103`, `:345-423`) as marked blocks, over
+  `types.h` and `cpumask_types.h`.
+- Taking Linux's `struct device` whole means every field, inline helper
+  (`dev_get_drvdata`, `dev_name`, `kobj_to_dev`, `device_is_registered`) and size is
+  Linux's: no field to get wrong. The functions behind the headers are the layer's, as
+  `wait.h` is taken over the layer's `wait.c`.
+- `asm/device.h`: x86's build generates a one-line wrapper of `asm-generic/device.h`
+  (`arch/x86/include/generated/asm/device.h` in Linux's build); the layer's is the same,
+  as its `asm/ioctl.h` is.
+- With `PM` off (port configuration), `pm_runtime.h` gives Linux's runtime-PM stubs.
+- `module.h` and `moduleparam.h` are the layer's (5 and 6).
+
+**3. kobjects: `lib/kobject.c`, as marked blocks.**
+- Everything the ported code calls (`kobject_init`, `kobject_init_and_add`,
+  `kobject_get`, `kobject_put`, `kobject_del`, `kset_register`, `kobject_set_name`) and
+  what they call, unchanged: the reference count, the parent's reference, joining a kset,
+  and the cleanup that calls the type's `release` at the last `put` and then drops the
+  parent (`kobject.c:663-700`). With sysfs off, `create_dir` (`:67-104`) runs Linux's
+  stubs and succeeds, so `state_in_sysfs` is set as on Linux and `kobject_del` runs at
+  cleanup as it would there.
+- Left out: `CONFIG_DEBUG_KOBJECT_RELEASE` (off; its delay needs `random.h`,
+  `kobject.c:20`, `:701-728`) and the namespace type registry (`:1025-1111`), which
+  nothing registers.
+- **`kobject_uevent_env`: Linux's checks, then no delivery.** Linux marks a "remove" event
+  sent, finds the kset, honours `uevent_suppress` and the kset's filter
+  (`lib/kobject_uevent.c:476-529`), and then broadcasts over netlink (`CONFIG_NET`) or runs
+  the helper program (`:615-616`). With neither, it builds the event and returns 0. The
+  layer keeps the checks as a block, then logs the action, the kobject's name and the
+  driver's extra variables (rate-limited), and returns 0.
+  - **For M2:** DRM's hotplug event is one of these (`drm_sysfs.c:430`, `:451`, `:476`,
+    `:510`; `drm_drv.c:609`). On RenkuOS a display hotplug has to reach app_server
+    another way; M2 designs it. In M1 the log line shows it.
+
+**4. Devices: `drivers/base/core.c`, the parts the port reaches.**
+- **As marked blocks:** `device_initialize` (`core.c:3231-3250`) without the DMA-coherence
+  and swiotlb lines, which come with DMA mapping in part 3; `device_release`
+  (`:2616-2644`), which frees managed resources, then calls the device's, its type's or
+  its class's release, and warns if there is none; `device_ktype`, `dev_uevent_filter`
+  and `dev_uevent_name` (`:2665-2696`); `get_device` and `put_device` (`:3870-3885`);
+  `dev_set_name` (`:3558-3567`); `dev_driver_string` (`:2468-2478`);
+  `device_create_file` and `device_remove_file` (`:3118-3147`); `devm_device_add_group`
+  (`:2946`); `dev_err_probe` (`:5149`); `device_register` and `device_unregister`; and
+  `devices_init`'s `devices` kset (`:4214`), made at the layer's start.
+- **`device_add` and `device_del`: Linux's steps that apply,** in Linux's order
+  (`:3643-3834`, `:3919-3989`): take a reference; the name from `init_name`, or the bus's
+  name and the id, or `-EINVAL`; take the parent; inherit its NUMA node; `kobject_add`
+  under it; the `KOBJ_ADD` uevent; drop the reference. On an error, Linux's unwinding for
+  those steps. `device_del` undoes them, with the `KOBJ_REMOVE` uevent.
+  Left out, with the reason:
+  - sysfs files, class links and attribute groups: sysfs is off (1);
+  - `devtmpfs_create_node` for a device with a device number: M1 publishes no node (§0).
+    DRM's minors (`drm_drv.c:195`) are where M2 and M3 publish `/dev/gpu` and
+    `/dev/graphics` nodes (M0 §4), and they design it;
+  - power management: `PM` is off;
+  - firmware nodes and device links: `OF` is off, and links come in part 3;
+  - `bus_probe_device`: the layer matches no drivers. The one binding, amdgpu's
+    `pci_driver` to the card, is part 3's (§4.1);
+  - the private part (`dev->p`, `device_private_init`) and its lists of children and class
+    devices: no ported code walks them (above). `dev->p` stays NULL, which
+    `device_release`'s `kfree(p)` accepts.
+- **Classes and buses: a registry, no lists.** `class_create`, `class_destroy`,
+  `class_register`'s two namespace checks (`class.c:178-196`) and `class_create_release`
+  as blocks. Registering records the class in a list of registered classes, which stands
+  for Linux's `class_to_subsys`: `class_create_file` then fails with `-EINVAL` for a class
+  not registered, as Linux's does (`class.c:129-142`), and succeeds without a file for one
+  that is. `class_unregister` drops it and calls `class_release`. `bus_register` and
+  `bus_unregister` the same, for `cec`'s bus (`cec-core.c:471`).
+
+**5. Managed resources: `drivers/base/devres.c`, as marked blocks.** Everything but page
+and per-CPU allocations (`devres.c:19-1228`; the page and per-CPU allocations after it are left out): nodes, groups, actions,
+`devm_kmalloc`, `devm_kmemdup`, and `devres_release_all`, which releases in reverse order
+of adding. Its debug log (`CONFIG_DEBUG_DEVRES`, off) and its tracepoint stub (group 7).
+They are released by `device_release` here; at driver unbind and after a failed probe by
+part 3, as Linux's driver core does.
+
+**6. `dev_printk`.** `dev_printk.h` unchanged, and `core.c`'s `__dev_printk`,
+`_dev_printk` and the `_dev_err` family (`:5019-5069`) as a block: the message is
+"driver device: text", with `dev_driver_string` and `dev_name`. Linux then passes the
+level and a structure of device details to `vprintk_emit` (`:4993-5002`); those details
+are for `/dev/kmsg`'s readers, which RenkuOS hasn't got. So the layer's
+`dev_vprintk_emit` gives the level and the text to the layer's `printk` (§3.10), which reads
+the level after formatting.
+
+**7. Modules: one `struct module` per Linux module, run in Linux's order.**
+- **Linux:** each `.ko` gets a `struct module __this_module`, written by `modpost`, with
+  its name, `init_module` and `cleanup_module` (`scripts/mod/modpost.c:1870-1880`).
+  `module_init(fn)` makes `init_module` an alias of `fn` (`module.h:131-136`), and
+  `THIS_MODULE` is `&__this_module` (`init.h:172-174`).
+- **Here every module is linked into one add-on,** so each name would be defined many
+  times. So:
+  - **`THIS_MODULE` stays Linux's** (`init.h` is taken), and `__this_module` gets a name
+    per module through an assembler label in the header read before any other
+    (`renku/renamed.h`, §3.6): `renku_this_module_<module>`, from `__KBUILD_MODNAME`,
+    which the build defines per object as Linux's does (`scripts/Makefile.lib:22-23`);
+  - **`module_init(fn)`** makes `renku_init_module_<module>` an alias of `fn`, and
+    `module_exit` `renku_cleanup_module_<module>`, as Linux's do, with the same type checks
+    (`__inittest`, `__exittest`);
+  - **a generated file, as `modpost` writes one,** defines each module's `struct module`:
+    its name, its init and exit if its objects define them (found with `nm`, as `modpost`
+    finds `init_module`), and the reference count. `tools/gen-modules.py` writes it at
+    link time. It refuses a module missing from the order list.
+- **The order is Linux's dependency order.** Linux loads a module after those it depends
+  on. `config/modules.tsv` lists each module with its dependencies, copied from the
+  `depends=` field of P1's build (`.modinfo` of each `.ko` in `LINUX_BUILD`, read
+  2026-12-07): `drm` on `drm_panel_orientation_quirks`; `drm_kms_helper`, `drm_exec`,
+  `drm_buddy`, `drm_suballoc_helper`, `ttm`, `gpu-sched`, `amdxcp` and
+  `drm_panel_backlight_quirks` on `drm`; `drm_display_helper` on `drm`, `drm_kms_helper`
+  and `cec`; `drm_ttm_helper` on `drm` and `ttm`; `amdgpu` on all of them and
+  `i2c-algo-bit`. The generator orders them so that each comes after its dependencies, and
+  refuses a cycle. Code Linux builds into the kernel (`modules.builtin`: `buddy`, the
+  `lib` files, `aperture`, `hdmi`, `dma-resv`) runs first, since Linux runs initcalls
+  before any module loads; of those, only `buddy` has an init (`buddy.c:1630-1631`).
+- **When:** at the control node's start, after the layer's own start (§3.17), never at
+  load (§4.1). If an init fails, the inits already run are undone in reverse and the
+  start fails, as `modprobe` stops at a module that fails to load.
+- **Stop:** in reverse order. Each module is stopped with Linux's rule: the loader's own
+  reference is dropped, and if any other remains, the stop is refused with `-EWOULDBLOCK`
+  (`kernel/module/main.c:758-785`). The modules not yet stopped keep running, as after a
+  refused `rmmod`, and the stop can be tried again.
+- `try_module_get`, `module_put` and `module_refcount` are Linux's (`main.c:935-960`,
+  `:795-798`; the base count `:647-657`), as blocks. They are
+  reached through `fops_get` and the I2C core.
+- **The rest of `module.h`:** `MODULE_LICENSE`, `MODULE_FIRMWARE`, `MODULE_DEVICE_TABLE`
+  and the other information macros write to `.modinfo`, which the build refuses
+  (`config/refused-sections.tsv`); here they expand to nothing. `MODULE_IMPORT_NS` and
+  `module_name` as Linux's. The `*_initcall` macros are `module_init`, as Linux's are for
+  a module (`module.h:111-129`).
+
+**8. Parameters: the default values.** The layer's `moduleparam.h` keeps Linux's type
+checks (`param_check_*`), so a wrong type still fails the build, and writes no
+`__param` entry: no loader reads one. So every parameter keeps its initial value. A
+settings file, RenkuOS's way of giving a driver parameters, is a later design with its own
+threat note: it would reach `ppfeaturemask` and the parameters Linux marks unsafe.
+
+**9. Firmware: `firmware.h` over M0's loader.**
+- `request_firmware`, `firmware_request_nowarn`, `request_firmware_direct` and
+  `release_firmware` call the `generic/gpu` module's `request_firmware` and
+  `release_firmware` (M0 §3.7). Linux's `nowarn` and `direct` variants differ only in
+  warnings and fallbacks (`drivers/base/firmware_loader/main.c:968-980`, `:995-1005`;
+  M0 §3.1), so both pass `GPU_FIRMWARE_OPTIONAL`, which only silences a missing file.
+- **Linux's checks first:** a NULL `firmware_p` is `-EINVAL`; an empty name is
+  `-EINVAL`, with `*firmware_p` NULL (`main.c:835-842`). On any failure `*firmware_p` is
+  NULL.
+- **`struct firmware`** (`firmware.h:13-19`) is allocated by the layer; `data` and `size`
+  point at the module's read-only copy, and `priv` holds the module's handle.
+  `release_firmware(NULL)` does nothing, as Linux's.
+- **Errors:** `B_ENTRY_NOT_FOUND` is `-ENOENT`, Linux's for a missing file
+  (`main.c:498`); `B_BAD_VALUE` is `-EINVAL`, `B_NAME_TOO_LONG` `-ENAMETOOLONG`
+  (`:532-536`), `B_NO_MEMORY` `-ENOMEM`. The other refusals (not a regular file, empty,
+  too large, changed between `stat` and `fstat`, a short read) are `-EIO`. *Not verified:*
+  Linux's codes for those come from `fs/kernel_read_file.c`, outside the sparse clone. No
+  ported caller tests the code: amdgpu turns every failure into `-ENODEV`
+  (`amdgpu_ucode.c:1520-1528`).
+- **May block** (the module's note, `gpu_module.h:121`): called with interrupts off or
+  preemption disabled, the layer warns and returns `-EINVAL` instead of calling it.
+- The module is taken with `get_module` at the layer's start and put at its end.
+
+**10. `lib/kasprintf.c` unchanged** (`kasprintf`, `kvasprintf`, `kvasprintf_const`), as
+§2 planned: kobject names are made with it.
+
+**Tests (host, lighter, §9):** a kobject's release runs once, at the last `put`, after its
+children's; `device_add` and `device_del` take and drop the parent; managed resources are
+released in reverse order, and by group; a module stop is refused while a reference is
+held and the order is kept; firmware's checks and error codes against a fake module;
+`dev_printk`'s prefix. Planted bugs only for the safety rules: a release run twice or not
+at all, a stop that ignores a reference, a failed firmware request leaving `*firmware_p`
+set, and firmware requested where blocking is not allowed.
 
 ## 4. The driver on RenkuOS
 
