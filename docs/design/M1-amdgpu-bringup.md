@@ -2805,6 +2805,24 @@ The stages, a choice of this design:
 ## 7. Building
 
 - **On the VM, with GCC 13.3,** as M0 (M0 §11).
+- **First build on RenkuOS (2026-12-06),** on the build VM (nightly hrev60072+1826), with
+  GCC 13.3 against `renkuos-source` `ba6f37a4` (`tools/renkuos-build.sh`, run through
+  `tools/vm-build.sh`). Run once:
+  - the layer's Linux side (`layer/src/linux`) and the seven Linux `lib/` files it relies
+    on compiled;
+  - its RenkuOS side (`layer/src/renku`, 8 files) compiled with jam's own flags for a
+    kernel driver, read with `jam -n -a -dx radeon_hd`, `-Werror` included;
+  - linked as a kernel add-on as jam links a driver (`-shared -nostdlib --no-undefined`
+    against `kernel.so` and `libgcc-kernel.a`): 155,272 bytes, no undefined symbol. So
+    every kernel function the layer calls is one `kernel.so` exports. The link has no
+    driver hooks yet, and was not loaded;
+  - a census of the ported modules: 12 of 1,060 Linux files compiled (amdgpu 4 of 949,
+    drm 1 of 46, the builtin `lib/` files 7 of 11). Each other file stops at its first
+    missing header: `linux/kgdb.h` for 525, through DC's `os_types.h:31`, then
+    `xarray.h` 152, `firmware.h` 81, `pci.h` and `module.h` 28 each. The headers groups
+    still to do (§3.12) are what is missing.
+  - *Not checked:* that this `kernel.so`, built from the source at `ba6f37a4`, exports
+    the same symbols as the nightly's kernel.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
