@@ -167,7 +167,7 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | `jiffies`, ktime, delays, sleeps | `system_time_nsecs()`, `snooze`; `jiffies` computed when read | §3.15 |
 | timers, hrtimers | a layer thread and timed waits, not `add_timer`'s interrupt-context hooks | §3.15; group 4 |
 | workqueues, delayed work, kthreads | kernel threads (`spawn_kernel_thread`) and condition variables | R4 §5; OpenBSD's structure |
-| `current`, pids, the program | a task per thread made at the layer's entry points; one leader per team, tied to it with `team_associate_data` | §3.16.1 |
+| `current`, pids, the program | a task per thread made at the layer's entry points; one leader per team, gone on the "teams" service's `TEAM_REMOVED` | §3.16.1 |
 | interrupts | one MSI vector (`configure_msi`, `install_io_interrupt_handler`) | R4 §1, §5; R3 §2.4 |
 | PCI config space, BARs, bus mastering | the PCI module | R4 §1 |
 | `ioremap`, `ioremap_wc` | `map_physical_memory`, uncached or write-combining | R4 §2 |
@@ -1434,13 +1434,29 @@ Group 4 is designed in parts, each before its code:
   - Thread ids wrap, skipping only ids in use (`thread.cpp:2612-2627`).
   - The `serial_number` fields are set to -1 and never assigned (`team.cpp:436`,
     `thread.cpp:267`), so they can't tell two objects apart.
-- **A team carries data that is told when the team goes:**
-  - `team_associate_data` adds an object to the current team (`team.cpp:3858-3862`,
-    `team.h:64`).
-  - `Team::~Team` calls each object's `OwnerDeleted` first, before freeing anything
-    (`team.cpp:521-523`). `system_info.cpp:403-406` uses it the same way.
-  - `PrepareForDeletion` takes a mutex (`team.cpp:3826-3830`), so `~Team` runs where a
-    lock may be taken and memory freed.
+- **Three ways to learn that a team has gone:**
+  - **The "teams" notification service** (`team.cpp:98-103`, `:406-423`). A notice names
+    the event, the team id and the `Team` object itself (`"teamStruct"`, `:420`).
+    - `TEAM_REMOVED` is sent from `team_delete_team` once all the team's threads have gone
+      and the team is unlocked (`:3407`, `:3450-3452`).
+    - `TEAM_EXEC` is sent at exec, after the team is renamed (`:2071`, `:2091`).
+    - A listener is added with `NotificationManager::AddListener("teams", mask, listener)`,
+      as the system profiler does (`debug/system_profiler.cpp:418-420`).
+    - The service holds its recursive lock while it calls listeners
+      (`events/Notifications.cpp:257-261`, `:174-190`). `RemoveListener` takes the same
+      lock (`:233-236`). So when `RemoveListener` returns, no listener call is running, and
+      none will come.
+  - **Team watchers:** `start_watching_team` adds a hook that `team_delete_team` calls with
+    the team locked (`team.cpp:3624-3650`, `:3413`, `:3426-3434`). `stop_watching_team` finds
+    the team by id (`:3654-3661`). Once a dying team has left the team table, it can't be
+    found, while its hook may still be about to run.
+  - **Data tied to a team:**
+    - `team_associate_data` adds an object to the current team (`team.cpp:3858-3862`,
+      `team.h:64`).
+    - `Team::~Team` calls each object's `OwnerDeleted`, before it frees anything
+      (`:521-523`), and then drops its reference, which may delete the object
+      (`:3842-3845`).
+    - `team_dissociate_data` acts only on the current team (`:3872-3875`).
 - **A thread doesn't end inside the kernel.** A deadly signal is acted on only on the way
   back to user space (`thread.cpp:2525-2539`, `signal.cpp:924-931`). So a thread that is
   inside the layer leaves it before it can end.
@@ -1460,14 +1476,20 @@ Group 4 is designed in parts, each before its code:
 
     Each calls one helper, `renku_enter()`, before Linux code runs, and `renku_leave()`
     after it.
-  - **On a thread's first entry** the helper makes its task from an object cache, as
-    RenkuOS keeps its own `Thread` objects (`thread.cpp:2904`). This is process context. If
-    it fails, the hook returns `B_NO_MEMORY` before any Linux code runs. Nested entries are
+  - **On a thread's first entry** the helper makes its task with the layer's `kmalloc`
+    (§3.13). This is process context. If it fails, the hook returns `B_NO_MEMORY` before
+    any Linux code runs. Not an object cache, as RenkuOS keeps its own `Thread` objects
+    (`thread.cpp:2904`): `object_cache_free` stores into a depot under its `rw_lock`, which
+    sleeps (`src/system/kernel/slab/Slab.cpp:1401-1404`, `slab/ObjectDepot.cpp:311-314`,
+    `slab/ObjectDepot.h:19`).
+    A task's last reference may be dropped with interrupts disabled, and the layer's
+    `kfree` handles that (§3.13). Nested entries are
     counted, and the last leave takes the task out of the map and drops the map's reference.
-  - **`current` looks the thread up** in a map from thread id to task. The map is an open
-    hash table under a read-write spinlock taken with interrupts disabled, as RenkuOS's own
-    thread table is (`thread.cpp:395-396`). So `current` never allocates and never fails,
-    and it works with interrupts disabled.
+  - **`current` looks the thread up** in a map from thread id to task. The map is a hash
+    table of fixed buckets whose links are in the tasks themselves, so adding a task never
+    allocates. It is split into 16 shards, each under one of the layer's spinlocks, which
+    disable interrupts (§3.7), as the layer's block table is (§3.13). So `current` never
+    allocates and never fails, and it works with interrupts disabled.
   - **A thread id can't be reused while it is in the map.** Its thread is inside the
     layer, so it is alive (above).
   - **A task is freed at its last reference.** A `get_task_struct` keeps the task after its
@@ -1481,17 +1503,31 @@ Group 4 is designed in parts, each before its code:
 - **Each program has one leader task, its `group_leader`.**
   - **It holds** the program's `struct pid` (the tgid), its name and its `mm`, and it is
     reference-counted. Each thread's task holds a reference on its leader.
-  - **It is made at the program's first entry.** It is kept in a second map, keyed by the
-    `Team` object, and tied to the team with `team_associate_data`. `OwnerDeleted` takes it
-    out of the map, marks it gone and drops the team's reference.
-  - **It is keyed by the object, not the team id.** The key leaves the map before
-    `~Team` frees the object. So a new team, with a reused id or at the same address, never
-    finds an old leader.
+  - **It is made at the program's first entry.** It is kept in a second map of the same
+    kind, keyed by the `Team` object.
+  - **The layer learns that a program has gone from the "teams" service.** Its listener
+    is added when the driver loads, before any entry, and removed when it unloads.
+    - On `TEAM_REMOVED` the listener finds the leader by the notice's `Team` object, takes
+      it out of the map, marks it gone, and drops the map's reference.
+    - On `TEAM_EXEC` it copies the team's new name into the leader.
+    - The listener runs in process context, so it may take the layer's locks and free.
+  - **It is keyed by the object, not the team id.** The key leaves the map at
+    `TEAM_REMOVED`, while the object still exists. So a new team, with a reused id or at
+    the same address, never finds an old leader.
+  - **Rejected:**
+    - `team_associate_data`: the layer can't undo it for another team when the driver
+      unloads, so a team that outlives the driver would later call `OwnerDeleted`, and
+      delete the object, in code that is gone (above).
+    - Team watchers: when the driver unloads, a dying team's hook may still be about to
+      run in code that is gone (above).
+
+    The "teams" listener has neither problem, because `RemoveListener` waits for any call
+    in progress.
   - **The layer's own `linux/pid.h`:**
     - `task_tgid(t)` is the leader's `struct pid`;
     - `get_pid` and `put_pid` count references on the leader;
     - `pid_task(pid, PIDTYPE_TGID)` gives the leader while its team lives, and `NULL` once
-      `OwnerDeleted` has run.
+      `TEAM_REMOVED` has been seen. As on Linux, that is once all its threads have gone.
   - **The leader is not a thread.** Nothing waits on it, and its `__state` is never set.
     On Linux the main thread is its own leader. Here the main thread's task and the leader
     are two objects with the same pid, since a team's id is its main thread's id. The
@@ -1510,15 +1546,18 @@ Group 4 is designed in parts, each before its code:
     ported code needs kernel threads grouped.
   - So a DRM file that the driver opens for itself (fbdev emulation, M2) keeps its thread's
     own pid.
+  - No notice tells the layer when a kernel thread outside the layer ends. So its leader is
+    marked gone when the thread leaves the layer for the last time. The layer's own threads
+    stay inside the layer for their whole life (part 3).
 - **The fields:**
   - `pid` is the RenkuOS thread id. `tgid` is the team id, or for a kernel thread its own
     id.
   - **`comm`** is the thread's name for a thread's task and the team's name for a leader.
-    - It is copied at entry, through `get_thread_info` and `get_team_info`.
-    - It is cut to 15 characters and padded, as Linux's writer does.
-    - A leader's name is copied again at each first entry of a thread, since exec renames
-      the team. Copying with padding keeps readers safe without a lock, by Linux's own rule
-      (`sched.h:2041-2051`).
+    - It is copied through `get_thread_info` and `get_team_info`: a thread's name when its
+      task is made, a team's when its leader is made and again on `TEAM_EXEC`, since exec
+      renames the team (above).
+    - It is cut to 15 characters and padded, as Linux's writer does. Copying with padding
+      keeps readers safe without a lock, by Linux's own rule (`sched.h:2041-2051`).
     - **Departure from Linux:** control bytes (below 0x20, and 0x7f) become `?`. A program
       chooses its threads' names and its executable's name, and names reach the syslog
       through `printk`, where a newline could make a false log line. Only the log text
@@ -1564,7 +1603,9 @@ Group 4 is designed in parts, each before its code:
 - a team gone: `pid_task` gives `NULL`, and references held stay valid. A new team at the
   same address gets a new leader;
 - a kernel thread: its own leader, `PF_KTHREAD`, no `mm`;
-- `comm`: cut at 15, control bytes replaced, a leader's name copied again;
+- `comm`: cut at 15, control bytes replaced, a leader's name copied again on `TEAM_EXEC`;
+- `TEAM_REMOVED` for a team never seen, and for one seen: only the second marks a leader gone;
+- unloading with leaders left: each is dropped, and the leak reported;
 - outside an entry: the static task, and one warning;
 - the task can't be made: the entry returns `B_NO_MEMORY`, and no Linux code runs;
 - planted bugs (`tests/host/mutations.tsv`).
