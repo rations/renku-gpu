@@ -4322,8 +4322,8 @@ memory pressure and allocation failure on RenkuOS (the host covers the layer's s
 suspend, and a team dying while a thread of it is inside the layer (only a child that has
 left it). *As built, the last one is tested:* see below.
 
-**As built (2026-12-07).** Host checks run here; the machine run is recorded below when
-done.
+**As built (2026-12-07).** Host checks first; the machine run is at the end of this
+list.
 - **`start.c` as designed, with one change:** the radix tree's init comes right after
   entering, before the timers, so that stop's exits run in plain reverse of start's inits.
   `renku_layer_started()` tells the driver's `uninit_driver` whether a stop is owed.
@@ -4373,6 +4373,66 @@ done.
 - **Planted bug:** `start: workqueue left on a failed start` (`mutations.tsv`) is caught by
   `test_layer` (the test hangs at the next start, and `mutate.py` counts the hang as
   caught).
+
+**Run on the test machine (2026-12-07):** an RX 9060 XT (1002:7590) machine, RenkuOS
+hrev60072+1826, booted by the person, who was at its screen. Run over ssh with
+`tools/run-layer-test.sh` (dev tree `153fb96`), as root. Raw outputs are kept locally
+(`captures/`, not tracked).
+- **Check:** RenkuOS running, rollback state `state_2026-12-04_06:16:52`, none of the
+  test's files present; the machine's kernel defines all 80 symbols `layer_test` takes and
+  all 33 M0's `gpu` module takes, compared with their version.
+- **Install:** the checksums on the machine matched the built files. Listing `/dev/gpu`
+  loaded the driver ("layer_test: loaded") and published `gpu/layer_test/control`.
+- **First run (run 0):** all nine kernel checks passed. The program failed 1 of 55 checks:
+  it expected `B_DEV_INVALID_IOCTL` for an unknown op, but RenkuOS's `common_ioctl` turns
+  that into `ENOTTY` before a program sees it (`src/system/kernel/fs/fd.cpp:527-528`).
+  M0's probe already expected that (`m0probe.cpp:201-204`). The program was wrong and the
+  driver right: the program was fixed and rebuilt (the program only, on the VM), and the
+  driver stayed loaded.
+- **Runs 1 to 3, 30 s apart:** each 55 checks in the program, 0 failed, exit 0. Every
+  kernel check passed in every run:
+  - memory 68 checks;
+  - time 31;
+  - locks 32 (twice: in the first cycle and in the second);
+  - waits 7;
+  - threads, timers, work and RCU 214;
+  - interrupt 1,004;
+  - tasks 5;
+  - log 1;
+  - firmware 4.
+
+  Measured, run 1 / 2 / 3:
+  - the clock across CPUs went back 0 ns, in 18.1 / 19.6 / 17.2 million samples;
+  - `msleep(20)` overshot by 4 / 3 / 3 µs, and `udelay(100)` by 88 / 79 / 109 ns;
+  - a 50 ms delayed work ran at 49.5 / 49.1 / 49.1 ms, and a 20 ms timer at 19.5 / 19.1 /
+    19.1 ms: on time in jiffies, as on the host;
+  - from the timer interrupt, a wake took 3 / 4 / 4 µs on average and 15 / 14 / 18 µs at
+    worst; all 1,000 work items and 1,000 timers were reached each time;
+  - the locks test's threads ran on 9 to 12 different CPUs;
+  - `current->pid` and `tgid` matched the program's thread and team, and the
+    interruptible wait returned `-ERESTARTSYS` 300 ms in, when the program signalled.
+
+  Each cycle and each failure path left none of the layer's areas or threads in the
+  kernel team. The child that entered the layer and exited took its task with it (1
+  program before, 1 after). An owner killed while idle took 3 ms or less to go, and one
+  killed while waiting inside the layer took under 1 ms. Each time the layer stopped
+  ("owner gone; stopping the layer") with nothing left, and started again.
+- **Temperature** (`/dev/power/amd_thermal/0`, the CPU): 39.3 to 45.1, 39.3 to 44.2 and
+  39.7 to 45.6 °C, before and after each run.
+- **Syslog:** each run's three log lines appear once, in order, with their level words
+  ("amdgpu: error: ", "amdgpu: warning: ", none for info). The firmware loaded once per
+  run with the pinned SHA-256, the missing file was logged once per run, and the quiet one
+  never. There was no panic, WARN, "still allocated", "left at exit", "still inside" or
+  "stop failed" line.
+- **Cleanup:** the files were removed, and the driver was unloaded ("driver "layer_test"
+  removed", "layer_test: unloaded"); the rollback state is unchanged. An empty
+  `/dev/gpu/layer_test` directory stays in devfs until the next boot. That is RenkuOS's
+  behaviour at this build: unpublishing removes only the node, never the directories made
+  on the way to it (`src/system/kernel/device_manager/devfs.cpp:594-602`), and a later
+  node at that path replaces the empty directory (`:744`).
+- **Not tested on the machine:** PCI binding and interrupts on a real vector (stage A);
+  memory pressure; "Disable user add-ons" (not needed: nothing went wrong); a second boot;
+  the NVIDIA machine.
 
 ## 5. Firmware
 
@@ -5430,6 +5490,7 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
 2. **The layer alone, on the test machine** (§4.4; moved ahead of the rest of part 1 by the
    person, 2026-12-07). A test driver exercising locks, waits, timers,
    work queues, memory and pages, without the GPU. The VM is never used for kernel add-ons.
+   **Done 2026-12-07:** three runs on the RX 9060 XT machine, every check passed (§4.4).
 3. **Stages A to D on the card,** one run each, each with the person's yes.
 4. **Stage E, the gate,** three runs.
 
@@ -5505,8 +5566,11 @@ this in M1.
 - Whether the TSC that `system_time_nsecs()` reads agrees across CPUs on the test machines
   (§3.15). `jiffies` and `ktime` read it on whichever CPU the caller runs, so they are
   monotonic across CPUs only if it does. Linux checks this at boot. RenkuOS sets every
-  TSC to 0 together at boot (`arch/x86/arch_cpu.cpp:1432-1451`, read 2026-12-07); how far
-  apart they stay is measured in part 2 (§4.4).
+  TSC to 0 together at boot (`arch/x86/arch_cpu.cpp:1432-1451`, read 2026-12-07).
+  *Measured 2026-12-07 on the RX 9060 XT test machine (§4.4):* `ktime_get` written on one
+  CPU and read on another never went back, in 17 to 20 million samples per run, in four
+  runs. That is one machine, one boot, and about half a second per run; the NVIDIA
+  machine is still to measure.
 - Whether RenkuOS suspends, which would make boot time differ from monotonic time
   (§3.15). Not read; they are the same in the layer.
 - `layer/src/renku/time.cpp` (§3.15): a host syntax check only, not a RenkuOS build.
