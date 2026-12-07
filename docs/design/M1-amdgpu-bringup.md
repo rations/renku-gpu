@@ -4320,7 +4320,59 @@ next boot unless something opens `/dev/gpu`.
 **Not tested here:** PCI binding, MSI and interrupt handlers on a real vector (stage A),
 memory pressure and allocation failure on RenkuOS (the host covers the layer's side),
 suspend, and a team dying while a thread of it is inside the layer (only a child that has
-left it).
+left it). *As built, the last one is tested:* see below.
+
+**As built (2026-12-07).** Host checks run here; the machine run is recorded below when
+done.
+- **`start.c` as designed, with one change:** the radix tree's init comes right after
+  entering, before the timers, so that stop's exits run in plain reverse of start's inits.
+  `renku_layer_started()` tells the driver's `uninit_driver` whether a stop is owed.
+- **Start creates no areas.** The slab and page code create theirs at first use, so
+  `test_layer`'s loop over area failures has nothing to fail (n = 0 is accepted). Its loop
+  over heap failures failed each of more than 50 allocations of start in turn; each was
+  undone with nothing left.
+- **Stop can fail:** it enters the layer, which may allocate the caller's task
+  (`-ENOMEM`). The driver then keeps the layer started and logs "stop failed";
+  `uninit_driver` tries again.
+- **`renku_task_programs()`** (`task.c`, new) counts the program teams the layer keeps a
+  task for. The driver's fourth op (`LAYER_TEST_TASKS`) returns it, any descriptor may call
+  it while the layer is started, and the probe uses it for the child that enters and exits
+  (test 7's third point moved to the probe).
+- **Timer and sleep checks are in jiffies,** not nanoseconds: Linux runs a timer once
+  `jiffies` reaches its expiry (`kernel/time/timer.c:2354-2355`), and `msleep` is
+  `schedule_timeout_uninterruptible(msecs_to_jiffies(...))`
+  (`kernel/time/sleep_timeout.c:313-319`). The host run saw a 50 ms delayed work run at
+  49.7 ms, which is correct in jiffies. The overshoot in time is still measured.
+- **`kthread_stop` before the thread first runs gives `-EINTR`** (`kernel/kthread.c:431-437`),
+  so test 5 waits for each thread to run before stopping it.
+- **The host harness reuses joined thread slots** once all 48 are used. Reuse waits until
+  then, so `test_kthread`'s check that a thread is joined at the next create still holds.
+- **The probe** also tests a child killed while its thread waits inside the layer (test 7's
+  interruptible wait), which the design left untested. It must die within 2 s, and the
+  layer must stop with nothing left. The probe runs as root and checks that the kernel
+  team's lists were not refused: for anyone else `_user_get_next_area_info` refuses another
+  team's areas (`vm/vm.cpp:5827-5831`), and an empty list would pass for a clean one. Of
+  the pointer checks, the probe keeps NULL, a kernel address and an unaligned buffer. The
+  module's range checks (`gpu.cpp`'s `check_user_range`) are M0's, and M0's probe tested
+  them.
+- **The build:** `tools/renkuos-build.sh` step 5 links `layer_test` from the layer's
+  objects, the Linux lib files, the module table, `layer_ktest.o` and `layer_test.o`, as
+  step 3 links the layer. It builds `layer_probe` with the system's `g++`.
+  `tools/vm-build.sh` copies both back. The run script is in the dev tree, next to the
+  binaries. Its machine settings (`RENKU_TEST_HOST`, `LAYER_TEST_FIRMWARE`,
+  `LAYER_TEST_GPU_MODULE`) are in `tools/local.conf`.
+- **The VM build** (§7, 2026-12-07, hrev60072+1826): every step ok, no warning;
+  `layer_test` 389,704 bytes, no undefined symbol; `layer_probe` 16,976 bytes. Dev tree
+  `64bdd23`.
+- **Host results:** `test_layer` 796 checks, 0 failed (run twice); `test_ktest` (tests 1 to
+  6 and 8, with a harness thread as the timer interrupt) 1,400 checks, 0 failed (three
+  runs); after the changes, `test_task` 170, `test_kthread` 98, `test_rcu` 3,143,
+  `test_workqueue` 125 and `test_timer` 276 checks, 0 failed. The host run caught three
+  mistakes in the tests themselves before any reached the machine: `-EINTR`, a last timer
+  still pending, and the jiffies rounding.
+- **Planted bug:** `start: workqueue left on a failed start` (`mutations.tsv`) is caught by
+  `test_layer` (the test hangs at the next start, and `mutate.py` counts the hang as
+  caught).
 
 ## 5. Firmware
 
@@ -4490,6 +4542,13 @@ The stages, a choice of this design:
     as before; the first missing headers now count `hdmi.h` 547, `dma-fence.h` 251,
     `stackdepot.h` 49, `seq_file.h` 39, `mempool.h` 21, `dynamic_debug.h` 14, `debugfs.h`
     14, `uaccess.h` 9. The host census was not rerun.
+  - *Rerun with §4.4's layer test (2026-12-07, the VM at hrev60072+1826):* every step ok,
+    and no step's log holds a warning; the module table 0 modules, and the layer's link
+    357,784 bytes (with `start.c`), no undefined symbol. New step 5: the test driver
+    `layer_test` links with `--no-undefined`, 389,704 bytes, and exports the six legacy
+    driver symbols; `layer_probe` builds with the VM's `g++ -Wall -Werror`, 16,976 bytes.
+    Census 29 of 1,067, as before; the first missing headers count `hdmi.h` 551,
+    `dma-fence.h` 253, `stackdepot.h` 49, `seq_file.h` 39. The host census was not rerun.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -5340,6 +5399,22 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   handler and its installation) passed the host syntax check and the VM build only;
   `free_irq` from an interrupt; MSI asked for while already on; `min_vecs` 2 with INTx
   allowed; an interrupt racing `free_irq` or a replay; the whole suite three times.
+- **The layer's start and stop** (§4.4), `tests/host/test_layer.c`, with fakes of the
+  firmware loader and the PCI module and an empty module table: two start and stop cycles,
+  each silent and with nothing left (heap, areas, modules taken, threads unjoined, no
+  "still allocated", "left at exit" or "still inside" line); a second start and a stop
+  when stopped each warn and are refused; a missing firmware loader or PCI module fails
+  start with nothing left; each heap allocation of start failed in turn (more than 50),
+  each undone with nothing left. **Result, 2026-12-07, on the desktop host:** 796 checks,
+  0 failures, run twice. One planted bug, caught (start's unwind missing the work queues'
+  exit); only that row ran.
+- **The layer test's checks on the host** (§4.4), `tests/host/test_ktest.c`: the kernel
+  checks of `tests/renkuos/layer_ktest.c` (1 to 6 and 8) run with the layer started, a
+  harness thread standing in for the RenkuOS timer (interrupts off, the interrupt mark
+  on), and an unknown check refused (`-EINVAL`). **Result, 2026-12-07, on the desktop
+  host:** 1,400 checks, 0 failures, three runs. *Not run on the host:* 7 (a program's
+  signal) and 9 (M0's module), which need RenkuOS. The checks on RenkuOS are the machine
+  run (§4.4).
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -5621,6 +5696,9 @@ this in M1.
   `pci.c`, which carries `api.c`'s credits; the marked lines of `interrupt.h` and
   `hardirq.h` (GPL-2.0), so the layer's `interrupt.h` is MIT AND GPL-2.0. The layer's
   `irq.c`, `fake_pci.c` and `test_irq.c` are MIT.
+  For §4.4, `start.c`, `tests/renkuos/` (the driver, the checks in the kernel, the probe
+  and their header), `test_layer.c`, `test_ktest.c` and `tools/run-layer-test.sh` are new
+  and MIT.
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
