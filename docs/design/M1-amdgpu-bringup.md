@@ -4818,7 +4818,13 @@ app_server's device).
 
 **Licences:** ACPICA's headers are BSD-3-Clause OR GPL-2.0, as each says
 (`include/acpi/platform/acenvex.h:1`), taken unchanged; the marked blocks keep their files'
-licences and credits (below, when built).
+licences and credits. As built: `acpi.c` is MIT for the layer's own lines,
+GPL-2.0-or-later for `utils.c`'s, GPL-2.0 for `event.c`'s and `core.c`'s, GPL-2.0-only for
+`glue.c`'s, `property.c`'s and `notifier.c`'s, and BSD-3-Clause OR GPL-2.0 for
+`utexcep.c`'s, each as its file's SPDX line says, with their authors in the header. The
+layer's `linux/acpi.h` is MIT with Linux's GPL-2.0-or-later lines; `asm/acenv.h` MIT with
+Linux's GPL-2.0-only lines; `renku/acpi.cpp` MIT. Taken whole: `acpi_bus.h`
+GPL-2.0-or-later, `uuid.h` GPL-2.0-only, `video.h` GPL-2.0.
 
 **Tests (host, lighter, §9),** with a fake ACPI module and a fake device manager tree:
 - a result with a package holding a string and a buffer comes back in one `kmalloc` block
@@ -4833,6 +4839,40 @@ licences and credits (below, when built).
 
 *Not in this step:* the screen (step 2), the rest (step 3); ACPI events into the notifier
 (§11).
+
+**As built, step 1 (2026-12-08).** What the build showed, and what it changed:
+- **The taken headers:** ACPICA's 20 headers under `include/acpi/` (`acpi.h`, `acnames.h`,
+  `actypes.h`, `acexcep.h`, `actbl.h` to `actbl3.h`, `acrestyp.h`, `acoutput.h`,
+  `acpiosxf.h`, `acpixf.h`, `acconfig.h`, `acbuffer.h`, and `platform/`'s `acenv.h`,
+  `acenvex.h`, `acgcc.h`, `acgccex.h`, `aclinux.h`, `aclinuxex.h`), `include/acpi/video.h`,
+  and `include/acpi/acpi_bus.h` and `include/linux/uuid.h` whole.
+- **x86's `asm/acenv.h` is the layer's own,** with Linux's lines 30-52 (the global lock and
+  the math macros) as a marked block. Linux's cache flush before a sleep state is left out:
+  it is `wbinvd` through `asm/special_insns.h` and the kernel's alternatives
+  (`ALTERNATIVE_2`), which the layer doesn't have. ACPICA's empty default stands
+  (`include/acpi/platform/acenv.h:263-264`), and nothing here enters a sleep state. So
+  `special_insns.h`, `nops.h`, both `processor-flags.h` and `mem_encrypt.h` are not taken.
+- **The layer's own:** `acpi_format_exception` (over the marked
+  `acpica/utexcep.c:65-123`); the companion's `fwnode` ops are empty (no connector sets a
+  `fwnode`, above).
+- **`acpi_notifier_call_chain` is not taken** (`event.c:27-39`); only the chain's head and
+  `register_acpi_notifier`'s pair are (`event.c:24-25`, `:41-51`), as item 8 says. It
+  needs `strscpy`, and the layer has no `lib/string.c` yet (§3.16.1). Nothing calls it on
+  RenkuOS.
+- **`acpi_get_name`'s length:** ACPICA's path size already counts the NUL
+  (`nsnames.c:346`, RenkuOS's ACPICA), so the copy's length is `strlen + 1`, not size + 1.
+- **New option rows:** `ACPI_DEBUG` n (Linux's x86 default y), `ACPI_DEBUGGER` n,
+  `ACPI_REDUCED_HARDWARE_ONLY` n, `ACPI_VIDEO` n, `ACPI_SLEEP` n,
+  `ACPI_SYSTEM_POWER_STATES_SUPPORT` n, `X86_ANDROID_TABLETS` n, `DEBUG_NOTIFIERS` n
+  (`notifier.c:77-83`).
+- **Reference:** `drivers/acpi` was added to the linux-7.3 sparse clone (SOURCES.md).
+- **The PCI tests** add, then bind (`fake_pci.h`'s `test_pci_bind`, which removes the card
+  if either fails), and unbind, then remove. Unregistering amdgpu's driver now unbinds the
+  card and leaves it added, as on Linux; `test_pci` checks that, then removes it.
+- **The host tests** link `acpi.o` with the PCI objects, with `fake_acpi.c` as RenkuOS's
+  side. The device manager's search (`renku/acpi.cpp`) is RenkuOS code; the fake sets its
+  result, so the search itself is compiled (`tools/renkuos-syntax-check.sh`, the VM
+  build) but not run yet. It runs with the layer test on the AMD machine.
 
 ## 4. The driver on RenkuOS
 
@@ -5308,6 +5348,13 @@ The stages, a choice of this design:
     `seq_file` declared in parameter lists) from `drm_trace_points.c`, which then stops at
     `tracepoint.h`; whether earlier census logs held them is not known (they were
     overwritten). The host census was not rerun.
+  - *Rerun after §3.18's part 4, step 1 (2026-12-08, the VM at hrev60072+1826):* every
+    step ok; the logs of steps 1, 2, 3 and 5 hold no warning (the layer's new `acpi.c`,
+    `asm/acenv.h` and `renku/acpi.cpp`); the module table 0 modules, and the layer's link
+    425,472 bytes, no undefined symbol; `layer_test` 455,408 bytes, `layer_probe` 16,976.
+    Census 29 of 1,067, as before; the first missing headers count `hdmi.h` 537,
+    `dma-fence.h` 248, `stackdepot.h` 48, `seq_file.h` 38. The census log holds the same
+    five `drm_file.h` warnings as after part 3. The host census was not rerun.
   - *Rerun with §4.4's layer test (2026-12-07, the VM at hrev60072+1826):* every step ok,
     and no step's log holds a warning; the module table 0 modules, and the layer's link
     357,784 bytes (with `start.c`), no undefined symbol. New step 5: the test driver
@@ -6215,6 +6262,28 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   *Not run:* anything on RenkuOS or a card; a chain deeper than 32; a missing parent
   (it reads as a root bus, as built); `pci_ignore_hotplug`, `pcie_get_mps` and
   `pci_get_subsys` (Linux's, unchanged, and not on M1's paths).
+- **ACPI** (§3.18.4, step 1), `tests/host/test_acpi.c`, with `fake_acpi.c` as RenkuOS's
+  side (results built in a block of its own, as ACPICA lays one out) and the fake PCI
+  module: an allocated package of a string, a buffer and an integer comes back as the
+  layer's `kmalloc` copy, its pointers moved, `kfree`-able, ACPICA's block freed; a
+  pointer outside the block, a buffer past its end and a package holding itself each
+  refused, ACPICA's block still freed and nothing left; a failure's block freed;
+  `ACPI_ALLOCATE_LOCAL_BUFFER` refused unevaluated; the caller's own buffer passed through;
+  `acpi_evaluate_integer`, and `AE_BAD_DATA` for a string; a full path in a `kmalloc` copy
+  with its length; a table found and not found; `register_acpi_notifier`'s pair, a second
+  unregister `-ENOENT`, and the blocking chain called, `NOTIFY_BAD` returned, not called
+  once off; `acpi_dev_get_first_match_dev` found and put, a `_UID` refused with a warning;
+  the companion: the `_ADR`s from the root port down (`0x10001`, 0, 0, 0), its handle set
+  before `device_add`, freed at release; none, two children with one address and two roots
+  give none, with their messages; no search with `acpi_disabled`; add, bind, unbind and
+  remove, the card present before it is bound and after it is unbound. **Result,
+  2026-12-08, on the desktop host:** 95 checks, 0 failures. One planted bug, caught (a
+  result's pointers not bounded by its block); only that row ran. With the card now added
+  before it is bound, `test_pci` 158, `test_pci_state` 213, `test_irq` 143, `test_layer`
+  796 and `test_ktest` 1,400 checks, 0 failures; all 28 host tests pass.
+
+  *Not run:* `renku/acpi.cpp`'s search of the device manager (RenkuOS code; it runs with the
+  layer test on a machine); anything on RenkuOS or a card; a firmware's real tables.
 - **The layer's start and stop** (§4.4), `tests/host/test_layer.c`, with fakes of the
   firmware loader and the PCI module and an empty module table: two start and stop cycles,
   each silent and with nothing left (heap, areas, modules taken, threads unjoined, no
@@ -6495,6 +6564,10 @@ this in M1.
   power-source changes don't reach amdgpu. *To revisit with a laptop.*
 - **Machines with several PCI roots** (§3.18.4 step 1) give the card no companion: telling
   the roots apart needs their bus ranges, not read. None is at hand.
+- **The device manager's search for the companion** (§3.18.4 step 1, as built),
+  `renku/acpi.cpp`, has compiled and linked on RenkuOS but has not run: the host tests set
+  its result. It first runs on the AMD machine, with the layer test or amdgpu, where the
+  syslog says whether the card got a companion.
 
 ## Licences of the sources drawn on
 
