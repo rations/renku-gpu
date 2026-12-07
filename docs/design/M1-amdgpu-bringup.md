@@ -4191,6 +4191,137 @@ through the PCI module's `configure_msi` and `enable_msi`, and
 `install_io_interrupt_handler` (R4 §1, §5). How amdgpu's handler, which runs in a hard
 interrupt on Linux, runs on RenkuOS is designed in §3.18.3, step 2.
 
+### 4.4 Part 2: the layer on the test machine (designed 2026-12-07)
+
+**Moved ahead of the rest of part 1 by the person (2026-12-07,** "yes go ahead", after the
+recommendation). The layer's RenkuOS side (`layer/src/renku`) has passed the host syntax
+check and the VM build, and its Linux side runs on the host against fakes of it; none of
+it has run on RenkuOS. Part 2 needs the layer only, not the ported files, so it runs now;
+parts 3 and 4 keep their order.
+
+**What it tests:** that the layer's RenkuOS side does on the real kernel what the host fakes
+assume: locks, waits and wake-ups across real CPUs, time, threads, timers, work queues,
+RCU, memory and pages, the log, firmware through M0's module, tasks for program threads and
+teams that die, and Linux code run from a real interrupt. **The GPU is not touched:** the
+layer starts its PCI side (it takes the PCI module) but binds no device and installs no
+interrupt handler. PCI binding and interrupts first run at stage A.
+
+**Sources** (`renkuos-source` `ba6f37a4`):
+- **A legacy driver** exports `api_version`, `init_hardware`, `init_driver`,
+  `uninit_driver`, `publish_devices` and `find_device`, and gives `device_hooks`
+  (`headers/os/drivers/Drivers.h:44-66`). It stays loaded while it publishes a node; it is
+  unloaded through `uninit_driver` when it publishes none or its binary is replaced or
+  removed while no descriptor is open (`device_manager/legacy_drivers.cpp:352-355`,
+  `:463-471`, `:776-780`, `:816-819`). M0's test driver is the model
+  (`src/tests/add-ons/kernel/drivers/gpu/m0test.cpp`, in M0's dev tree).
+- **A kernel timer's hook runs in the timer interrupt** (`kernel/timer.cpp:243-272`, from
+  `arch/x86/timers/x86_apic.cpp:45`), with interrupts disabled; `cancel_timer` waits for a
+  hook running on another CPU (`timer.cpp:428-437`). A one-shot timer
+  (`KernelExport.h:85-100`, `:175-177`) is the test's interrupt: amdgpu's handler wakes
+  threads, queues work and arms timers (§4.3), and that is what the test's hook does.
+- **A program may list the kernel team's areas and threads** when it runs as root
+  (`vm/vm.cpp:5812-5834`, `team.cpp:4508-4523`), which every program on RenkuOS is (S1).
+  The layer names all of its areas and threads `amdgpu …` (`page.c:186`, `:490`,
+  `slab.c:767`, `io.c:76`, `RENKU_IMAGE_NAME`, `bridge.h:132`). So the probe sees from
+  outside whether a stop left any.
+- **The TSCs are set to 0 together at boot,** at a rendezvous, "save for +/- a few cycles"
+  (`arch/x86/arch_cpu.cpp:1432-1451`). How far apart they are on the test machine is
+  measured here (§11).
+- **CPU temperatures:** RenkuOS has `amd_thermal`, `pch_thermal` and `acpi_thermal`, each
+  publishing a node under `/dev/power` (`drivers/power/amd_thermal/amd_thermal.cpp:30`,
+  `:200-204`). Which one the test machine has is read there, not assumed.
+- **The add-on uses private kernel headers** (`team.h`, `thread.h`, `vm/vm.h`), so it is
+  built at the commit the machine runs, as M0's module was (M0 §11): `ba6f37a4`, which is
+  hrev60072+1826.
+
+**Threats first** (AGENTS.md §9):
+- **A program can start the layer and run its tests** through the node. Every program is
+  root on RenkuOS (S1); the driver is a test build, installed only for the run and removed
+  after it (§4.1's rule for M1's own node).
+- **The ioctls take fixed-size structures** checked as C1 says: exact length,
+  `IS_USER_ADDRESS`, `user_memcpy`, `B_BAD_ADDRESS` (`docs/develop/kernel/
+  system_calls.rst:160-170`). No size, count or address comes from the program: each test
+  has fixed bounds, so no program can make one run longer or allocate more.
+- **One owner:** the descriptor that starts the layer owns it; another's start or test is
+  refused (`B_BUSY`). The owner's stop, its close, or the probe's death stops the layer, so
+  nothing of it outlives the program. `uninit_driver` stops it too, with a warning.
+- **The test's timer** is cancelled before stop returns (`cancel_timer` waits for a hook
+  running), so no hook runs into an unloaded image.
+
+**The design:**
+1. **One start and one stop for the layer** (`layer/src/linux/start.c`, new), used by this
+   test and later by M1's control node. Start runs the inits in the order `bridge.h` sets
+   for each: slab, per-CPU, tasks, the teams listener, then in the caller's entry timers,
+   RCU, work queues, the radix tree, devices, I2C, firmware (M0's module), PCI (the module
+   only) and the module table. A failing init undoes the ones before it, last first, and
+   start returns its error. Stop undoes them all, last first; the exits already log what is
+   left (`slab.c:373`, `page.c:548`, `pci.c:1878`).
+2. **A test driver** (`tests/renkuos/layer_test.cpp`, the RenkuOS side): publishes
+   `gpu/layer_test/control`; does nothing at load; its ioctls start, stop, run one test by
+   number, and fire the test timer. It owns the timer, and calls `renku_irq_enter` and
+   `renku_irq_leave` around the Linux side's hook.
+3. **The tests** (`tests/renkuos/layer_ktest.c`, the Linux side, run with the layer
+   started, in the ioctl's thread, which entered the layer). Each fills a result: checks,
+   failures, the first failure's text, and up to four measured values. Bounded: at most one
+   thread per CPU, at most 16, and about half a second of work for each CPU-bound part.
+   1. *Memory:* `kmalloc` from 1 byte to 4 MiB, aligned and zeroed; `vmalloc` of 16 MiB
+      written and read back; `alloc_pages` of orders 0 to 4 physically contiguous;
+      `GFP_DMA32` pages below 4 GiB; `vmap` of 16 pages; all freed.
+   2. *Time:* `ktime_get` never goes back on one CPU or across CPUs (a value written on one
+      CPU, read on another; the largest step back is measured); `msleep(20)` and
+      `udelay(100)` take at least as long, the overshoot measured; `jiffies` follows
+      `ktime`; `ktime_get_real` agrees with RenkuOS's real-time clock to a second.
+   3. *Locks:* one thread per CPU raises shared counters under `spin_lock_irqsave`, a
+      mutex, an rwsem and two ww_mutexes taken in opposite orders, and a per-CPU counter
+      under `preempt_disable`; the totals are exact. Interrupts are off inside
+      `spin_lock_irqsave` and back after.
+   4. *Waits:* two threads pass a token 10,000 times with `wait_event` and `wake_up`, and
+      with completions; `wait_event_timeout` on a condition never true returns 0 after at
+      least its timeout.
+   5. *Threads, timers, work, RCU:* `kthread_run` and `kthread_stop` 100 times; 1,000 work
+      items on the system queue all run; an ordered queue keeps its order; a delayed work
+      and a timer fire once, not before their time; a cancelled one doesn't fire;
+      `call_rcu` runs after `synchronize_rcu`, and `rcu_barrier` waits for it.
+   6. *The interrupt:* 1,000 times, the RenkuOS timer fires one millisecond on; its hook,
+      in `renku_irq_enter`, sees `in_interrupt` and interrupts off, takes a spinlock shared
+      with the waiting thread, `complete`s it, queues a work item and arms a layer timer.
+      Each reaches its thread; the wake latency is measured.
+   7. *Tasks:* `current` in the ioctl's thread names the probe's thread and team; an
+      interruptible wait of up to 10 s returns `-ERESTARTSYS` soon after the probe signals
+      that thread; a child that entered the layer and exited leaves no task behind.
+   8. *The log:* lines at each level, with a number unique to the run, reach the syslog
+      once each, in order (the run script reads it).
+   9. *Firmware:* `request_firmware` of M0's file gives its size; M0's module logs its
+      SHA-256, which the run script compares with the pinned file's; a missing file is
+      `-ENOENT`; `firmware_request_nowarn` of one logs nothing.
+4. **The probe** (`tests/renkuos/layer_probe.cpp`): counts the kernel team's `amdgpu …`
+   areas and threads (none before), starts, runs tests 1 to 9, stops, counts again (none),
+   starts again and runs test 3, and stops; then the failure paths: every length but the
+   right one, NULL, kernel and unaligned pointers, an unknown op and test, a test before
+   start, a second start, a stop when stopped, another descriptor's start and test while
+   started; and a child that starts the layer and is killed, after which the layer is
+   stopped and nothing is left. It prints each result.
+5. **The run script** (`tools/run-layer-test.sh`, host names from `tools/local.conf`):
+   check the machine (`uname`), the rollback state, and that every kernel symbol the add-on
+   needs is one the machine's kernel exports; install the driver, M0's `gpu` module and
+   M0's firmware file non-packaged, as M0 did; three runs, 30 s apart, with the
+   temperatures before and after each where a `/dev/power` node gives them; the syslog;
+   cleanup, which unloads the driver.
+6. **Host test first:** `tests/host/test_layer.c` starts and stops the layer twice, and
+   fails each allocation of start in turn, each time undone with nothing left.
+
+**Load on the machine:** the CPU at full load on every core for about half a second at a
+time, a few seconds in all per run; at most about 20 MiB of memory; the GPU untouched; no
+disk writes but the probe's output and the syslog. A run is under a minute; three runs with
+pauses, about five minutes. **No reboot is planned.** One is needed only if a test hangs
+the machine or enters the kernel debugger. Then a reset, and the driver doesn't load at the
+next boot unless something opens `/dev/gpu`.
+
+**Not tested here:** PCI binding, MSI and interrupt handlers on a real vector (stage A),
+memory pressure and allocation failure on RenkuOS (the host covers the layer's side),
+suspend, and a team dying while a thread of it is inside the layer (only a child that has
+left it).
+
 ## 5. Firmware
 
 - **Only from `linux-firmware-20261124`.** The 12 files loaded by default for this card are
@@ -5221,7 +5352,8 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
 1. **Build.** The layer's headers and functions, until the ported files compile and the
    add-on links with no unresolved symbol beyond RenkuOS's kernel. This part designs what
    is marked *to design in part 1* above, in this note, before the code. Nothing runs.
-2. **The layer alone, on the test machine.** A test driver exercising locks, waits, timers,
+2. **The layer alone, on the test machine** (§4.4; moved ahead of the rest of part 1 by the
+   person, 2026-12-07). A test driver exercising locks, waits, timers,
    work queues, memory and pages, without the GPU. The VM is never used for kernel add-ons.
 3. **Stages A to D on the card,** one run each, each with the person's yes.
 4. **Stage E, the gate,** three runs.
@@ -5297,8 +5429,9 @@ this in M1.
   (§3.14). Read from the code, not run.
 - Whether the TSC that `system_time_nsecs()` reads agrees across CPUs on the test machines
   (§3.15). `jiffies` and `ktime` read it on whichever CPU the caller runs, so they are
-  monotonic across CPUs only if it does. Linux checks this at boot; whether RenkuOS does
-  was not read.
+  monotonic across CPUs only if it does. Linux checks this at boot. RenkuOS sets every
+  TSC to 0 together at boot (`arch/x86/arch_cpu.cpp:1432-1451`, read 2026-12-07); how far
+  apart they stay is measured in part 2 (§4.4).
 - Whether RenkuOS suspends, which would make boot time differ from monotonic time
   (§3.15). Not read; they are the same in the layer.
 - `layer/src/renku/time.cpp` (§3.15): a host syntax check only, not a RenkuOS build.
