@@ -4632,6 +4632,208 @@ harness and `test_pci_state.c`. As designed, with these points found while build
 VGA arbiter: part 4); MSI rewriting after a reset (§11); power changes and resets
 (outside M1).
 
+#### 3.18.4 Part 4: the platform
+
+What amdgpu asks of the machine around the card: ACPI, DMI, the backlight, platform devices,
+components, IRQ domains, the VGA arbiter, the firmware framebuffer's handover and the power
+notifiers. On the VM's census after part 3 (§7) it stops few files directly (`dmi.h` 4,
+`backlight.h` 3, `platform_device.h` 2, `aperture.h` 2, `acpi/video.h` 2), but the files it
+stops are amdgpu's own start: `amdgpu_device.c`, `amdgpu_bios.c`, `amdgpu_acpi.c`.
+
+**What the ported code uses** (`tools/header-uses.py`, and the compiled files that name
+each call):
+- **ACPI:** `amdgpu_bios.c` (ATRM and the VFCT table), `amdgpu_acpi.c` (ATIF, ATCS, the
+  XCC lookup, the ACPI notifier), `amdgpu_dm_helpers.c` (an EDID from ACPI),
+  `drm_sysfs.c` (an ACPI bus type for connectors), and `acpi/video.h` in
+  `amdgpu_dm_backlight.c` and `atombios_encoders.c`. From ACPICA's headers: `acpi_object`,
+  `acpi_buffer`, `acpi_object_list`, `ACPI_ALLOCATE_BUFFER`, `ACPI_FREE`, the status codes;
+  from `acpi_bus.h`: `struct acpi_device`, `acpi_evaluate_integer`,
+  `acpi_evaluate_dsm_typed`, `acpi_dev_get_first_match_dev`, `register_acpi_notifier`,
+  `register_acpi_bus_type`; from `linux/acpi.h`: `ACPI_COMPANION`, `ACPI_HANDLE`,
+  `acpi_device_handle`, `to_acpi_device_node`, `acpi_handle_debug`.
+- **The VGA arbiter and the handover:** `vga_client_register` (`amdgpu_device.c`),
+  `vga_default_device` (`amdgpu_bios.c`, `drivers/video/aperture.c`),
+  `aperture_remove_conflicting_pci_devices` (`amdgpu_device.c`), and Linux's
+  `drivers/video/aperture.c`, which the port compiles.
+- **The rest:** `register_pm_notifier` (`amdgpu_device.c`); the backlight class
+  (`atombios_encoders.c`, `amdgpu_dm_backlight.c`, `drm_dp_helper.c`);
+  `platform_device_register_simple` (`amdxcp`); `component_add` (`amdgpu_dm_audio.c`,
+  `drm_sysfs.c`); the IRQ domain calls (`amdgpu_irq.c`); DMI (`amdgpu_dm_quirks.c`,
+  `drm_panel_orientation_quirks.c`, `drm_panel_backlight_quirks.c`, `amdgpu_vcn.c`).
+- **Off in the port, as in Linux's build:** `DRM_AMD_ACP`, `DRM_AMD_ISP` (the IRQ domains'
+  users besides older IH versions), `VGA_SWITCHEROO`, `AMD_PMC`. **Off in the port only:**
+  `DMI` (RenkuOS's SMBIOS access unread, `port-config.tsv`), `PM`, `SUSPEND`, `PM_SLEEP`.
+
+**Part 4 is built in three steps,** each designed here before it is built, with a VM build
+after each:
+1. **ACPI** (below): tables, methods, handles, the card's companion, the ACPI notifier and
+   bus types, `acpi/video.h`.
+2. **The screen:** the VGA arbiter, `aperture.c`'s handover, the legacy VGA console, and R8
+   §8's two jobs (the kernel console, and app_server's use of the `framebuffer` device).
+3. **The rest:** DMI (with RenkuOS's SMBIOS module, `headers/private/drivers/smbios.h`, which
+   matches vendor and product only), the backlight class, platform devices, components,
+   IRQ domains and the power notifiers.
+
+**Threats for the whole part** (AGENTS.md §9). No program reaches any of it in M1: the
+control node starts and stops amdgpu (§4.1), and nothing of part 4 is published. The ACPI
+methods evaluated are firmware code, run by RenkuOS's ACPICA in the kernel, as on Linux;
+only amdgpu chooses them (ATRM, ATIF, ATCS, `_DSM` and `_PXM` for XCC), never a program.
+What they and the tables return is firmware data, which amdgpu parses with its own checks,
+kept (VFCT: `amdgpu_bios.c:431-452`). Step 2 adds its own threats (the console and
+app_server's device).
+
+##### Step 1: ACPI
+
+**RenkuOS's side** (`renkuos-source`):
+- **The ACPI module** (`headers/os/drivers/ACPI.h:181-300`, `B_ACPI_MODULE_NAME`):
+  `get_table`, `get_handle`, `get_name`, `evaluate_method`, `get_device`, and the
+  namespace walks. Its ACPICA is release 20260408 (`acpica/include/acpixf.h:49`), the same as
+  Linux 7.3's (`include/acpi/acpixf.h:15`), so `union acpi_object`, `struct
+  acpi_object_list` and `struct acpi_buffer` have one layout on both sides (`actypes.h`;
+  RenkuOS's own copies, `ACPI.h:86-140`, match them).
+- **Tables:** `get_table` is ACPICA's `AcpiGetTable` (`bus_managers/acpi/BusManager.cpp:
+  853-858`), which validates (maps) the table and counts the validation
+  (`tbutils.c`, `AcpiTbGetTable`). The module has no put: RenkuOS's users keep the table
+  mapped (`radeon_hd/radeon_hd.cpp:65`, the VFCT table, the same as amdgpu reads).
+- **Methods:** `evaluate_method` passes the caller's buffer straight to
+  `AcpiEvaluateObject` (`BusManager.cpp:701-713`). With `ACPI_ALLOCATE_BUFFER`, ACPICA
+  allocates the result with `AcpiOsAllocate` (`utalloc.c:369-377`), which is RenkuOS's
+  `malloc` (`ACPICAHaiku.cpp:587-592`), and lays the whole result out in that one block:
+  package elements, strings and buffers point inside it (`utcopy.c:414-451`). Every
+  failure comes back as `B_ERROR`: ACPICA's code is dropped (`:712`).
+- **ACPI devices in the device manager:** the module registers a node for each present
+  device (and walks into absent but functioning ones), with its path, `_HID`, `_CID`, `_UID`
+  and `_ADR` (`Module.cpp:95-210`; `ACPI.h:315-321`). RenkuOS's x86 PCI controller finds the
+  PCI root that way, by `_HID` `PNP0A08` (`busses/pci/x86/X86PCIController.cpp:348-356`).
+  `get_device(hid, index, …)` is ACPICA's `AcpiGetDevices`, which matches `_HID` or `_CID`
+  of present devices (`BusManager.cpp:535-550`).
+
+**Linux's rules** (`linux-7.3`):
+- `acpi_get_table`, `acpi_put_table`, `acpi_evaluate_object`, `acpi_get_handle` and
+  `acpi_get_name` are ACPICA's (`include/acpi/acpixf.h`). `acpi_evaluate_integer` passes a
+  one-object buffer of its own and checks the type (`drivers/acpi/utils.c:246-275`);
+  `acpi_evaluate_dsm` and `acpi_check_dsm` build `_DSM`'s four arguments (`:770-808`,
+  `:821-850`). Linux frees an `ACPI_ALLOCATE_BUFFER` result with `kfree` (`ACPI_FREE`).
+- **The companion of a PCI device** is set when the device is added
+  (`drivers/pci/pci-acpi.c:946-951`): the child of the parent bridge's companion whose `_ADR`
+  is the device's slot and function (`:1318-1359`). If more than one child has that address,
+  `drivers/acpi/glue.c:91-185` scores them by `_STA`, `_HID` and children, which its own
+  comments call best effort beyond the specification. The root bus's companion is the PCI
+  root, a device with `_HID` or `_CID` `PNP0A03` (`drivers/acpi/pci_root.c:43-44`). A match on
+  the root bus with a valid `_HID` and address 0 is dropped (`pci-acpi.c:1352-1359`).
+- **The ACPI notifier** is a blocking chain (`drivers/acpi/event.c:25-50`) called by ACPI's
+  own drivers (video bus, AC adapter) with their events; amdgpu takes ATIF's requests and
+  power-source changes from it (`amdgpu_acpi.c:1265-1283`).
+- **amdgpu's order:** `amdgpu_acpi_detect` runs in the module's init, before
+  `pci_register_driver` (`amdgpu_drv.c:3206`, `:3220`), and looks for ATIF and ATCS under the
+  companions of the display-class devices that already exist (`amdgpu_acpi.c:1456-1468`).
+  On Linux the PCI core added them long before.
+
+**What reaches this card, read from the source:**
+- **VFCT:** on Linux the VBIOS came from it (R3 §1.4; "Fetched VBIOS from VFCT" in the log),
+  after ATRM, tried first, gave nothing (`amdgpu_bios.c:521-531`).
+- **ATIF:** backlight capabilities and the firmware's notifications (`amdgpu_acpi.c:148-527`), laptop interfaces. **ATCS:** its performance request is called only by the older
+  `smu7` power code (`smu7_hwmgr.c:4304`, `:4311`, `:4547`); its smart-shift call needs ATCS's
+  power-shift function (`amdgpu_acpi.c:794-870`). Whether this machine's firmware has
+  either, and a companion for the card, is not known (§11).
+- **XCC** (`amdgpu_acpi.c:1143-1204`): MI300's partitions, found by `_HID`. On this machine
+  the first lookup finds nothing and the walk stops.
+- **The EDID from ACPI** only for LVDS and eDP connectors (`amdgpu_dm_helpers.c:1096-1102`);
+  this card has neither.
+- **S3 and S0ix queries** are compiled out with `SUSPEND` off (`amdgpu_acpi.c`, the
+  `CONFIG_SUSPEND` block ending at `:1588`); `acpi_gbl_FADT` isn't needed.
+- **`drm_sysfs.c`'s bus type** finds a connector's companion from its `fwnode`
+  (`drm_sysfs.c:66-92`), which no compiled file sets (only `drm_connector.c:812` clears it).
+
+**The design:**
+1. **Headers.** ACPICA's headers are taken unchanged from Linux: `acpi/acpi.h` and what it
+   includes, 25 headers (`tools/header-closure.py`): ACPICA's own, x86's `asm/acenv.h` with
+   four small asm headers, and `linux/mem_encrypt.h`. The layer's `linux/acpi.h` stays its
+   own (Linux's brings 201 headers, §3.18.2), now including `<acpi/acpi.h>` and adding the
+   names above as Linux defines them. `acpi/acpi_bus.h` is the layer's own if taking it
+   whole costs more than its few names (the closure decides, at build). `acpi/video.h` is
+   taken unchanged with `ACPI_VIDEO` off (a new `port-config.tsv` row; Linux's build has
+   it on, `.config:586`): RenkuOS has no ACPI video bus driver, and the
+   header's stubs answer native backlight and no ACPI EDID (`video.h:92-119`), which on
+   this card is Linux's answer too (above).
+2. **The module.** The layer takes RenkuOS's ACPI module at its start and puts it at its
+   stop, as `radeon_hd` takes it (`get_module`, `radeon_hd.cpp:58`). On a machine without it, every
+   call below fails (`AE_NOT_EXIST` for tables and handles, `AE_ERROR` otherwise), and
+   amdgpu goes on to the VBIOS's other sources (`amdgpu_bios.c:533-577`).
+3. **Tables:** `acpi_get_table` over `get_table`: `AE_OK` or `AE_NOT_FOUND`.
+   `acpi_put_table` does nothing: the table stays mapped, as for RenkuOS's other users. Each
+   amdgpu start adds one to the table's validation count, which ACPICA stops at 65,535 with
+   one warning (RenkuOS's `acpica/include/actbl.h:425`, `AcpiTbGetTable`); the table stays valid either way.
+4. **Methods:** `acpi_evaluate_object` over `evaluate_method`.
+   - A caller's own buffer is passed through (`acpi_evaluate_integer`'s, `utils.c:258-260`;
+     `acpi_get_name`'s).
+   - With `ACPI_ALLOCATE_BUFFER`, ACPICA's block is copied whole into a `kmalloc` block,
+     every pointer inside the copy is moved by the same offset, and ACPICA's block is freed
+     with RenkuOS's `free`. So amdgpu's `kfree` and `ACPI_FREE` free a block of the layer's
+     (`slab.c:465-482` refuses any other). Before moving a pointer, the layer checks that
+     the old one lies inside ACPICA's block, with the object it points to. One that
+     doesn't is refused: a warning, nothing returned, `AE_ERROR`.
+   - The status: `B_OK` is `AE_OK`, anything else `AE_ERROR`, since the module drops
+     ACPICA's code. The one caller that tests a code (`amdgpu_acpi.c:569`, ATCS) returns
+     the buffer's pointer either way, NULL after a failure.
+   - `acpi_get_handle` and `acpi_get_name` over the module's calls; `acpi_evaluate_integer`,
+     `acpi_evaluate_dsm`, `acpi_evaluate_dsm_typed` and `acpi_check_dsm` are Linux's
+     (`utils.c`), as marked blocks; `acpi_format_exception` is ACPICA's
+     (`drivers/acpi/acpica/utexcep.c`) over `acexcep.h`'s name table.
+5. **The card's companion, found the RenkuOS way with Linux's rules.** When the card is
+   added (item 7), the layer looks in the device manager's ACPI nodes:
+   - the PCI root: the one node whose `_HID` or `_CID` is `PNP0A03`. None, no companion.
+     More than one, no companion, with a log line: telling roots apart needs their bus
+     ranges (`_CRS`, then `_BBN`, `pci_root.c`), which a machine with one root doesn't;
+   - then down the bridges step 4 found (§3.18.3), and last the card: the child node whose
+     `_ADR` is the device's slot and function (`pci-acpi.c:1338-1341`). One, it is taken.
+     None, no companion, as on Linux when the firmware describes none. More than one: no
+     companion, with a warning, instead of Linux's scoring (the specification makes `_ADR`
+     unique among siblings; the layer doesn't guess which one the firmware meant);
+   - the root-bus rule (`pci-acpi.c:1352-1359`) is kept.
+
+   The companion is the layer's `struct acpi_device` (the handle, the path, a reference
+   count and a `fwnode_handle` with ACPI's ops), set as the card's `fwnode` and put when
+   the card is released. Only the card gets one: amdgpu asks only for display-class
+   devices (`amdgpu_bios.c:325-331`, `amdgpu_acpi.c:1462-1468`). `pci_pr3_present` stays
+   false (§3.18.3 item 8): it matters only for runtime power management, off.
+6. **XCC:** `acpi_dev_get_first_match_dev` over `get_device(hid, 0, …)`, which matches
+   `_HID` and `_CID` of present devices, as Linux's match does (`utils.c:913-933`); a `_UID`
+   or `_HRV` to match is refused with a warning (no caller passes one). `acpi_dev_put`
+   frees the `acpi_device`.
+7. **The card is added before amdgpu's init, as on Linux.** `renku_pci_bind` is split:
+   - `renku_pci_add` reserves the card and makes its bridges, its `pci_dev`, its INTx entry
+     and its companion (§3.18.3 step 1's bind, less the probe);
+   - `renku_layer_start` takes the card's `renku_pci_info` and adds it after the PCI core
+     and before the modules start (`start.c`), so `amdgpu_acpi_detect` finds it;
+   - `renku_pci_bind` then probes the added card, as before; `renku_pci_unbind` unbinds it,
+     and `renku_layer_stop` removes it after the modules stop.
+   The layer test (§4.4) passes no card.
+8. **The ACPI notifier and bus types:** `register_acpi_notifier` and its pair are Linux's
+   (`event.c:41-50`) over Linux's blocking chain (`kernel/notifier.c:17-96`, `:249-385`), as
+   marked blocks. On RenkuOS nothing calls the chain: no ATIF request and no power-source
+   change reaches amdgpu (§11). `register_acpi_bus_type` and its pair are Linux's list
+   (`glue.c:26-59`); the layer's `device_add` doesn't consult it, which gives the same
+   answer as Linux for every compiled connector (no `fwnode`, above).
+
+**Licences:** ACPICA's headers are BSD-3-Clause OR GPL-2.0, as each says
+(`include/acpi/platform/acenvex.h:1`), taken unchanged; the marked blocks keep their files'
+licences and credits (below, when built).
+
+**Tests (host, lighter, §9),** with a fake ACPI module and a fake device manager tree:
+- a result with a package holding a string and a buffer comes back in one `kmalloc` block
+  with its pointers moved, and `kfree` frees it; ACPICA's block is freed;
+- **planted:** a result with a pointer outside ACPICA's block is refused (the safety rule
+  of item 4);
+- the companion: one match taken through root port, switch and card; none; two
+  children with the card's address give none and a warning; two roots give none;
+- a table's get and put; `acpi_evaluate_integer` with a buffer of its own; the notifier
+  called once registered, not after unregistering;
+- `amdgpu_acpi_detect`'s view: a display-class device exists after `renku_pci_add`.
+
+*Not in this step:* the screen (step 2), the rest (step 3); ACPI events into the notifier
+(§11).
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -6283,6 +6485,16 @@ this in M1.
 - **An interrupt storm** (§3.18.3, step 2): a card that interrupts without pause is
   bounded only by amdgpu's per-pass limit; RenkuOS turns off a mostly unhandled vector only
   in a `DEBUG_INTERRUPTS` build. Not seen; not tested.
+- **ACPI on the AMD test machine** (§3.18.4 step 1): whether its firmware gives the card a
+  companion, and has ATRM, ATIF or ATCS under it, is not known. Linux took the VBIOS from
+  VFCT, after ATRM gave nothing (R3 §1.4). RenkuOS publishes a dump of the ACPI namespace
+  (`acpi/namespace`, `bus_managers/acpi/Module.cpp:239`), which can answer it without
+  loading amdgpu: a light read, at the next session on that machine.
+- **ACPI events reach no one** (§3.18.4 step 1): nothing on RenkuOS calls the layer's ACPI
+  notifier, so ATIF's firmware requests (laptops: brightness, display switching) and
+  power-source changes don't reach amdgpu. *To revisit with a laptop.*
+- **Machines with several PCI roots** (§3.18.4 step 1) give the card no companion: telling
+  the roots apart needs their bus ranges, not read. None is at hand.
 
 ## Licences of the sources drawn on
 

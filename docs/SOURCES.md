@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base,drivers/pci,drivers/i2c,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic,kernel/module,kernel/printk,mm,Documentation/core-api,kernel/dma,arch/x86/mm,kernel/time,kernel/sched,include/trace/events,kernel/rcu,Documentation/RCU,include/acpi,arch/x86/lib,kernel/irq,arch/x86/pci
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base,drivers/pci,drivers/i2c,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic,kernel/module,kernel/printk,mm,Documentation/core-api,kernel/dma,arch/x86/mm,kernel/time,kernel/sched,include/trace/events,kernel/rcu,Documentation/RCU,include/acpi,drivers/acpi,arch/x86/lib,kernel/irq,arch/x86/pci
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
@@ -121,6 +121,9 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   probe and config-space calls, and the I2C core's transfers.
   `include/acpi` was added on 2026-12-07, for the device model's part 2 (M1 note, 3.18.2):
   ACPICA's types, which `linux/acpi.h` builds on (`acpi_handle`, `actypes.h:424`).
+  `drivers/acpi` was added on 2026-12-08, for the device model's part 4 (M1 note, 3.18.4):
+  the ACPI utilities amdgpu calls (`utils.c`), the companion rules (`glue.c`), the ACPI
+  notifier (`event.c`), the PCI root's IDs (`pci_root.c`) and ACPICA's exception names.
   `arch/x86/lib` was added on 2026-12-07, for the device model's part 3 (M1 note, 3.18.3):
   x86's `memcpy_toio`, `memcpy_fromio` and `memset_io` (`iomem.c:96-126`).
   `kernel/irq` was added on 2026-12-07, for step 2 of the same part: what `request_irq`,
