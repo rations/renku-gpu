@@ -4269,6 +4269,45 @@ blocks and the heap. `test_pci` gains the three defaults. Planted bugs, for the 
 rules only: the range table answering only for a start, the in-block check removed, the
 free ignoring the count, and the mask check removed.
 
+**Step 3, as built (2026-12-07).** In the dev tree (`d301ee1`): `layer/src/linux/vmrange.c`
+and `dma.c` (new, MIT); `page.c`, `slab.c`, `io.c` and `pci.c` changed;
+`config/port-config.tsv`. As designed, with these points found while building:
+- **The vmalloc block's range record comes from RenkuOS's heap** through the bridge, not
+  from `kmalloc`, so the slab's count stays the ported code's blocks. A `vfree` with
+  interrupts disabled hands it to `renku_heap_free_deferred`: the bridge's heap free
+  needs interrupts on (`bridge.h:176-188`). The first version called the plain free there,
+  which the layer's RenkuOS side happens to defer
+  (`layer/src/renku/memory.cpp:50-57`); the host harness, which holds the layer to the
+  bridge's contract, caught it.
+- **`ioremap`'s record is its whole pages.** RenkuOS returns the area's start plus the
+  physical address's offset in its page (`src/system/kernel/vm/vm.cpp:1984-1986`,
+  `:2064`), as Linux's vmalloc area covers whole pages.
+- **Two checks on a page mapping:** the range is held to the page's own block first
+  (`renku_page_dma_range`), then counted in the block found by physical address. Without
+  the first, an offset past the page's block could land in another block that the lookup
+  by physical address alone would accept. The planted bug removes the first; the second
+  still refuses, with another warning, and the test sees the difference.
+- **Each block's physical alignment is checked** when it is made, which the lookup by
+  physical address relies on; `memory.cpp` asks RenkuOS for it (`:130-139`).
+- **Coherent memory with a mask below 32 bits fails:** Linux would use `GFP_DMA`
+  (`direct.c:51-71`), which the layer refuses (§3.14). Only a zero mask can get there, as
+  `dma_set_coherent_mask` refuses the rest; it warns first, as Linux does
+  (`mapping.c:639`).
+- **`autoconf.h` was stale.** It is generated from `port-config.tsv`
+  (`tools/gen-autoconf.py`) and tracked, and nothing rebuilt it, so the first host runs of
+  this step still had `DMA_NEED_SYNC` on. It was regenerated (only that line changed) and
+  every host test rerun. The host Makefile now regenerates it before any rule when the
+  table is newer, and stops if the generator refuses. The RenkuOS build uses the tracked
+  file.
+- **Warnings are once per site,** as Linux's `_ONCE`: `test_dma` checks each the first
+  time and only the result after. `__free_pages` has one site for all its refusals.
+- **Results:** `test_dma` 98 checks and `test_pci` 156 (with the DMA defaults and
+  `ioremap`'s ranges), 0 failures; the whole suite once after the regeneration, 26 host
+  tests and the generator script, 0 failures. The four planted bugs were caught; the
+  in-block one first broke the build (an unused variable under `-Werror`) and was
+  rewritten. The planted bugs ran before the regeneration, which changes nothing they
+  test. The VM build (§7). Nothing of this step has run on RenkuOS or the card (§11).
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -4727,6 +4766,12 @@ The stages, a choice of this design:
     as before; the first missing headers now count `hdmi.h` 547, `dma-fence.h` 251,
     `stackdepot.h` 49, `seq_file.h` 39, `mempool.h` 21, `dynamic_debug.h` 14, `debugfs.h`
     14, `uaccess.h` 9. The host census was not rerun.
+  - *Rerun after §3.18's part 3, step 3 (2026-12-07, the VM at hrev60072+1826):* every
+    step ok, and no step's log holds a warning; the layer's new `dma.c` and `vmrange.c`
+    compiled in step 1; the module table 0 modules, and the layer's link 372,448 bytes, no
+    undefined symbol; `layer_test` 400,240 bytes. Census 29 of 1,067, as before; the first
+    missing headers count `hdmi.h` 548, `dma-fence.h` 251, `stackdepot.h` 48, `seq_file.h`
+    39. The host census was not rerun.
   - *Rerun with §4.4's layer test (2026-12-07, the VM at hrev60072+1826):* every step ok,
     and no step's log holds a warning; the module table 0 modules, and the layer's link
     357,784 bytes (with `start.c`), no undefined symbol. New step 5: the test driver
@@ -5584,6 +5629,29 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   handler and its installation) passed the host syntax check and the VM build only;
   `free_irq` from an interrupt; MSI asked for while already on; `min_vecs` 2 with INTx
   allowed; an interrupt racing `free_irq` or a replay; the whole suite three times.
+- **DMA mapping** (§3.18.3, step 3), `tests/host/test_dma.c`, on the fake RAM (8 GiB, so
+  the required mask is 33 bits): masks below 32 bits refused, 32, 44 and 64 accepted, no
+  `dma_mask`; the required mask, `dma_addressing_limited`, `dma_max_mapping_size`; a page
+  mapped whole and to its block's end; refused past the block's end, at a wild offset, at
+  size 0, for a page not the layer's, as device memory, above the mask; a mapped block not
+  freed; an unmap of nothing; device memory through `dma_map_resource`, and above the
+  mask; a scatter table mapped, and one with an entry above the mask unwound with `-EIO`
+  (its first block then freed); coherent memory of order 2 below 4 GiB, zeroed, a block,
+  not vmalloc space; `__free_pages` of it and frees with a wrong size, handle or address
+  refused; above 4 GiB with 44 bits; the retry below 4 GiB for a mask between; 0 bytes,
+  `DMA_ATTR_NO_KERNEL_MAPPING`, 8 MiB quietly, no coherent mask; `dma_map_single` of
+  vmalloc memory refused by the header's check, of a block mapped; `is_vmalloc_addr`
+  inside, at the last byte and past vmalloc and `vmap` areas, false for blocks, the heap
+  and NULL; a `vfree` with interrupts off taking the range out at once; nothing left.
+  `test_pci` gained the DMA parameters and `ioremap`'s range, an unaligned start's whole
+  page. **Result, 2026-12-07, on the desktop host:** `test_dma` 98 checks, `test_pci` 156,
+  0 failures; the whole suite once, 26 tests and the generator script, 0 failures. Four
+  planted bugs, caught: `is_vmalloc_addr` only at a start, a page mapping not held to its
+  block, a block freed while mapped, the mask not checked.
+
+  *Not run:* anything on RenkuOS or a card; DMA mappings from several threads at once;
+  `dma_map_sg_attrs`' callers other than through a table; the free of coherent memory
+  with interrupts disabled.
 - **The layer's start and stop** (§4.4), `tests/host/test_layer.c`, with fakes of the
   firmware loader and the PCI module and an empty module table: two start and stop cycles,
   each silent and with nothing left (heap, areas, modules taken, threads unjoined, no
@@ -5814,9 +5882,18 @@ this in M1.
   fails (`vm.cpp:2010-2024`). Neither has been seen on a machine: which type another
   mapping of the card's BARs already holds when the layer binds is to be read at
   bring-up.
-- **`is_vmalloc_addr`** (§3.18.3, as built): the layer's answers only for the start of a
-  vmalloc block. Step 3 fixes it before it defines DMA mapping, whose imported check
-  relies on it (`dma-mapping.h:531`).
+- ~~**`is_vmalloc_addr`** answering only for a start~~: fixed in step 3 (§3.18.3), with the
+  range table.
+- **DMA on hardware** (§3.18.3, step 3): the mapping rules have run against the host's fake
+  RAM only. Whether RenkuOS gives physically aligned blocks below 4 GiB on a real machine,
+  and whether amdgpu's 44-bit mask and the card agree, is seen at stage A.
+- **`dma_map_resource`** (§3.18.3, step 3) checks the mask only, as Linux 7.3. Its callers
+  map amdgpu's own VRAM aperture for another device's import (M3). Whether to hold its
+  range to a BAR of a device the layer made, as `ioremap` is, is M3's to decide.
+- **`struct page` has no `mapping`.** `amdgpu_gart.c:138-139` sets it on the GART table's
+  pages; the layer's `struct page` has `private`, `lru` and its block (§3.14). That file
+  doesn't compile yet (the census, §7); the field is added, or the use reviewed, when it
+  does. Read 2026-12-07.
 - **Bridges stay mastering** (§3.18.3, as built): RenkuOS turns mastering on in every
   bridge above the card and never clears it. The layer clears the card's own bit, which
   is what lets it write memory.
@@ -5885,6 +5962,8 @@ this in M1.
   `pci.c`, which carries `api.c`'s credits; the marked lines of `interrupt.h` and
   `hardirq.h` (GPL-2.0), so the layer's `interrupt.h` is MIT AND GPL-2.0. The layer's
   `irq.c`, `fake_pci.c` and `test_irq.c` are MIT.
+  For step 3, `dma.c` and `vmrange.c` are new and MIT: written from Linux's rules and
+  citing them, with no line copied; `test_dma.c` is MIT.
   For §4.4, `start.c`, `tests/renkuos/` (the driver, the checks in the kernel, the probe
   and their header), `test_layer.c`, `test_ktest.c` and `tools/run-layer-test.sh` are new
   and MIT.
