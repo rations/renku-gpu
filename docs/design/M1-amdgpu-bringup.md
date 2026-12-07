@@ -4144,6 +4144,131 @@ INTx disable that doesn't mask the device.
 - **Results:** the host tests (`test_irq`, `test_pci`, §9) and the VM build (§7). Nothing
   of this step has run on RenkuOS or the card (§11).
 
+**Step 3 in detail: DMA mapping (designed 2026-12-07).** §3.14 designed DMA without an
+IOMMU: Linux's direct mapping, the DMA address the physical one, checked against the
+device's mask, no bounce buffers. This step builds it on step 1's `struct pci_dev`, and
+first fixes `is_vmalloc_addr`. Sources: `linux-7.3` `kernel/dma/mapping.c`, `direct.c`,
+`direct.h`, `include/linux/dma-direct.h`, `dma-mapping.h`, `mm/vmalloc.c`,
+`drivers/pci/probe.c`.
+
+*What the ported code uses* (`tools/header-uses.py`, 22 of `dma-mapping.h`'s 117 names;
+`dma-direct.h` none). Out of line, for the layer to give: `dma_map_page_attrs` and
+`dma_unmap_page_attrs` (TTM's pool, `ttm_pool.c:303`, `:321`; the GART table,
+`amdgpu_gart.c:81`, `:145`), `dma_map_sgtable` and `dma_unmap_sg_attrs` (`amdgpu_ttm.c:838`;
+`drm_prime.c:683` and `amdgpu_dma_buf.c:252`, M3's), `dma_map_resource` and its unmap
+(`amdgpu_ttm.c:1162`, `amdgpu_vram_mgr.c:721`, both for another device's import, M3's),
+`dma_alloc_attrs` and `dma_free_attrs` (TTM's coherent path, `ttm_pool.c:207`, `:263`; the
+interrupt ring through `dma_alloc_coherent`, `amdgpu_ih.c:65`, `:128`), `dma_set_mask` and
+`dma_set_coherent_mask` (through `dma_set_mask_and_coherent`, `gmc_v12_0.c:918`),
+`dma_addressing_limited` (`amdgpu_ttm.c:2127`) and `dma_max_mapping_size`
+(`drm_prime.c:862`). The rest are the header's inlines. Every page mapping of the ported
+code lies inside one of the layer's blocks: TTM maps a whole block of its order, and the
+GART table maps `table_size` of a block of the order that holds it (`amdgpu_gart.c:133`,
+`:145`).
+
+*Linux's rules, kept:*
+- **Every map goes through `dma_map_phys`** (`mapping.c:153-187`): no `dma_mask` warns once
+  and fails (`:163-164`); an invalid direction is a `BUG_ON` (`:161`). `dma_map_page_attrs`
+  refuses `DMA_ATTR_MMIO` (`:195-196`); `dma_map_resource` is `dma_map_phys` with it
+  (`:363-368`), and its unmap does nothing (`direct.h:94-96`).
+- **The direct map** (`direct.c:668-723`): the DMA address is the physical one, and
+  `dma_capable` (`dma-direct.h:137-157`) accepts it only if its last byte is within
+  `min_not_zero(*dma_mask, bus_dma_limit)`. If not, `dev_WARN_ONCE` and
+  `DMA_MAPPING_ERROR`, where Linux would bounce (no `SWIOTLB`, §3.14).
+- **Scatter tables** (`direct.c:575-620`, `mapping.c:240-342`): each entry mapped in turn;
+  on a failure the entries before it are unmapped and `-EIO` returned; `dma_map_sgtable`
+  sets `nents`, `dma_map_sg_attrs` gives 0 for an error.
+- **Coherent memory** (`mapping.c:633-715`, `direct.c:117-155`, `:202-290`): no
+  `coherent_dma_mask` warns once; `__GFP_COMP` warns and fails; the zone flags are
+  cleared; the size is rounded up to pages; the zone is the one the mask falls in
+  (`GFP_DMA32` at or below 32 bits), and a block above the mask is freed and the
+  allocation retried with `GFP_DMA32`, then failed (`direct.c:136-151`). The memory is
+  zeroed; the handle is the physical address. A free with interrupts disabled warns
+  (`mapping.c:700`).
+- **Masks** (`mapping.c:930-963`, `direct.c:725-746`): `dma_set_mask` needs `dma_mask`,
+  and both accept 32 bits or more. Linux also accepts a smaller mask that covers all
+  RAM; the layer refuses it (`-EIO`), as §3.14 designed: stricter, and nothing ported asks
+  for one. The required mask is `max_pfn`'s, rounded up to a power of two less one
+  (`direct.c:42-49`); `dma_addressing_limited` compares it with the mask
+  (`mapping.c:965-994`; no `dma_range_map`, so all RAM is mapped, `direct.c:788-794`);
+  `dma_max_mapping_size` is 0 without a `dma_mask` and `SIZE_MAX` otherwise
+  (`mapping.c:996-1013`, `direct.c:796-804`).
+- **PCI's defaults** (`drivers/pci/probe.c:2736-2741`): with step 1's masks, `dma_parms`
+  points at the `pci_dev`'s, the largest segment is 64 KiB and the segment boundary
+  4 GiB. Step 1 set only the masks, so `dma_set_max_seg_size` (`amdgpu_ttm.c:2120`) would
+  warn and do nothing (`dma-mapping.h:674-679`). Step 3 adds the other three.
+
+*`DMA_NEED_SYNC` turns off.* Linux derives it (`kernel/dma/Kconfig:128-131`) from the arch
+sync options, `DMA_API_DEBUG`, `ARCH_HAS_DMA_OPS` and `SWIOTLB`. x86 selects no sync
+option, and Linux's build has it from `SWIOTLB` alone. The port has all of them off
+(`config/port-config.tsv`), so Linux's own rule makes it `n`; the `y` copied the build
+without its reason. Off, the sync calls are the header's empty inlines and
+`dma_need_unmap` is false (`dma-mapping.h:476-505`), which is what Linux's direct map
+does for a coherent device without bounce buffers (`direct.h:59-86`, `mapping.c:479-499`).
+Nothing ported calls the sync functions out of line.
+
+*The layer's own, beyond Linux* (each a check Linux leaves to its debug build or to the
+caller; none changes a correct call):
+1. **`is_vmalloc_addr` answers for the whole range.** Linux's is a range check:
+   `VMALLOC_START` to `VMALLOC_END` (`mm/vmalloc.c:81-86`), the space of vmalloc, `vmap`
+   and, on x86_64, `ioremap`. The layer keeps a table of its own: every vmalloc block,
+   `vmap` mapping and `ioremap` mapping, each a RenkuOS area, as a range in a red-black
+   tree (Linux's `lib/rbtree.c`, already linked) under a spinlock, so the answer works
+   with interrupts disabled, as Linux's does. A record is added when the area is made and
+   removed when it is freed; `vfree` with interrupts disabled removes it at once and leaves
+   the area to the slab daemon (§3.13). Page blocks and `kmalloc` memory are not in it:
+   Linux has those in its direct map, and TTM tells them apart with this
+   (`ttm_pool.c:215-218`). Overlapping records can't come from RenkuOS's areas; one
+   warns and isn't added.
+2. **A DMA mapping of memory stays inside one block.** A page or physical address is
+   accepted only in one of the layer's live blocks (`page.c`), with the whole range in
+   that block. Otherwise it warns and fails. In Linux the range may run into the next
+   page of RAM, which the caller owns by contract; here the next block can belong to
+   anyone. A zero size, or a range that wraps, is refused the same way, where Linux's
+   `dma_capable` would compute an end before the start (`dma-direct.h:140`).
+3. **A block isn't freed under a DMA mapping.** Each block counts the mappings of its
+   pages, as it counts `vmap`s (§3.14). An unmap finds the block by physical address
+   (blocks are physically aligned to their size, as by kernel address), and an unmap that
+   matches no mapped block warns (Linux's debug build checks the same,
+   `kernel/dma/debug.c`). `__free_pages` of a block still mapped warns and leaves it
+   allocated: a leak, never the device writing into freed memory.
+4. **Coherent blocks are marked.** `dma_free_attrs` checks the address, handle and size
+   against a marked block (§3.14), and `__free_pages` refuses a marked one: freeing it
+   twice, or by the wrong call, can't free memory the device still writes.
+5. **What isn't given:** `DMA_ATTR_NO_KERNEL_MAPPING` warns and fails (Linux then returns
+   a page pointer as the address, `direct.c:182-200`; nothing ported asks). The managed,
+   mmap, noncontiguous and `dma_alloc_pages` calls are not defined: a call fails at link
+   (`--no-undefined`, §7). `dma_map_single` of `kmalloc` memory fails with a warning:
+   heap memory has no page descriptors here (§3.14); nothing ported calls it.
+
+*Threats* (AGENTS.md §9, R9). None of this is reachable by a program in M1; every caller
+is amdgpu or TTM. What it guards against is a driver bug made into a device writing the
+wrong memory: an address beyond the mask (item 2's checks and `dma_capable`), memory
+freed under a mapping (items 3 and 4), a range running into another owner's block
+(item 2), and a coherent block freed twice (item 4). `dma_map_resource` maps a physical
+range that isn't RAM; as Linux 7.3, the layer checks only the mask. Its callers map
+amdgpu's own VRAM aperture for another device's import, which is M3's (§11).
+
+*Where:* `layer/src/linux/vmrange.c` (new, MIT): the range table and `is_vmalloc_addr`;
+`slab.c`, `page.c` and `io.c` record their areas in it. `layer/src/linux/dma.c` (new,
+MIT): the mapping functions, written from Linux's rules above and citing them, not copied.
+`page.c`: the counts, the coherent mark and the lookup by physical address. `pci.c`:
+PCI's three defaults.
+
+*Tests (host, kept short):* `test_dma` (new), with the fake RAM above and below 4 GiB:
+the masks (31 bits refused, 32 and 44 accepted, no `dma_mask`), the required mask and
+`dma_addressing_limited`; a page mapped, inside its block, at the end, past it, of a page
+not the layer's, of size 0, above a 32-bit mask (with the warning); a table mapped, and
+one with a bad second entry unmapped back with `-EIO`; unmapping, and an unmap of an
+address never mapped; `__free_pages` of a mapped block refused, and allowed after the
+unmap; coherent memory zeroed, of its order, below 4 GiB for a 32-bit mask, freed with a
+wrong size, handle or address refused, and by `__free_pages` refused; `dma_map_single` of
+vmalloc memory refused by the header's check. `test_slab`, `test_page` and `test_io`
+gain `is_vmalloc_addr` inside, at the end and past each kind of area, and false for page
+blocks and the heap. `test_pci` gains the three defaults. Planted bugs, for the safety
+rules only: the range table answering only for a start, the in-block check removed, the
+free ignoring the count, and the mask check removed.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
