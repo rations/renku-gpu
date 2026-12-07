@@ -4113,6 +4113,37 @@ Planted bugs only for the safety rules: `request_irq` accepting another device's
 handler left installed after unbind; `disable_irq` not waiting for a running handler; an
 INTx disable that doesn't mask the device.
 
+**Step 2, as built (2026-12-07).** In the dev tree, `layer/src/linux/irq.c` (new, MIT),
+`pci.c`'s vectors, `layer/include/linux/interrupt.h`, and the RenkuOS side in
+`layer/src/renku/pci.cpp`, as designed above, except:
+- **`PCI_IRQ_MSIX` alone gives `-EINVAL`, not `-ENOSPC`.** For a device without MSI-X,
+  Linux's `__pci_enable_msix_range` returns `pci_msix_vec_count`'s `-EINVAL`
+  (`drivers/pci/msi/msi.c:824-826`, `api.c:70-79`); the layer gives what Linux gives such a
+  device. The design above said `-ENOSPC`.
+- **The handler and its cookie are read under the entry's lock,** for each call, and
+  `free_irq` clears them under it before waiting for a running call. Read outside it, a
+  replay from `enable_irq` could have called a handler that `free_irq` had just removed.
+- **A request starts the interrupt enabled,** as `irq_startup` resets the count
+  (`kernel/irq/chip.c:279`): a disable count left from before is dropped, and an INTx
+  masked by it is unmasked.
+- **At unbind the INTx entry keeps its number,** and only a handler left on it is freed
+  (with the warning); the entry goes with the device. The design's step 8 holds otherwise.
+- **`IRQ_NOTCONNECTED`** comes with the marked lines (`interrupt.h:144-177`), and
+  `request_irq` refuses it with `-ENOTCONN`, as Linux (`manage.c:2132-2133`).
+- **Error codes across the bridge** are named, as the firmware bridge's are:
+  `RENKU_IRQ_NO_MEMORY` and `RENKU_IRQ_REFUSED`. A failed install is `-ENOMEM` or
+  `-EINVAL`; a failed MSI setup is `-ENOSPC` (no vector) or `-EINVAL`, and
+  `pci_alloc_irq_vectors` then tries INTx, as Linux goes on after a failed MSI.
+- **MSI needs the device in D0,** as Linux (`msi.c:428`). The layer's device is in D0 once
+  enabled (step 1), as amdgpu has it before it asks for vectors.
+- **The host tests share one fake PCI module** (`tests/host/fake_pci.c`), with the MSI
+  calls and the vectors added; `test_pci` uses it too.
+- **Tested less than listed above** (lighter testing, §9): `free_irq` from an interrupt,
+  MSI already on, and `min_vecs` 2 with INTx are not tested; the planted bugs ran for this
+  step's four rows only, and the host suite ran once.
+- **Results:** the host tests (`test_irq`, `test_pci`, §9) and the VM build (§7). Nothing
+  of this step has run on RenkuOS or the card (§11).
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -4321,6 +4352,13 @@ The stages, a choice of this design:
     no longer appear; the files they stopped now stop further on: `hdmi.h` 550,
     `dma-fence.h` 253, `stackdepot.h` 48, `seq_file.h` 39, `mempool.h` 21,
     `dynamic_debug.h` 14, `debugfs.h` 14, `uaccess.h` 9. The host census was not rerun.
+  - *Rerun after §3.18's part 3, step 2 (2026-12-07, the VM at hrev60072+1826):* every
+    step ok, and the copied-back logs of steps 1 to 3 hold no warning (the layer's new
+    `irq.c`, and `pci.c`'s vectors and `pci.cpp`'s MSI and handler calls); the module
+    table 0 modules, and the link 354,368 bytes, no undefined symbol. Census 29 of 1,067,
+    as before; the first missing headers now count `hdmi.h` 547, `dma-fence.h` 251,
+    `stackdepot.h` 49, `seq_file.h` 39, `mempool.h` 21, `dynamic_debug.h` 14, `debugfs.h`
+    14, `uaccess.h` 9. The host census was not rerun.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -5131,6 +5169,46 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   conflict from `map_physical_memory`; a mapping left after remove (it only logs);
   `pcie_capability_*` beyond what setting the device up reads; a config access racing an
   unbind.
+- **PCI, step 2: the interrupt** (§3.18.3), `tests/host/test_irq.c`, with the shared fake
+  PCI module (`tests/host/fake_pci.c`, which `test_pci` now uses too): its MSI calls as the
+  module does them (`enable_msi` sets the INTx disable bit), and vectors whose handlers run
+  under a lock of their own, as RenkuOS's do. Kept short (lighter testing). Checked: MSI
+  gives one vector, the INTx disable bit set, `dev->irq` the MSI entry's and
+  `pci_irq_vector(dev, 1)` refused; the handler on the MSI vector, edge-triggered, reached
+  from it in an interrupt with interrupts disabled, with its number and cookie; an MSI
+  vector counts as handled even when the handler says not; two disables, two interrupts,
+  and the handler runs once, at the last enable; an unbalanced enable warns; `disable_irq`
+  from the handler on itself warns and returns; `free_irq` gives the name and empties the
+  vector, a second one warns; freeing the vectors turns MSI off and gives INTx and its
+  number back. INTx: `pci_alloc_irq_vectors` clears the INTx disable bit; the handler on
+  the line's vector, level-triggered, `IRQ_NONE` passed on; a disable sets the device's
+  INTx disable bit, disables nest, the last enable clears it, and the handler doesn't run
+  meanwhile; a request after a free starts enabled. The four rules: a RenkuOS vector number
+  and 0 refused, and the handler only on the device's own vector; `disable_irq` on another
+  thread returns only after a handler running there has (50 ms with it held, then
+  released); remove that left MSI and its handler, and a failed probe that left them, or
+  an INTx handler, leave nothing on a vector, each with its warnings. Failure paths:
+  `IRQ_NOTCONNECTED`, shared without a cookie, no handler, a thread function (warns), a
+  failed install and a request after it, a second handler (`-EBUSY`), freeing with the
+  wrong cookie (warns), `enable_irq` and `disable_irq` of an unknown number; two MSI
+  vectors (`-ENOSPC`), `PCI_IRQ_MSIX` alone (`-EINVAL`), an affinity (warns), a failed MSI
+  setup alone (`-ENOSPC`) and with INTx allowed (INTx), a device without MSI; a config
+  write into the MSI address refused with a warning, the register unchanged; the heap back
+  where it was.
+
+  **Result, 2026-12-07, on the desktop host:** `test_irq` 143 checks, 0 failures, run
+  twice; `test_pci` 153 checks, 0 failures; the whole suite (23 host tests and the
+  generator script) run once, each reporting 0 failures. Four new rows, all caught: a
+  handler installed on the vector of the number asked, a handler left after unbind,
+  `disable_irq` not waiting for a running handler, and INTx not masked while disabled.
+  Only those rows ran. One test error was found and fixed: the test's driver asked for MSI
+  without enabling the device, and Linux refuses MSI outside D0 (`msi.c:428`), as the
+  layer does; it now enables the device first, as amdgpu does.
+
+  *Not run:* anything on RenkuOS or a card: the RenkuOS side (`pci.cpp`'s MSI calls, the
+  handler and its installation) passed the host syntax check and the VM build only;
+  `free_irq` from an interrupt; MSI asked for while already on; `min_vecs` 2 with INTx
+  allowed; an interrupt racing `free_irq` or a replay; the whole suite three times.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -5345,6 +5423,17 @@ this in M1.
 - **Bridges stay mastering** (§3.18.3, as built): RenkuOS turns mastering on in every
   bridge above the card and never clears it. The layer clears the card's own bit, which
   is what lets it write memory.
+- **Interrupts on hardware** (§3.18.3, step 2): the handler path has run only against
+  fakes on the host, and the RenkuOS side (`configure_msi`, `enable_msi`,
+  `install_io_interrupt_handler`) has only compiled. Whether this card gets its MSI vector,
+  that the vector reaches the handler, and that `RPTR_REARM` with the layer's replay loses
+  no interrupt are first seen at bring-up. INTx is not to be tested on this card unless
+  MSI fails; a shared INTx line with `B_NO_HANDLED_INFO` is not seen on a machine.
+- **A card with MSI-X only** (§3.18.3, step 2) gets INTx, where Linux would give it MSI-X;
+  none is at hand. *To revisit with such a card.*
+- **An interrupt storm** (§3.18.3, step 2): a card that interrupts without pause is
+  bounded only by amdgpu's per-pass limit; RenkuOS turns off a mostly unhandled vector only
+  in a `DEBUG_INTERRUPTS` build. Not seen; not tested.
 
 ## Licences of the sources drawn on
 
@@ -5395,6 +5484,10 @@ this in M1.
   `pci.c` and `io.c`, `asm/page.h` and `asm/pgtable_types.h` are MIT AND GPL-2.0, its
   `asm/io.h` MIT AND GPL-2.0 AND GPL-2.0-or-later; `pci.cpp` and `renku_map_physical` are
   MIT.
+  For step 2, `drivers/pci/msi/api.c` and `pcidev_msi.c` GPL-2.0, as marked blocks in
+  `pci.c`, which carries `api.c`'s credits; the marked lines of `interrupt.h` and
+  `hardirq.h` (GPL-2.0), so the layer's `interrupt.h` is MIT AND GPL-2.0. The layer's
+  `irq.c`, `fake_pci.c` and `test_irq.c` are MIT.
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
