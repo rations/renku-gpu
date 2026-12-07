@@ -23,7 +23,7 @@ another version), run `git -C <dir> fetch --unshallow`.
 <!-- sources:begin -->
 ```text
 # name            dir                          url                                                     pin                                       follow                                   sparse
-linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base,drivers/pci,drivers/i2c,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic,kernel/module,kernel/printk,mm,Documentation/core-api,kernel/dma,arch/x86/mm,kernel/time,kernel/sched,include/trace/events,kernel/rcu,Documentation/RCU,include/acpi,arch/x86/lib,kernel/irq
+linux             linux-7.3                    https://github.com/torvalds/linux                       v7.3                                      tags:^v[0-9]+\.[0-9]+$                   drivers/gpu,drivers/dma-buf,include/uapi/drm,include/uapi/linux,include/drm,include/linux,rust/kernel,Documentation/gpu,drivers/video,arch/x86/configs,Documentation/driver-api,Documentation/arch/x86,drivers/iommu,drivers/base,drivers/pci,drivers/i2c,arch/x86/kernel/fpu,arch/x86/include,include/asm-generic,kernel/locking,Documentation/locking,init,lib,scripts,include/vdso,include/uapi/asm-generic,kernel/module,kernel/printk,mm,Documentation/core-api,kernel/dma,arch/x86/mm,kernel/time,kernel/sched,include/trace/events,kernel/rcu,Documentation/RCU,include/acpi,arch/x86/lib,kernel/irq,arch/x86/pci
 nvidia-ogkm       open-gpu-kernel-modules-620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules  620.85.02                                 tags:^[0-9]+\.[0-9]+(\.[0-9]+)?$          -
 nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open-gpu-kernel-modules    570.144                                   tags:^570\.144$                          -
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
@@ -108,6 +108,10 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   (`wait.c`), completions (`completion.c`) and the wake-up rules of `core.c`.
   `include/trace/events` was added on 2026-12-06, for M1's threads (M1 note, 3.16.3): the
   prototypes of the tracepoints the kthread worker's lines call.
+  `kernel/irq` was added on 2026-12-07, for M1's part 3 step 2: Linux's interrupt core,
+  behind the layer's `request_irq` and `free_irq`.
+  `arch/x86/pci` was added on 2026-12-07, for M1's part 3 step 4 (M1 note, 3.18.3): x86's
+  video ROM shadow, the boot loader's ROM copies and `arch_pci_dev_is_removable`.
   `kernel/rcu` and `Documentation/RCU` were added on 2026-12-06, for M1's RCU (M1 note,
   3.16.4): the flavours' Kconfig, how Linux detects grace periods (`tree.c`,
   `tree_exp.h`), SRCU's algorithm (`srcutree.c`) and the rules (`whatisRCU.rst`).

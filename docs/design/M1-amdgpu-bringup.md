@@ -4308,6 +4308,257 @@ and `dma.c` (new, MIT); `page.c`, `slab.c`, `io.c` and `pci.c` changed;
   rewritten. The planted bugs ran before the regeneration, which changes nothing they
   test. The VM build (§7). Nothing of this step has run on RenkuOS or the card (§11).
 
+**Step 4 in detail: the ROM, resizable BAR, power, reset, the topology and the error
+handlers (designed 2026-12-07).** Steps 1 to 3 gave amdgpu its card. This step gives the
+PCI calls that remain: 27 out-of-line functions of `pci.h` that the ported files call and
+the layer doesn't define (`header-uses.py`-style scan of the 1,067 objects' sources). Sources:
+`linux-7.3` `drivers/pci/pci.c`, `probe.c`, `rom.c`, `rebar.c`, `vc.c`, `search.c`,
+`pcie/aspm.c`, `drivers/pci/pci.h`, `include/linux/pci.h`, `arch/x86/pci` (added to the
+clone's sparse checkout for this step, §SOURCES), and amdgpu's callers; RenkuOS's
+`bus_managers/pci`.
+
+*Three findings put most of this on M1's path,* not only on suspend or reset:
+- **Every start saves and restores the card's config space.** `amdgpu_device_init` calls
+  `amdgpu_device_cache_pci_state`, then `pci_restore_state` (`amdgpu_device.c:4194-4195`).
+  The cache is `pci_save_state` and `pci_store_saved_state` (`:6475-6502`), and it also
+  saves the two switch ports above the card when they are AMD's
+  (`amdgpu_device_cache_switch_state`, `:6416-6447`): on the RX 9060 XT they are, `1002:1478`
+  and `1002:1479` (R3 §1.1).
+- **A second start in one boot resets the card.** Once the PSP's firmware has run, soc24
+  asks for a reset at init (`soc24.c:242-257`, its sign-of-life register), and
+  `amdgpu_device_init` does it before anything else is set up (`amdgpu_device.c:4043-4064`).
+  For MP1 14.0.2, this card's (R3 §1.3), the method is mode1 (`soc24.c:174-196`), whose
+  PCI half is the same cache, `pci_clear_master`, the SMU's reset, then
+  `amdgpu_device_load_pci_state` (`amdgpu_device.c:4937-4972`). §4.4's runs start and stop
+  amdgpu more than once per boot.
+- **amdgpu picks BACO runtime power management on this card** ("Using BACO for runtime
+  pm", R3's Linux log; `amdgpu_device.c:607-688`, which `amdgpu_kms.c:156` calls whatever
+  `CONFIG_PM`). Its probe then calls `pci_wake_from_d3` and looks up functions 1 to 3 of
+  the card's slot (`amdgpu_drv.c:2496-2537`, `amdgpu_get_secondary_funcs` at `:2223-2242`).
+  With `PM` off nothing ever suspends it, but those calls run.
+
+*What the ported code calls, by what reaches it in M1* (this port's options: `PM`,
+`PCIEASPM`, `PCIEAER`, `PCI_P2PDMA`, `VGA_SWITCHEROO` off, `ACPI` on):
+- *on every start:* `pci_save_state`, `pci_store_saved_state`, `pci_restore_state`
+  (above); `pci_wake_from_d3`, `pci_get_domain_bus_and_slot` (above);
+  `pci_enable_atomic_ops_to_root` (`amdgpu_device.c:4018-4022`); `pcie_get_speed_cap`,
+  `pcie_get_width_cap`, `pcie_bandwidth_available` (`:5860-5900`); `pci_pr3_present`
+  (`:2078-2080`); `pci_rebar_bytes_to_size` (`:1093`); and `pci_map_rom`, `pci_unmap_rom`
+  when ACPI's VFCT has no image (`amdgpu_bios.c:521-577`, below);
+- *on a second start:* `pci_load_saved_state` and the restore again (mode1, above);
+- *at every stop:* `pci_wait_for_pending_transaction` (`amdgpu_drv.c:2572-2573`);
+- *only if the root bus has a memory window above 4 GiB:* `pci_rebar_get_max_size`,
+  `pci_resize_resource` (`amdgpu_device.c:1128-1142`, below);
+- *never in M1:* `pci_set_power_state` and `pci_ignore_hotplug` (ATPX runtime suspend,
+  `amdgpu_drv.c:2911-2919`, and the switcheroo callback, `amdgpu_device.c:1694`, `:1711`;
+  both need `VGA_SWITCHEROO`); `pci_device_is_present` (resume, `amdgpu_drv.c:2695`,
+  `:2956`); `pci_reset_function` (`AMD_RESET_METHOD_PCI`, `amdgpu_device.c:1077-1080`,
+  never soc24's default); `pci_get_class` (`smu_v14_0_0_ppt.c:1818`, an APU's);
+  `pci_get_base_class` (ATRM and ATIF/ATCS through ACPI handles, part 4:
+  `amdgpu_bios.c:325`, `amdgpu_acpi.c:1463`); `pcie_get_mps` (a sysfs file,
+  `amd/pm/amdgpu_pm.c:1574`); `pci_restore_msi_state` (`smu_v13_0_6_ppt.c`, an MI300's).
+  The error handlers (`amdgpu_drv.c:3169-3190`) are called only by Linux's AER and DPC.
+  Each still needs a definition to link.
+
+*RenkuOS's side:*
+- **Bridges are in `pci_info`:** for a header of type 1 the bus manager reads the primary,
+  secondary and subordinate bus numbers (`pci.cpp:1683-1688`), and `get_nth_pci_info` lists
+  bridges with the rest. The bus numbers are the real ones on x86 (step 1); the card is on
+  bus 45 there, Linux's `2d` (P2's syslog and R3's log).
+- **No resizable BAR, AER or DPC:** the bus manager only names those capabilities
+  (`pci_info.cpp:359`, `:396-397`, `:413`). A BAR keeps the firmware's size; nothing calls a
+  driver's error handlers.
+- **Power states:** `set_powerstate` writes the PM control register and waits 10 µs after
+  leaving D3 (`pci.cpp:2148-2160`); Linux waits `d3hot_delay`, 10 ms
+  (`drivers/pci/pci.h:262`, set by `pci_pm_init`, `pci.c:3201-3275`).
+- **MSI** is the bus manager's (step 2): `configure_msi` allocates vectors and writes the
+  address and data (`pci.cpp:2207-2250`), `enable_msi` sets the enable bit
+  (`:2286-2316`). Nothing rewrites a configured MSI without allocating again.
+
+*Threats first* (AGENTS.md §9). Nothing here is reached by a program: M1 publishes only
+the control node (§4.1). The threats are the ported code, or a malformed card or firmware,
+reaching beyond the card.
+- **Only the bound card is written.** The layer now makes `pci_dev`s for the bridges
+  above the card, for amdgpu's link and topology reads. Their config space is read-only:
+  a write warns once and fails (`PCIBIOS_SET_FAILED`, which `pci_write_config_*` turn into
+  `-EIO`), before the bridge is asked. Linux's own reachable paths never write them (above:
+  the switch state is written back only by the AER slot reset,
+  `amdgpu_device.c:6274-6370`, `:6318`); the layer makes sure of it. Where a Linux path
+  would write a parent as a side effect, the layer leaves out what triggers it (L1
+  substates, below; the root port's RRS visibility, below).
+- **No other device is made.** The card's other functions (its audio, `1002:ab40`) and
+  the rest of the bus get no `pci_dev`, so `pci_get_*` find only the card and its
+  bridges, as on a system where those functions aren't there. amdgpu's lookups for them
+  then take their "absent" branches (`amdgpu_drv.c:2235-2240`; `smu_cmn.c:1275-1277`
+  answers "enabled").
+- **Bridges map nothing.** Their BARs get no resources, so `ioremap` keeps refusing all but
+  the bound card's (step 1's rule), and they aren't reserved: the layer never drives them.
+- **The topology is checked, not trusted.** The chain is built from RenkuOS's bus numbers:
+  each step must find exactly one bridge whose secondary bus is the current bus, whose
+  primary bus is lower, with at most 32 steps (the bus number only goes down, so it can't
+  loop; 32 is far above any real depth). Anything else stops the chain there with a
+  warning, and the card is bound with what was found, as in steps 1 to 3.
+- **The ROM is read inside its BAR.** `pci_map_rom` maps the ROM BAR through `ioremap`
+  (step 1's rule) and Linux's image walk stays whole: each header and data structure
+  bounds-checked against the mapping, sizes clamped to the BAR (`rom.c:99-235`). The layer
+  never sets `IORESOURCE_ROM_SHADOW` or `pdev->rom`: on x86 Linux those point at the
+  `0xC0000` copy and a boot-loader copy (`arch/x86/pci/fixup.c:354-397`,
+  `common.c:648-668`), system memory outside any BAR, which `ioremap` refuses anyway.
+- **The firmware's assignment stays.** `pci_resize_resource` fails as Linux does for a host
+  bridge whose configuration must be kept (`rebar.c:298-306`, `preserve_config` at `:305`): RenkuOS's
+  bus manager owns the address space.
+- **MSI stays the bus manager's.** The layer's `pci_restore_msi_state` checks, and doesn't
+  write (below).
+- **No reset methods, no power changes** in M1 (below): the code that would put the card
+  through them is out of M1 (§1), and each would write more than the card's own
+  registers or need ACPI.
+
+*The design:*
+1. **The topology.** At bind, after reserving the card and before making its `pci_dev`,
+   the layer walks the bus manager's list (`renku_pci_get_nth`) up from the card's bus, as
+   above. Each bridge becomes a `pci_dev` as `pci_setup_device` makes one
+   (`probe.c:2016-2110`), header type 1, with no BARs, its class, its PCI Express type
+   (`set_pcie_port_type`, without the root port's `pci_enable_rrs_sv` write,
+   `probe.c:1620-1686`), and a `pci_bus` for its secondary side: `self` the bridge, `parent`
+   the bus it sits on. The top bus has no parent and no `self`, as Linux's root bus
+   (`pci_is_root_bus`, `include/linux/pci.h:760-763`), and no resources. The card's bus is
+   the last bridge's secondary bus, so `pci_upstream_bridge` (`:827-834`) walks the chain,
+   and set_pcie_port_type's correction of a wrongly typed port runs as on Linux. Bridges are
+   added to the device model, root first, each the parent of the next and of the card
+   (`dev.parent`, as `pci_setup_device` sets it from `bus->bridge`), and removed in the
+   reverse order after the card at unbind. `struct renku_pci_info` gains the three bus
+   numbers for a header of type 1.
+2. **Config access by bus and slot.** A bus's operations find the device by its `devfn`
+   among the layer's devices on that bus (Linux's `bus->devices` list): none gives
+   `PCIBIOS_DEVICE_NOT_FOUND`, so `pci_bus_read_dev_vendor_id` and so
+   `pci_device_is_present` answer as on Linux; a bridge's write warns and fails (above);
+   the card keeps step 1's and step 2's checks.
+3. **What `pci_init_capabilities` sets up** (`probe.c:2650-2681`), for the card: the save
+   buffers (`pci_allocate_cap_save_buffers`, `pci.c:3524-3543`, with VC's,
+   `vc.c:414-429`); power management (`pci_pm_init`, `pci.c:3201-3275`: the PM capability,
+   D1 and D2, PME, the delays; PME off and the card brought to D0 if it isn't, as Linux does
+   at every boot, through Linux's `pci_power_up`, `:1329-1406`, which waits the 10 ms
+   RenkuOS's doesn't); the resizable BAR's capability (`pci_rebar_init`,
+   `rebar.c:52-55`). Also, from `pci_setup_device`: `supported_speeds`
+   (`probe.c:2077-2078`, `pci.c:6094-6121`) and `is_thunderbolt` (`probe.c:2071`, `:1697-1705`,
+   `pci_find_vsec_capability`, `pci.c:662-682`). For a bridge: the save buffers,
+   `supported_speeds`, `is_thunderbolt` and the PM capability's offset, read only.
+   Left out, each with its reason: `pci_configure_device` (MPS, tags, LTR, L1 substates,
+   `probe.c:2453-2462`), the PCI core's choices at enumeration, which on RenkuOS are the bus
+   manager's; `pci_init_reset_methods` (below); ATS, PRI, PASID, PTM, AER, DPC, TPH, DOE and
+   IOV, off in the port. `pci_set_removable` (`probe.c:2086`, `:1757-1783`) leaves the card
+   fixed, as x86 does without ACPI's external-facing mark (`arch/x86/pci/acpi.c:340-352`);
+   that mark is part 4's.
+4. **Save and restore:** Linux's `pci_save_state`, `pci_restore_state`,
+   `pci_store_saved_state`, `pci_load_saved_state` and `pci_load_and_free_saved_state`
+   (`pci.c:1658-1990`), `vc.c`'s save and restore (`:353-405`), LTR's
+   (`pcie/aspm.c:30-67`) and the resizable BAR's restore (`rebar.c:223-252`), as marked
+   blocks. Options off give `drivers/pci/pci.h`'s stubs (DPC `:930-941`, ATS, PRI, PASID
+   `:964-983`, IOV `:1031`, TPH `:1062-1069`, PTM `:1074-1083`, AER `:1332-1349`); ACS's
+   enable is Linux's (`pci.c`, `pci_enable_acs`), which writes the card's own ACS control
+   only. **L1 substates are left out:** `pci_restore_aspm_l1ss_state` writes the parent's
+   registers as well as the card's (`pcie/aspm.c:125-206`). The layer doesn't record
+   `l1ss` (`pci_configure_aspm_l1ss`, `:69-81`, is never called), so Linux's own
+   `!pdev->l1ss` check skips both save and restore. The card's L1 substate registers then
+   aren't restored after a reset; at a start, restore follows save with nothing between.
+   On a bridge, save is reads only; a restore of a bridge would be refused by item 2, and
+   nothing in M1 asks for one.
+5. **MSI after a restore.** Linux's `pci_restore_msi_state` rewrites address, data and
+   enable from its descriptor (`msi/msi.c`, `__pci_restore_msi_state`). Here the bus
+   manager wrote them, and has no call to write them again (above). So the layer records
+   the MSI capability's control, address and data right after the bus manager's setup
+   (step 2), and its `pci_restore_msi_state` reads them back: equal, nothing to do; not
+   equal, a warning, and nothing is written. At a start the restore follows the save
+   directly, and the init reset comes before amdgpu asks for its interrupt; so on M1's
+   paths they are equal. After a reset with MSI on (recovery, not in M1) they may not be:
+   that is §11's.
+6. **The ROM:** `rom.c`'s `pci_enable_rom`, `pci_disable_rom`, the image walk,
+   `pci_map_rom` and `pci_unmap_rom` (`rom.c:51-300`), as marked blocks. The ROM BAR is
+   step 1's resource: RenkuOS's address and size, its enable bit from config space. Linux's
+   `pci_assign_resource` for an unassigned ROM (`:246`) becomes a refusal, `NULL`: the
+   layer assigns no addresses. amdgpu's order on this card (`amdgpu_bios.c:521-577`): ATRM
+   and VFCT need ACPI (part 4) and return false until then; the VRAM BAR copy only if the
+   card needs no posting; `amdgpu_prefer_rom_resource` is false (no shadow, and no
+   `vga_default_device` until part 4's arbiter, `:513-519`), so the platform copy, absent,
+   then the ROM BAR. On Linux this card's image came from VFCT (R3 §1.4); whether its ROM
+   BAR holds the same image is read at stage A.
+7. **Resizable BAR:** `rebar.c`'s size helpers and lookups (`:30-168`) as marked blocks;
+   `pci_resize_resource` is Linux's first check with `preserve_config` set: `-ENOTSUPP`,
+   which amdgpu takes quietly (`amdgpu_device.c:1163`). amdgpu doesn't get that far here:
+   it resizes only when the root bus has a memory window above 4 GiB (`:1128-1142`), and
+   the layer's root bus has none. If the firmware gave BAR 0 less than VRAM, amdgpu works
+   through the smaller BAR, as Linux does after a refused resize. *Not read:* BAR 0's size
+   under RenkuOS on this machine (Linux saw 16,384 MiB, R3 §1.4); the bind's log shows it
+   at stage A.
+8. **Power:** `pci_wake_from_d3` and `pci_enable_wake` are Linux's (`pci.c:2612-2618`, `:2635-2640`).
+   `device_may_wakeup` is false until a program allows wakeup, which nothing here can, so
+   they return `-EINVAL` before any write (`:2614-2615`), as on Linux by default.
+   `pci_set_power_state` keeps Linux's bounding of the state and its check for the state
+   the device is already in (`pci.c:1571-1591`), then refuses every change with a warning and
+   `-EIO`, Linux's answer for a state the device can't take (`:1637-1640`). `pci_pr3_present`
+   is Linux's with no ACPI companion: false (`:6328-6341`, `if (!adev)`); part 4 gives
+   companions. `pci_ignore_hotplug` is Linux's (`:6413-6421`): two flags.
+9. **Reset and pending transactions:** no reset methods are recorded
+   (`pci_init_reset_methods` isn't called), so `pci_reset_function` returns `-ENOTTY` at its
+   first check (`pci.c:5281-5286`, `pci_reset_supported` at `:98-101`), as for a device
+   without one. `pci_wait_for_pending_transaction` and `pci_wait_for_pending` are Linux's
+   (`:4398-4405`, `:874-890`): reads of the card's status, with sleeps of 100, 200 and 400 ms
+   at most.
+10. **Link and atomics:** `pcie_get_speed_cap`, `pcie_get_width_cap`,
+    `pcie_bandwidth_available`, `pcie_get_mps` and `pci_enable_atomic_ops_to_root`
+    (`pci.c:6131-6153`, `:6030-6070`, `:5960-5967`, `:3747-3825`) are Linux's. They read the
+    bridges; the only write is the card's own AtomicOp requester bit. With the chain
+    built, amdgpu reads the root port's link (`amdgpu_device.c:1957-1968`, `:5860-5878`)
+    and passes it to the SMU (`amd/pm/swsmu/amdgpu_smu.c:1814-1843`). Without it, amdgpu
+    would take the card for an APU's and use `AMDGPU_DEFAULT_PCIE_GEN_MASK`
+    (`amdgpu_device.c:5922-5929`), which allows the chipset Gen 1 and 2 only
+    (`amd/include/amd_pcie.h:45-49`): the reason this step builds the chain.
+11. **Lookups:** `search.c`'s `pci_get_domain_bus_and_slot`, `pci_get_class` and
+    `pci_get_base_class` with `pci_get_dev_by_id` (`search.c:230-242`, `:272-287`,
+    `:401-444`), over the layer's pci bus: the card and its bridges.
+12. **The error handlers** are kept in amdgpu's `pci_driver` and never called; the card's
+    `error_state` stays `pci_channel_io_normal`.
+13. **Where it goes:** `layer/src/linux/pci.c` keeps the device, the topology and config
+    access; new `pci_state.c` (save and restore, power, reset, link, atomics, from
+    `pci.c`, `vc.c`, `aspm.c`) and `pci_rom.c` (`rom.c`, `rebar.c`, `search.c`'s lookups).
+    Linux's blocks are GPL-2.0 and keep their headers; the layer's own parts, MIT. The
+    RenkuOS side (`layer/src/renku/pci.cpp`) copies the type 1 bus numbers.
+
+*Tests (host, lighter, §9):* the fake PCI module gains bridges (type 1 headers with bus
+numbers and PCI Express capabilities) and a ROM image in a BAR.
+- the chain: card behind a downstream port, an upstream port and a root port on bus 0;
+  `pci_upstream_bridge`, `pcie_find_root_port`, `pci_is_root_bus`; a loop, a bridge twice
+  and a missing parent each stop the chain with a warning and the card still binds;
+- a bridge's config read works and a write warns and never reaches the fake module;
+- lookups: function 0 finds the card and takes a reference, function 1 nothing, the display
+  class the card only;
+- save, a change in the fake, restore: the card's registers are back, nothing written to
+  a bridge, the MSI check quiet; with the MSI registers changed in the fake, a warning and
+  no write; store, load, and a load into a device with a different capability size;
+- the ROM: a valid image and its true size; a bad signature, a data structure past the
+  end, an image length past the BAR, each `NULL` with the enable bit as it was;
+- the resizable BAR: sizes, the maximum, a resize refused, the restore writing the size
+  the BAR has;
+- power: the PM capability read at bind; D0 when in D0, 0; D3hot, a warning and `-EIO`;
+  wake, `-EINVAL` and no write; reset, `-ENOTTY`; pending transactions clear, and set
+  (one run of the full wait);
+- link: speeds and widths, the narrowest link along the chain, atomics allowed and refused
+  by the root port and by a switch port.
+Planted bugs, the safety rules only: a bridge write allowed through; the ROM header's
+bounds check removed; `l1ss` recorded (the restore then writes a bridge).
+
+*Open, for the person:* **`gpu_recovery` in M1's runs.** Its default lets a job timeout
+start a soft recovery, a ring reset, then a full GPU reset (`amdgpu_job.c:88-190`,
+`amdgpu_device.c:4894-4935`). Reset is outside M1 (§1), and after a reset with MSI on, the
+layer can't put MSI back (item 5). With `gpu_recovery=0`, a timeout marks the job failed
+and leaves the card (`amdgpu_job.c:186-190`). Setting it would add a second parameter to
+§6.2's runs. Not read yet: what amdgpu's stop does with a ring left hung. This doesn't
+change step 4's code.
+
+*Not in this step:* the platform's parts of these calls (ACPI companions, ATRM, VFCT, the
+VGA arbiter: part 4); MSI rewriting after a reset (§11); power changes and resets
+(outside M1).
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
