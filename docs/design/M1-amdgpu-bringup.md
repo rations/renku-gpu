@@ -3910,6 +3910,209 @@ allowed.
 - **Results:** the host tests (`test_pci`, §9) and the VM build (§7). Nothing of this step
   has run on RenkuOS or the card (§11).
 
+**Step 2 in detail: the interrupt (2026-12-07).** §4.3 left one question to design: how
+amdgpu's handler, which Linux runs in a hard interrupt, runs on RenkuOS. Part 1 answered most
+of it: the layer's interrupt mark (`renku_irq_enter`, §3.16.1), wake-ups from a handler
+(§3.16.2), and timers and work queues that may be armed from one (§3.16.3). This step adds
+the vector, the handler's installation, and Linux's promises about both.
+
+**What the ported code uses** (`tools/header-uses.py`, and each call site read):
+- `pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_ALL_TYPES)`, or `PCI_IRQ_INTX` when the `msi`
+  parameter is 0; `pci_irq_vector(pdev, 0)`; `request_irq(irq, amdgpu_irq_handler,
+  IRQF_SHARED, name, drm)`; and, at teardown, `free_irq` then `pci_free_irq_vectors`
+  (`amdgpu_irq.c:307-371`). Nothing else in the ported files allocates a vector or requests
+  an interrupt.
+- `disable_irq` and `enable_irq`, once per ring with a fence interrupt, around a reset
+  (`amdgpu_fence.c:562-578`, called at `amdgpu_device.c:5040` and `:5081`): they nest.
+- `adev->irq.msi_enabled` sets the IH's `RPTR_REARM` (`ih_v7_0.c:252` for this card): with
+  MSI, the IH raises the interrupt again while its write pointer is ahead of what was read.
+- `pdev->msix_cap`, read by `amdgpu_restore_msix` (`amdgpu_irq.c:280-293`).
+- The IRQ domain calls (`irq_domain_create_linear`, `irq_create_mapping`,
+  `generic_handle_domain_irq`, `irq_set_chip_and_handler`) serve parts driven by other
+  drivers, ACP and the ISP (`amdgpu_acp.c:299`, `isp_v4_1_0.c:97`), and only older IH
+  versions create the domain (`cik_ih.c:299` … `ih_v6_1.c:540`); `ih_v7_0` doesn't. They are
+  part 4's, as §3.18.2 set (`IRQ_DOMAIN` row).
+
+**Linux's rules** (`linux-7.3`):
+- **The handler is never run on two CPUs at once.** An edge interrupt that arrives while it
+  runs is marked pending, and the running CPU calls it again (`kernel/irq/chip.c:827-861`).
+  amdgpu relies on this: its ring walk takes no lock (`amdgpu_ih.c:209-250`).
+- **`amdgpu_irq_handler` claims every interrupt** while its ring is on:
+  `amdgpu_ih_process` returns `IRQ_NONE` only when the ring is off or the device is shutting
+  down (`amdgpu_ih.c:214-215`, `:249`; handler `amdgpu_irq.c:200-212`).
+- **`request_irq`** is `request_threaded_irq` with no thread and `IRQF_COND_ONESHOT`
+  (`include/linux/interrupt.h:172-177`). It refuses: `IRQF_SHARED` without a cookie, an
+  unknown interrupt, no handler (`kernel/irq/manage.c:2132-2164`); a second handler unless
+  both are shared, with `-EBUSY` (`:1628-1631`, `:1819-1827`). From the call on, the handler
+  may run (`:2097-2099`).
+- **`free_irq`** must not be called from an interrupt (`:1866`), warns for a handler not
+  installed (`:1880-1885`), and returns only when no call of the handler is running
+  (`:1997-2001`, `:1936`).
+- **`disable_irq`** nests, and returns only when no call of the handler is running
+  (`:708-728`); it sleeps, so not from an interrupt. `disable_irq_nosync` doesn't wait
+  (`:691-706`). **`enable_irq`** undoes one, warns when unbalanced, and at the last one
+  resends an interrupt that came in meanwhile (`:770-822`): an edge interrupt is not lost
+  while disabled (`chip.c:831-834`).
+- **After each handler,** a handler that enabled interrupts gets a warning and they are
+  disabled again; `IRQ_WAKE_THREAD` without a thread gets a warning (`kernel/irq/handle.c:
+  214-227`).
+- **Vectors.** `pci_alloc_irq_vectors` tries MSI-X, then MSI, then INTx with `dev->irq` and
+  `min_vecs` 1 (`drivers/pci/msi/api.c:252-297`). MSI needs the device in D0, not MSI-X
+  enabled, and not MSI enabled already (`msi.c:422-451`); once on, INTx is disabled in the
+  command register, `msi_enabled` set and `dev->irq` is the MSI's (`:376-382`).
+  `pci_irq_vector(dev, 0)` is `dev->irq` without MSI (`api.c:311-320`).
+  `pci_free_irq_vectors` turns MSI off, enables INTx again and restores `dev->irq`
+  (`api.c:379-383`, `msi.c:539-558`). Linux's IRQ numbers are its own, not the CPU's
+  vectors (`msi_get_virq`, `api.c:318`).
+- **At probe** Linux finds the MSI and MSI-X capabilities (`pcidev_msi.c:12-45`) and reads
+  the INTx line into `dev->irq` (`probe.c:1602-1618`).
+
+**What RenkuOS offers** (`renkuos-source`):
+- **MSI through the PCI module** (`headers/os/drivers/PCI.h:188-228`): `configure_msi` for a
+  power of two of vectors up to what the device offers (`bus_managers/pci/pci.cpp:2207-2250`),
+  `enable_msi`, which also enables mastering on the bridges above and sets the device's
+  INTx disable bit (`:2285-2316`), `disable_msi` (`:2320-2346`) and `unconfigure_msi`
+  (`:2254-2281`). The bus manager reads each device's MSI control register at boot and
+  writes it back from that copy (`:2551-2573`, `:2243-2245`).
+- **Each MSI goes to one CPU,** edge-triggered, fixed delivery, physical destination, at
+  first the boot CPU (`arch/x86/msi.cpp:47-78`). MSI needs the local APIC; the boot menu's
+  safe-mode option to disable it turns MSI off (`boot/platform/efi/arch/x86/
+  arch_smp.cpp:237`, `msi.cpp:29-31`).
+- **MSI-X** is in the module too, but `configure_msix` maps the table's BAR itself
+  (`pci.cpp:2364-2451`).
+- **Handlers** (`headers/os/drivers/KernelExport.h:73-81`, `:170-173`;
+  `system/kernel/interrupts.cpp`):
+  - a vector's handlers run under the vector's spinlock, with interrupts disabled
+    (`:283-284`, `:362-363`), so one at a time, as Linux;
+  - `remove_io_interrupt_handler` takes that lock, so it returns only when no call is
+    running (`:531-600`), as RenkuOS's own driver notes (`radeon_hd/gfx8/IhRing.cpp:309-311`);
+  - on a level-triggered line the dispatch stops at the first handler that claims the
+    interrupt (`:305-317`). A handler that can't tell whether it was its device asks for
+    `B_NO_HANDLED_INFO`, which puts it last (`:483-497`, `headers/private/kernel/
+    interrupts.h:19`), as the NVMe driver does (`drivers/disk/nvme/nvme_disk.cpp:299`);
+  - an edge interrupt is acknowledged before the handlers run (`arch/x86/arch_int.cpp:
+    249-256`), and its return value is reduced to handled or not (`interrupts.cpp:381-389`).
+    A thread woken in a handler sets `invoke_scheduler` (`scheduler/scheduler.cpp:131-140`),
+    and the CPU reschedules when the interrupt ends (`arch_int.cpp:276-280`), whatever the
+    handler returned;
+  - **there is no way to mask one MSI vector:** the enable counter acts on the interrupt
+    controller's lines (`arch_int.cpp:395-405`).
+- RenkuOS's drivers set up MSI as `configure_msi`, `enable_msi`, `install_io_interrupt_handler`,
+  and undo it in reverse (`radeon_hd/gfx8/IhRing.cpp:230-250`, `:300-314`;
+  `intel_extreme/intel_extreme.cpp:453-475`, `:945-964`); they use INTx when the pin is 0
+  and the line neither 0 nor 0xff (`IhRing.cpp:258-262`).
+- **Vector 0 isn't excluded** by `allocate_io_interrupt_vectors` (`interrupts.cpp:650-668`).
+
+**Threats first** (AGENTS.md §9):
+- **No program reaches an interrupt.** Only the ported code calls these functions, from
+  amdgpu's probe, reset and remove.
+- **A handler only on the bound card's own interrupt.** `request_irq` accepts only an IRQ
+  number the layer handed out for a device it has bound; anything else is `-EINVAL`, as
+  Linux gives for an unknown one. A driver bug can't put a handler on another device's
+  vector.
+- **No handler outlives its code or its card.** A handler or vectors left at remove, or
+  after a failed probe, are freed with a warning, as bus mastering is (step 1).
+  `pci_free_irq_vectors` with a handler still installed frees the handler first, with a
+  warning: RenkuOS would otherwise keep calling it on a vector given to another device.
+  `renku_pci_core_exit` warns if any is left.
+- **No interrupt storm from a disabled level line.** A level-triggered INTx line stays
+  asserted until the device is served, so a disable that only skipped the handler would
+  storm. The layer masks INTx at the device instead (below).
+- **A shared INTx line keeps working for the other devices:** amdgpu's handler claims
+  everything (above), so it is installed with `B_NO_HANDLED_INFO`, last on the line.
+- **Not prevented:** a card that raises interrupts without pause takes CPU time; RenkuOS
+  disables a vector that is mostly unhandled only in a `DEBUG_INTERRUPTS` build
+  (`interrupts.cpp:322-360`), and amdgpu's handler handles them all. amdgpu bounds one call
+  to `AMDGPU_IH_MAX_NUM_IVS` entries per pass (`amdgpu_ih.c:220`).
+
+**The design:**
+1. **Headers.** The layer's `interrupt.h` stays its own (Linux's brings 25 headers) and
+   gains, as marked lines of Linux's, the `IRQF_` flags (`interrupt.h:74-88`),
+   `request_irq` (`:172-177`) and the declarations of `request_threaded_irq`, `free_irq`,
+   `disable_irq_nosync`, `disable_irq`, `enable_irq` and `synchronize_irq`. `irq.h` and
+   `irqdomain.h`'s domain calls stay part 4's; until then `amdgpu_irq.c` doesn't compile.
+2. **The layer's IRQ numbers.** The layer keeps a small table of interrupts, each with its
+   own number from 1, as Linux's are its own: an INTx entry made when a device is bound and
+   its pin is set with a line other than 0 and 0xff (RenkuOS's drivers' test), and an MSI
+   entry while MSI is on. `dev->irq` is the INTx entry's number, or 0. Each entry holds its
+   device, RenkuOS's vector, the kind, the handler and cookie, and the state below. Vector 0
+   then needs no special case.
+3. **Capabilities at bind:** `msi_cap` and `msix_cap` from Linux's lookups
+   (`pcidev_msi.c:16`, `:34`). Linux's writes there, which turn off an MSI enable left by
+   firmware, are left out: the bus manager owns those registers and writes them back from
+   its copy. For the same reason the layer's config write refuses, with a warning, a write
+   inside the MSI or MSI-X capability.
+4. **`pci_alloc_irq_vectors`** keeps Linux's order and results: MSI-X is not offered (below),
+   so `PCI_IRQ_MSIX` alone gives `-ENOSPC`; MSI with Linux's checks, then
+   `configure_msi` for one vector and `enable_msi`, undone if either fails; INTx with
+   `min_vecs` 1 and `dev->irq`, clearing the INTx disable bit as Linux's `pci_intx`
+   (`drivers/pci/pci.c:4374-4389`). `max_vecs` above 1 gets 1 (RenkuOS's MSI may give more,
+   but nothing asks). `PCI_IRQ_AFFINITY` and an affinity are refused with a warning:
+   nothing uses them.
+   **`pci_free_irq_vectors`** frees a handler left (warning), then `disable_msi`,
+   `unconfigure_msi`, clears the INTx disable bit and restores `dev->irq`, as Linux.
+   **`pci_irq_vector`** is Linux's: `dev->irq` without MSI, the MSI entry's number for 0.
+5. **`request_irq`** keeps Linux's refusals and adds the table check; a thread function is
+   refused with a warning (nothing uses one). Then `install_io_interrupt_handler`: flags 0
+   for MSI, `B_NO_HANDLED_INFO` for INTx. One handler per entry; a second is `-EBUSY`.
+   **`free_irq`** keeps Linux's warnings, removes the RenkuOS handler, which waits for a
+   running call, then waits for a replay (below), and returns the name.
+6. **The handler path.** RenkuOS calls the layer's RenkuOS-side handler, which calls the
+   Linux side with the entry. There, with interrupts disabled:
+   - under the entry's lock (a layer spinlock): if it is disabled, an MSI is marked pending,
+     an INTx is left to the device's mask; if another CPU is in the handler (a replay), it is
+     marked pending and left to that CPU, as `handle_edge_irq`; else marked in progress;
+   - `renku_irq_enter`, Linux's handler, `renku_irq_leave`, with Linux's two checks after
+     it (`handle.c:214-227`);
+   - again under the lock: if pending and not disabled, run it again; else clear in progress;
+   - return `B_HANDLED_INTERRUPT` for `IRQ_HANDLED`, else `B_UNHANDLED_INTERRUPT`.
+   The entry's lock is held only around its state, never across the handler, as Linux's
+   descriptor lock, so the handler may call `disable_irq_nosync` on itself.
+7. **`disable_irq` and `enable_irq`.** A count under the entry's lock; Linux's warning for an
+   unbalanced enable. `disable_irq` then waits while the entry is in progress (Linux's
+   `__synchronize_hardirq` loop, `manage.c:60-61`);
+   from an interrupt it warns and doesn't wait. For INTx the first disable also sets the
+   device's INTx disable bit, and the last enable clears it: the device then deasserts the
+   line, and an interrupt still pending in it asserts it again. For MSI the last enable
+   runs a pending interrupt itself, with interrupts disabled and the interrupt mark. Linux
+   resends it by asking the interrupt chip to raise it again, or else runs the flow handler
+   from a tasklet (`kernel/irq/resend.c:105-108`, `:31-47`); either way the handler runs
+   soon, in interrupt context, and sees the ring as a real interrupt would show it.
+8. **Unbind.** After the driver's remove and the managed resources (step 1): a handler left
+   is freed, then vectors left, each with a `dev_WARN`; then the mastering rule. The INTx
+   entry goes with the device.
+9. **RenkuOS's side** (`pci.cpp`): `renku_pci_msi_setup` (count check, `configure_msi`,
+   `enable_msi`, undo) and `_teardown`, `renku_irq_install` and `_remove` over
+   `install_io_interrupt_handler` and `remove_io_interrupt_handler`, and the handler that
+   calls `renku_irq_handle`.
+
+**Not in this step:** MSI-X. RenkuOS's `configure_msix` maps the table's BAR with a memory
+type of its own, outside the layer's `ioremap` bookkeeping, and how that meets the layer's
+mappings of the same BAR is not researched; this card has no MSI-X (R3 §1.1), so it gets
+MSI, as Linux would give it. A card with MSI-X and MSI gets MSI; one with MSI-X only gets
+INTx, which Linux would not give it: *to revisit with such a card*. Also not here: IRQ
+domains (part 4); the interrupt's CPU (RenkuOS balances it); suspend and resume.
+
+**Tests (host, lighter, §9),** with fakes of the module's MSI calls and of
+`install_io_interrupt_handler` and `remove_io_interrupt_handler` that keep a vector's
+handler and lock:
+- vectors: MSI when the device has it, with the INTx disable bit set and `dev->irq` the MSI
+  entry's; INTx with `msi` 0 or no MSI; refusals (`min_vecs` 2 with INTx, MSI already on,
+  `PCI_IRQ_MSIX` alone); a failing `enable_msi` undone; freeing restores INTx and `dev->irq`;
+- `request_irq`: the handler called through the fake vector with the interrupt mark and
+  its cookie; refusals (another number, shared without a cookie, no handler, a second
+  handler, a thread); INTx installed with `B_NO_HANDLED_INFO`;
+- `free_irq` from an interrupt and twice warns; `disable_irq` nests and an unbalanced enable
+  warns; an MSI while disabled runs at the last enable, once; an INTx disable sets the
+  device's bit and the enable clears it; `disable_irq` waits for a handler running on
+  another thread;
+- remove or a failed probe that left a handler and vectors: both freed with a warning;
+  `pci_free_irq_vectors` with a handler left; a write into the MSI capability refused.
+
+Planted bugs only for the safety rules: `request_irq` accepting another device's number; a
+handler left installed after unbind; `disable_irq` not waiting for a running handler; an
+INTx disable that doesn't mask the device.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -3954,8 +4157,8 @@ allowed.
 amdgpu asks for one vector of any type (`amdgpu_irq.c:315-321`, R3 §2.4). The card lists
 MSI and no MSI-X (R3 §1.1). So the layer's `pci_alloc_irq_vectors` gives one MSI vector,
 through the PCI module's `configure_msi` and `enable_msi`, and
-`install_io_interrupt_handler` (R4 §1, §5). *How amdgpu's handler, which runs in a hard
-interrupt on Linux, maps onto a RenkuOS interrupt handler: to design in part 1.*
+`install_io_interrupt_handler` (R4 §1, §5). How amdgpu's handler, which runs in a hard
+interrupt on Linux, runs on RenkuOS is designed in §3.18.3, step 2.
 
 ## 5. Firmware
 
