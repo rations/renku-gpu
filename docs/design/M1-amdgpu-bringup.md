@@ -4428,6 +4428,15 @@ reaching beyond the card.
    (`dev.parent`, as `pci_setup_device` sets it from `bus->bridge`), and removed in the
    reverse order after the card at unbind. `struct renku_pci_info` gains the three bus
    numbers for a header of type 1.
+   *Enabling behind bridges.* Linux's `pci_enable_device` first enables every bridge above
+   and sets its bus mastering (`pci_enable_bridge`, `pci.c:2078-2098`, from `:2117-2119`).
+   RenkuOS's bus manager does the bus-mastering half itself: when a driver sets bus
+   mastering on a type 0 device with a word write to its command register, it sets it on
+   every bridge above (`pci.cpp:1878-1893`, `_EnableBusMasterOnBridges` at `:2490-2524`,
+   whose comment names Linux's `pci_enable_bridge`), and Linux's `pci_set_master` writes
+   that word. The bridges' decoding is the firmware's and the bus manager's, as their
+   windows are. So the layer's `pci_enable_bridge` doesn't write a bridge it only reads; it
+   leaves the bridge to RenkuOS.
 2. **Config access by bus and slot.** A bus's operations find the device by its `devfn`
    among the layer's devices on that bus (Linux's `bus->devices` list): none gives
    `PCIBIOS_DEVICE_NOT_FOUND`, so `pci_bus_read_dev_vendor_id` and so
@@ -4452,7 +4461,7 @@ reaching beyond the card.
 4. **Save and restore:** Linux's `pci_save_state`, `pci_restore_state`,
    `pci_store_saved_state`, `pci_load_saved_state` and `pci_load_and_free_saved_state`
    (`pci.c:1658-1990`), `vc.c`'s save and restore (`:353-405`), LTR's
-   (`pcie/aspm.c:30-67`) and the resizable BAR's restore (`rebar.c:223-252`), as marked
+   (`pcie/aspm.c:30-68`) and the resizable BAR's restore (`rebar.c:223-252`), as marked
    blocks. Options off give `drivers/pci/pci.h`'s stubs (DPC `:930-941`, ATS, PRI, PASID
    `:964-983`, IOV `:1031`, TPH `:1062-1069`, PTM `:1074-1083`, AER `:1332-1349`); ACS's
    enable is Linux's (`pci.c`, `pci_enable_acs`), which writes the card's own ACS control
@@ -4554,6 +4563,70 @@ layer can't put MSI back (item 5). With `gpu_recovery=0`, a timeout marks the jo
 and leaves the card (`amdgpu_job.c:186-190`). Setting it would add a second parameter to
 §6.2's runs. Not read yet: what amdgpu's stop does with a ring left hung. This doesn't
 change step 4's code.
+
+**Step 4, as built (2026-12-07).** In the dev tree (`14b8674`):
+`layer/src/linux/pci_internal.h`, `pci_state.c` and `pci_rom.c` (new, MIT AND GPL-2.0,
+Linux's lines as marked blocks, 22, 30 and 15 of them, each checked against the clone);
+`pci.c`, `renku/bridge.h` and `renku/pci.cpp` changed; the host's fake PCI module, the
+harness and `test_pci_state.c`. As designed, with these points found while building:
+- **A card not in D0 is refused, not powered up** (a change to item 3). From D3hot
+  without No_Soft_Reset, Linux's `pci_power_up` resets the card (`pci.c:1373-1374`,
+  `:1386-1394`) and returns 1 so that its caller puts the BARs back (`:1401-1403`,
+  `pci_restore_bars` at `:1453`); `pci_pm_init` ignores that answer (`:3191-3195`,
+  `:3265`), as nothing is assigned yet at Linux's boot. Here RenkuOS has assigned the
+  BARs. So the layer's tail of `pci_pm_init` only reads the state
+  (`pci_update_current_state`), and the bind refuses anything but D0 with a log line,
+  before the card is in the device model. RenkuOS's 10 µs wait (above) is then never
+  relied on.
+- **A device joins its bus before its first config read.** Linux's `pci_setup_device`
+  reads config space before `pci_device_add` puts the device on `bus->devices`
+  (`probe.c:2759`): its bus operations go by number. The layer's go by that list
+  (item 2), so `new_device` adds the device first, and takes it off again if it isn't
+  kept.
+- **Each device holds its parent bridge** until its release, as Linux's `pci_dev` holds
+  its bus (`probe.c:2510`) and the bus its bridge (`:1244`, put at `:73-77`). A bridge's
+  secondary bus lives inside the bridge, so a card still referenced after unbind keeps it.
+- **No host bridge:** the layer's `pcibios_resource_to_bus` is Linux's with no windows,
+  offset 0 (`host-bridge.c:52-68`). RenkuOS's host view of a BAR (`PCI.h:50`, `:53`) is its
+  PCI address on x86 (`pci_ram_address`, `pci.cpp:129-141`, at `:133`), which is what
+  `pci_enable_rom` writes back into the ROM BAR.
+- **A bus no bridge leads to is the root bus,** quietly. So a missing parent (a bridge
+  whose primary bus no bridge in the list leads to) can't be told from a second root bus,
+  and gives no warning; the chain stops there either way. The warnings are for two bridges
+  to one bus, a bridge whose primary bus isn't the bus it is on or isn't lower, and more
+  than 32. A bridge of the wrong class leaves the card on a root bus of its own, as in
+  steps 1 to 3, with a warning; running out of memory fails the bind.
+- **The root port's RRS visibility** is left out by splitting `set_pcie_port_type`'s
+  block around `probe.c:1637-1638`; `config_rrs_sv` stays 0, and `pci_enable_rrs_sv` is
+  gone from the layer.
+- **`pci_enable_bridge` does nothing** (*Enabling behind bridges*, item 1).
+- **Ranges the compiler and the block checker corrected:** LTR's save and restore end at
+  `aspm.c:68` (the design said `:67`; fixed above); the ROM block runs to `rom.c:238`, to
+  close `pci_map_rom`'s comment; the resizable BAR's to `rebar.c:169`, its last export;
+  the header's stubs for TPH (`pci.h:1068-1069`), PTM (`:1081-1083`), ATS, PRI and PASID
+  (`:966-967`, `:974-975`, `:982-983`), AER (`:1347-1351`) and IOV (`:1036-1059`) cover
+  the restore calls too. Taken in besides: `pci_power_names` (`pci.c:42-45`),
+  `PCI_VSEC_ID_INTEL_TBT` (`pci.h:21`), `PCI_REBAR_MIN_SIZE` (`rebar.c:19`).
+- **An image length past the ROM BAR is clamped, not refused:** `pci_get_rom_size` never
+  returns more than the BAR (`rom.c:222-224`). The design's test row said `NULL`; the
+  test checks the clamp. The header and data-structure bounds checks (`rom.c:99-201`)
+  guard reads past the mapping, which the host harness can't see, so they are kept as
+  Linux's unchanged lines (the block check) and the planted ROM bug removes the clamp
+  instead, which a test does see.
+- **The bridge-write warning is once per boot** (`WARN_ONCE`, as designed). The planted
+  L1 substate bug is caught by the card's own L1 substate registers being restored, which
+  the layer leaves alone (item 4), not by the warning.
+- **amdgpu's save of the switch's ports** (`amdgpu_device.c:6416-6447`) is reads only:
+  bridges get save buffers, and the test saves and stores both ports as amdgpu does.
+- **The lookups' list** (`sAll`) is under the devices' lock; searches run in the probe,
+  under the bind lock, as removals do.
+- **Results:** `test_pci_state` 213 checks, `test_pci` 156, 0 failures; the whole suite
+  once (before the switch-port check was added to `test_pci_state`, which was then rerun
+  alone), 28 host tests and the generator script, 0 failures. Three planted bugs, caught:
+  a bridge's config write let through, the ROM size not clamped to the BAR, L1 substates
+  recorded. The VM build (§7). The desktop restarted during the first VM build, with the
+  VM running; the build was rerun after, and the VM's syslog showed no file system error.
+  Nothing of this step has run on RenkuOS or the card (§11).
 
 *Not in this step:* the platform's parts of these calls (ACPI companions, ATRM, VFCT, the
 VGA arbiter: part 4); MSI rewriting after a reset (§11); power changes and resets
@@ -5023,6 +5096,16 @@ The stages, a choice of this design:
     undefined symbol; `layer_test` 400,240 bytes. Census 29 of 1,067, as before; the first
     missing headers count `hdmi.h` 548, `dma-fence.h` 251, `stackdepot.h` 48, `seq_file.h`
     39. The host census was not rerun.
+  - *Rerun after §3.18's part 3, step 4 (2026-12-08, the VM at hrev60072+1826):* every
+    step ok; the logs of steps 1, 2, 3 and 5 hold no warning (the layer's new
+    `pci_state.c`, `pci_rom.c` and `pci_internal.h`, and `pci.cpp`'s bus numbers); the
+    module table 0 modules, and the layer's link 402,416 bytes, no undefined symbol;
+    `layer_test` 432,512 bytes. Census 29 of 1,067, as before; the first missing headers
+    count `hdmi.h` 560, `dma-fence.h` 254, `stackdepot.h` 48, `seq_file.h` 39. The census
+    log holds five warnings, all in `drm_file.h` (`struct inode`, `poll_table_struct` and
+    `seq_file` declared in parameter lists) from `drm_trace_points.c`, which then stops at
+    `tracepoint.h`; whether earlier census logs held them is not known (they were
+    overwritten). The host census was not rerun.
   - *Rerun with §4.4's layer test (2026-12-07, the VM at hrev60072+1826):* every step ok,
     and no step's log holds a warning; the module table 0 modules, and the layer's link
     357,784 bytes (with `start.c`), no undefined symbol. New step 5: the test driver
@@ -5903,6 +5986,33 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   *Not run:* anything on RenkuOS or a card; DMA mappings from several threads at once;
   `dma_map_sg_attrs`' callers other than through a table; the free of coherent memory
   with interrupts disabled.
+- **PCI, step 4: the topology, saved state, ROM, power and link** (§3.18.3),
+  `tests/host/test_pci_state.c`, with the fake module's bridges (a root port on bus 0, a
+  switch's upstream and downstream ports, AMD's IDs as on the RX 9060 XT) and the card's
+  audio function in its list, and the harness's content for device memory (the ROM): the
+  chain, `pci_upstream_bridge`, `pcie_find_root_port`, `pci_is_root_bus` and the parents;
+  a bridge pointing back up, two bridges to a bus and a bridge off its primary bus each
+  stop it with a warning, a bridge of the wrong class leaves the card on a root bus of
+  its own, no bridges is quiet, and the card binds each time; a bridge's read works, its
+  write warns and never reaches the module; lookups by slot (function 1 absent), class,
+  base class and vendor, the references given back; amdgpu's save of the switch's ports,
+  reads only; save, change and restore of the card (header, PCI Express, LTR), nothing
+  written to a bridge; MSI registers unchanged, quiet, changed, a warning and no write;
+  the card's L1 substate registers not restored; store and load, and a load into a device
+  without the saved capability; the ROM's true size over two images, decoding on and off
+  again, a bad signature, a data structure past a 2 KiB ROM's end, an image past the BAR
+  clamped, an unassigned ROM BAR refused without a write; resizable BAR sizes, the
+  maximum, a resize refused without a write, the restore writing the BAR's size; the PM
+  capability and D0, a change refused with a warning, wake-up and reset refused, nothing
+  written; pending transactions, clear and set (the full 700 ms); a card in D3hot not
+  bound; link speed and width, the narrowest link, atomics allowed and refused by the root
+  port, a switch port and egress blocking; nothing left. **Result, 2026-12-07, on the
+  desktop host:** 213 checks, 0 failures; `test_pci` 156 with the bridges now above its
+  card. Three planted bugs, caught (§3.18.3, step 4, as built); only those rows ran.
+
+  *Not run:* anything on RenkuOS or a card; a chain deeper than 32; a missing parent
+  (it reads as a root bus, as built); `pci_ignore_hotplug`, `pcie_get_mps` and
+  `pci_get_subsys` (Linux's, unchanged, and not on M1's paths).
 - **The layer's start and stop** (§4.4), `tests/host/test_layer.c`, with fakes of the
   firmware loader and the PCI module and an empty module table: two start and stop cycles,
   each silent and with nothing left (heap, areas, modules taken, threads unjoined, no
@@ -6145,6 +6255,20 @@ this in M1.
   pages; the layer's `struct page` has `private`, `lru` and its block (§3.14). That file
   doesn't compile yet (the census, §7); the field is added, or the use reviewed, when it
   does. Read 2026-12-07.
+- **PCI step 4 on hardware** (§3.18.3, step 4): the topology, saved state, the ROM and the
+  link have run only against the host's fake. Read at stage A, from the bind's log and
+  amdgpu's: the chain RenkuOS's bus numbers give on this machine (root port, `1002:1478`,
+  `1002:1479`, the card on bus 45); BAR 0's size under RenkuOS (Linux saw 16,384 MiB,
+  R3 §1.4); whether the ROM BAR holds an image like VFCT's, and its size; the link
+  amdgpu reads and passes to the SMU.
+- **MSI after a reset** (§3.18.3, step 4, item 5): after a reset with MSI on, the card's
+  MSI registers are lost and the layer can't write them back; `pci_restore_msi_state`
+  warns and amdgpu's interrupts stop. Only recovery and a reset in a running driver get
+  there, both outside M1 (§1); `gpu_recovery` is the person's to decide (§3.18.3,
+  *Open*). A call to the bus manager that writes a configured MSI again would be needed.
+- **A missing parent bridge** (§3.18.3, step 4, as built) reads as a second root bus,
+  without a warning. Not seen on x86 machines, whose root buses RenkuOS numbers from the
+  firmware's.
 - **Bridges stay mastering** (§3.18.3, as built): RenkuOS turns mastering on in every
   bridge above the card and never clears it. The layer clears the card's own bit, which
   is what lets it write memory.
@@ -6215,6 +6339,13 @@ this in M1.
   `irq.c`, `fake_pci.c` and `test_irq.c` are MIT.
   For step 3, `dma.c` and `vmrange.c` are new and MIT: written from Linux's rules and
   citing them, with no line copied; `test_dma.c` is MIT.
+  For step 4, `drivers/pci/rom.c`, `rebar.c`, `search.c`, `vc.c`, `pcie/aspm.c` and more of
+  `pci.c`, `probe.c`, `access.c` and `pci.h` GPL-2.0, as marked blocks in the new
+  `pci_internal.h`, `pci_state.c` and `pci_rom.c`, which are MIT AND GPL-2.0 and carry
+  those files' credits (`vc.c`'s Red Hat and Alex Williamson; `aspm.c`'s Intel, Zhang
+  Yanmin and Shaohua Li; `rom.c`'s Jon Smirl and Silicon Graphics; `search.c`'s Greg
+  Kroah-Hartman); the layer's `pcibios_resource_to_bus` follows `host-bridge.c`
+  (GPL-2.0) without copying it. `test_pci_state.c` is MIT.
   For §4.4, `start.c`, `tests/renkuos/` (the driver, the checks in the kernel, the probe
   and their header), `test_layer.c`, `test_ktest.c` and `tools/run-layer-test.sh` are new
   and MIT.
