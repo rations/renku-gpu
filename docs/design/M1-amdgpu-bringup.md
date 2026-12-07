@@ -3812,6 +3812,104 @@ Planted bugs only for the safety rules: `ioremap` outside a BAR allowed, managed
 kept after a failed probe, bus mastering left on after unbind, a misaligned config access
 allowed.
 
+**As built, step 1 (2026-12-07).** What the build showed, and what it changed:
+- **The files.** The layer's `asm/io.h`: six marked blocks, x86's accessors
+  (`arch/x86/include/asm/io.h:47-110`) and the declarations of `ioremap_uc`,
+  `ioremap_cache`, `ioremap`, `iounmap`, the copies and `ioremap_wc` (`:169-172`,
+  `:195-199`, `:203-209`, `:331-332`), and `asm-generic/io.h`'s `ioremap_np` fallback
+  (`:1194-1200`), which `linux/io.h`'s `pci_remap_cfgspace` calls (`:101`). It includes
+  `cc_platform.h`, as x86's does (`:40`), and `asm-generic/pci_iomap.h`, which
+  `asm-generic/io.h` includes (`:21`): in Linux that header is where `struct pci_dev` is
+  first declared, and without it `pci.h:327` declared it inside a parameter list. The
+  layer's `io.c`: the mapping calls, and x86's copies as one block
+  (`arch/x86/lib/iomem.c:6-126`). The layer's `pci.c`: 39 marked blocks, of
+  `drivers/pci/pci.h` (the capability walks, `pcie_downstream_port`, the ID match helpers,
+  `pci_iov_remove`'s stub), `access.c` (`:23-79`, `:349-558`, `:560-614`), `pci.c` (the
+  capability lookups, enable, disable and bus mastering), `probe.c` (`decode_bar`,
+  `set_pcie_port_type` with `pci_enable_rrs_sv`, the config space size, the device name),
+  `pci-driver.c` (matching, `local_pci_probe`, `pci_device_remove`, `pci_dev_get` and
+  `_put`, the registration's fields) and `irq.c` (the generic, empty `pcibios_free_irq`,
+  `:278-280`). RenkuOS's side: `layer/src/renku/pci.cpp` (the module, the reservation) and
+  `renku_map_physical` in `memory.cpp`.
+- **Headers.** Taken besides item 1's: `asm-generic/pci_iomap.h` (above), `cc_platform.h`
+  (iomem.c asks it, `:98`) and `bitfield.h` (the capability walk's `FIELD_GET`,
+  `drivers/pci/pci.h:156`), each bringing nothing more. The layer's own headers gained what
+  the taken ones name, each as Linux has it: `enum page_cache_mode` in `asm/pgtable_types.h`
+  (`arch/x86/include/asm/pgtable_types.h:167-176`, for `asm/memtype.h`);
+  `devmem_is_allowed`'s declaration in `asm/page.h` (`asm/page_types.h:53`); and
+  `is_vmalloc_addr`'s in `mm.h` (`mm.h:1895`). `mmzone.h` now includes `sizes.h` as Linux's
+  does (`mmzone.h:26`); that is how `dma-mapping.h` gets `SZ_64K` (`:671`) on Linux, found by
+  preprocessing it against Linux's build. `srcu.h` gained an empty `struct srcu_usage`,
+  which `notifier.h:76` names in a structure no ported file uses; with these,
+  `dma-mapping.h` and `pm_runtime.h` compile on their own.
+- **Option rows:** item 1's 32, and four more from Linux's build: `GENERIC_PCI_IOMAP` on
+  (declarations only: no ported file calls `pci_iomap`), `NO_GENERIC_PCI_IOPORT_MAP` and
+  `ARCH_HAS_CC_PLATFORM` off (Linux's build has no SEV or TDX guest, so `cc_platform_has`
+  is the header's `false`, `cc_platform.h:129`), and `PCI_LOCKLESS_CONFIG` on (below).
+  **`STRICT_DEVMEM` stays on, as in Linux's build;** the change to off planned during the
+  research was dropped. Its only user is `linux/io.h`'s `range_is_allowed` (`:186-200`),
+  which no ported file calls; with the option off it allows everything, so the stricter
+  value costs only the declaration, and a caller fails to link.
+- **The write-combining helpers (the question left open above):** `linux/io.h` defines
+  no-op `arch_phys_wc_add`, `_del`, `_index` and `arch_io_reserve_memtype_wc` and `_free`
+  when the architecture's header defines none (`io.h:126-143`, `:170-181`). The layer's
+  `asm/io.h` defines none, so those apply. The kernel sets each area's memory type itself.
+- **Page alignment is RenkuOS's.** `vm_map_physical_memory` maps whole pages around the
+  range and returns the address of the range's start inside them (`vm.cpp:1986-1990`,
+  `:2062-2064`), as Linux's `ioremap.c:221-226` does, so `io.c` doesn't.
+- **`ioremap` is strong UC, stricter than Linux's UC-** (`ioremap.c:353`). RenkuOS maps
+  `B_UNCACHED_MEMORY` with PCD and PWT (`X86PagingMethod64Bit.h:170-171`), PAT entry 3,
+  which RenkuOS leaves as the firmware set it (`arch_cpu.cpp:336-338`); an MTRR can't turn
+  it into write-combining. A memory type that conflicts with one the range already has
+  fails the mapping (`vm.cpp:2010-2024`); `ioremap` then warns and gives NULL.
+- **Config space.** RenkuOS's x86 config access locks itself: mechanisms 1 and 2 under a
+  spinlock with interrupts off (`busses/pci/x86/X86PCIController.cpp:193`, `:221`), ECAM
+  as plain memory accesses whose offset is a 12-bit field (`ECAMPCIController.h:58`). So the
+  row `PCI_LOCKLESS_CONFIG` is on, as in Linux's x86 build. The module returns all ones for
+  a read it refuses (`pci.cpp:52-91`), as Linux's error response does. Linux refuses a
+  misaligned access before the bus is asked and leaves the value untouched
+  (`access.c:43-44`); the layer's bus operation refuses a device other than its own and an
+  offset outside the config space, and Linux's wrapper then gives all ones (`:48-49`).
+- **The reservation** fails only against another legacy driver's reservation of the same
+  device (`device_manager.cpp:598-600`, `B_NAME_IN_USE`); no driver under
+  `drivers/graphics` reserves. That radeon_hd leaves this card alone is §4.1's.
+- **Bus mastering upstream is RenkuOS's.** A two-byte write of the command register with
+  the master bit set also turns mastering on in every bridge above the device
+  (`pci.cpp:1885-1893`), which Linux's `pci_enable_bridge` does on Linux. The layer's
+  device has no upstream bridge, so Linux's code there doesn't run. RenkuOS never clears
+  the bridges' bits again; what lets the card write memory is its own bit, which the layer
+  clears.
+- **Matching** is `pci_match_device`'s, without dynamic IDs or an override
+  (`pci-driver.c:190-224`), so entries marked override-only don't match. The design named
+  `pci_match_id` (`:163-170`), which counts them; that stays, for drivers that call it.
+- **Registration** keeps `driver_register`'s refusals: before the bus exists, and a second
+  driver of one name (`base/driver.c:155-172`); unregistering one never registered warns
+  (`:197-198`). `struct pci_driver` has no list link, so the layer keeps its own list.
+- **A failed probe gets the bus-mastering rule too,** not only remove, and the warning is
+  a `dev_WARN`: a driver that leaves a card mastering is a driver bug. Managed resources
+  are released while the driver is still set, as Linux orders it (`dd.c:597`, then
+  `:601`); the layer's `device_del` would release what is left (`core.c:3980`).
+- **Enabling** uses the layer's `pci_enable_resources`: Linux's (`setup-res.c:488-535`)
+  without the resource tree. A BAR RenkuOS assigned counts as claimed, an unassigned one
+  fails the enable as on Linux (`:509-514`), and the ROM counts only with its decoding on
+  (`setup-bus.c:386-387`). The power state is taken to be D0 (`pci_update_current_state`
+  is the layer's until step 4). x86's own `pcibios_enable_device` and any
+  `pcibios_free_irq` are in `arch/x86/pci`, outside the sparse clone, and not read; the
+  generic ones are used (`pci.c:1992-1995`, `irq.c:278-280`). The interrupt is step 2's.
+- **Step 3 must fix `is_vmalloc_addr` first.** `dma_map_single_attrs` refuses vmalloc
+  memory with it (`dma-mapping.h:531`), and the layer's answers only for the start of a
+  vmalloc block (§3.13). Nothing calls it before step 3 defines DMA mapping; until it
+  answers for any address inside a block, that imported check would pass where Linux's
+  refuses.
+- **The host syntax check** (`tools/renkuos-syntax-check.sh`) gained
+  `headers/private/graphics`: the gpu module's header includes `gpu/gpu_common.h` since
+  2026-12-04, and `firmware.cpp` failed the check without it.
+- **A zero size and a wrap are refused without a warning,** as Linux refuses them
+  (`arch/x86/mm/ioremap.c:198-201`); the test list above said with one. A range outside
+  every BAR warns, as designed.
+- **Results:** the host tests (`test_pci`, §9) and the VM build (§7). Nothing of this step
+  has run on RenkuOS or the card (§11).
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -4013,6 +4111,13 @@ The stages, a choice of this design:
     the files it stopped now stop at `hdmi.h` (541), then `dma-fence.h` 202, `pci.h` 66
     (part 3), `seq_file.h` 29, `stackdepot.h` 27, `irqreturn.h` 21, `mempool.h` 20. The
     host census was not rerun.
+  - *Rerun after §3.18's part 3, step 1 (2026-12-07, the VM at hrev60072+1826):* every
+    step ok, and the copied-back logs of steps 1 to 3 hold no warning (the layer's new
+    `pci.c` and `io.c`, and `pci.cpp`); the module table 0 modules, and the link 342,952
+    bytes, no undefined symbol. Census 29 of 1,067, as before. `pci.h` and `irqreturn.h`
+    no longer appear; the files they stopped now stop further on: `hdmi.h` 550,
+    `dma-fence.h` 253, `stackdepot.h` 48, `seq_file.h` 39, `mempool.h` 21,
+    `dynamic_debug.h` 14, `debugfs.h` 14, `uaccess.h` 9. The host census was not rerun.
 - **RenkuOS's flags for a kernel add-on,** read from jam's own command for M0's module on
   the VM (`jam -n -dx gpu`, 2026-12-04; recorded locally):
   - compiled with `-ffreestanding -nostdinc -fno-strict-aliasing
@@ -4775,6 +4880,54 @@ the same contract. So they say nothing about the layer on RenkuOS; part 2 tests 
   *Not run:* the atomic transfer path (`system_state` past running, which only the reboot
   hook sets); a transfer racing a removal; an adapter's own `trylock_bus`; any of it on
   RenkuOS, or on a real bus.
+- **PCI, step 1** (§3.18.3), `tests/host/test_pci.c`, with a fake PCI module (a config
+  space in memory with power management, PCI Express and MSI capabilities and an extended
+  capability, a `pci_info`, a reservation) and the harness's `renku_map_physical`, which
+  maps fresh memory and records the range and the type. The values are test values laid
+  out as a discrete GPU's could be, not read from a card. Checked: the `pci_dev` from the
+  `pci_info`: a 16 GiB 64-bit prefetchable BAR from two slots, its high slot empty, a
+  second 64-bit BAR, an I/O BAR, a 32-bit BAR, the ROM (read-only, decoding off), class,
+  revision, header type with the multi-function bit, subsystem, the name `0000:03:00.0`,
+  domain 0, 4,096 bytes of config space, the PCI Express capability as an endpoint, the
+  32-bit DMA masks, the driver set; capabilities and an extended capability found, absent
+  ones 0; config reads and writes reach the module once each; misaligned reads and writes,
+  and accesses past the config space, across its end and before it, refused without
+  asking the module (failure paths); a list that loops ends within the walk's limit; a
+  conventional device's config space ends at 256 bytes, and its unassigned BAR fails the
+  enable with nothing turned on (failure path); enabling sets memory and I/O decoding and
+  clears INTx disable, a second enable only counts; mastering on and off; the first
+  disable keeps the device enabled and mastering, the last stops mastering; binding gives
+  probe the table entry; a card reserved elsewhere is neither probed nor touched
+  (`-EBUSY`); no match is `-ENODEV`, unreserved, nothing left; a failed probe releases the
+  managed resources while the driver is still set, frees the device and unreserves, and
+  nothing is mapped afterwards; a failed probe that left the card mastering is disabled
+  with a warning; a second bind is refused; remove runs the driver's remove, releases, and
+  disables a card left mastering with a warning; unregistering the driver unbinds; a
+  driver registered before the bus, or twice, is refused (failure paths); `ioremap` of
+  each BAR kind with UC, WC and WB areas at the right page and offset, an unaligned start,
+  the ROM BAR, `memremap`; `readl`, `readq`, `memcpy_toio`, `memcpy_fromio`, `memset_io`
+  through a mapping; past a BAR, across its end, an I/O BAR and RAM refused with a warning
+  each; a zero size and a wrap refused without one; `iounmap` of an address `ioremap`
+  never gave warns; every area deleted; nothing mapped once the card is unbound (failure
+  paths); the heap back where it was after the tests, and empty at the end.
+
+  **Result, 2026-12-07, on the desktop host:** `test_pci` 153 checks, 0 failures; the
+  whole suite (22 host tests and the generator script) run three times, each exiting 0,
+  with all 23 reporting 0 failures. Four new rows, all caught: `ioremap` outside a BAR
+  allowed, managed resources kept after a failed probe, mastering left on after unbind,
+  and a misaligned config access allowed. The full table was not rerun. Two test errors
+  were found and fixed on the way: Linux leaves the value untouched on a misaligned
+  access (`access.c:43-44`), where the test expected all ones; and the planted bug of
+  managed resources kept after a failed probe was first missed, because the layer's
+  `device_del` releases what is left (`core.c:3980`). The test now checks that they go
+  while the driver is still set, as Linux's driver core orders it (`dd.c:597`, then
+  `:601`).
+
+  *Not run:* anything on RenkuOS or a card: the RenkuOS side (`pci.cpp`,
+  `renku_map_physical`) passed the host syntax check and the VM build only; a type
+  conflict from `map_physical_memory`; a mapping left after remove (it only logs);
+  `pcie_capability_*` beyond what setting the device up reads; a config access racing an
+  unbind.
 - **The section check** (§3.11), `tests/sections/run.sh`, with the host's gcc: a clean
   object passes; an object with each of 13 refused sections, a constructor, a file that
   isn't ELF, and a truncated one are refused. **Result, 2026-12-05:** 17 passed, 0 failed.
@@ -4972,6 +5125,23 @@ this in M1.
 - **No call trace** (§3.18.1): `dump_stack` names its caller only. RenkuOS's
   `arch_get_stack_trace` could give a trace, but it is the kernel's private interface;
   using it from an add-on would be a decision of its own.
+- **PCI on hardware** (§3.18.3, step 1): the core has run only against a fake module on
+  the host, and the RenkuOS side (`pci.cpp`, `renku_map_physical`) has only compiled
+  (the host syntax check, the VM build). The BARs this card reports through `pci_info`
+  (which are 64-bit, their sizes, the ROM), the reservation against the running system,
+  and config reads through the real module are first seen at bring-up, and recorded from
+  `listdev` and the syslog.
+- **Memory types on hardware** (§3.18.3): `ioremap`'s strong UC uses PAT entry 3 as the
+  firmware left it, and a mapping whose type conflicts with one the range already has
+  fails (`vm.cpp:2010-2024`). Neither has been seen on a machine: which type another
+  mapping of the card's BARs already holds when the layer binds is to be read at
+  bring-up.
+- **`is_vmalloc_addr`** (§3.18.3, as built): the layer's answers only for the start of a
+  vmalloc block. Step 3 fixes it before it defines DMA mapping, whose imported check
+  relies on it (`dma-mapping.h:531`).
+- **Bridges stay mastering** (§3.18.3, as built): RenkuOS turns mastering on in every
+  bridge above the card and never clears it. The layer clears the card's own bit, which
+  is what lets it write memory.
 
 ## Licences of the sources drawn on
 
@@ -5012,6 +5182,16 @@ this in M1.
   layer's `main.c`, `rtmutex.h`, `acpi.h` and `regulator/consumer.h` are MIT; `acpi.h`
   holds ACPICA's `acpi_handle` typedef (`include/acpi/actypes.h`, dual BSD-3-Clause or
   GPL-2.0 as its header says), one line.
+  `drivers/pci/pci.c`, `pci.h`, `access.c`, `probe.c`, `pci-driver.c` and `irq.c`
+  GPL-2.0, as marked blocks, and the layer's `pci_enable_resources` adapted from
+  `setup-res.c` (GPL-2.0); `arch/x86/lib/iomem.c`, which has no notice and so is under
+  Linux's `COPYING` (GPL-2.0 only, `COPYING:1-8`), as a marked block; the marked lines of
+  x86's `asm/io.h`, `asm/pgtable_types.h`, `asm/page_types.h` and of `mm.h` (GPL-2.0) and
+  of `asm-generic/io.h` (GPL-2.0-or-later); `asm-generic/pci_iomap.h` GPL-2.0+,
+  `cc_platform.h` and `bitfield.h` GPL-2.0-only, unchanged (§3.18.3). The layer's
+  `pci.c` and `io.c`, `asm/page.h` and `asm/pgtable_types.h` are MIT AND GPL-2.0, its
+  `asm/io.h` MIT AND GPL-2.0 AND GPL-2.0-or-later; `pci.cpp` and `renku_map_physical` are
+  MIT.
 - **OpenBSD:** `drm_linux.c` ISC; its headers public domain, ISC or MIT as each says.
 - **linux-firmware's amdgpu files:** `LICENSE.amdgpu`, binary redistribution (R3 §2.3).
 - **RenkuOS:** MIT.
