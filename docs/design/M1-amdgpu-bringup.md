@@ -6554,11 +6554,24 @@ this in M1.
 - **An interrupt storm** (§3.18.3, step 2): a card that interrupts without pause is
   bounded only by amdgpu's per-pass limit; RenkuOS turns off a mostly unhandled vector only
   in a `DEBUG_INTERRUPTS` build. Not seen; not tested.
-- **ACPI on the AMD test machine** (§3.18.4 step 1): whether its firmware gives the card a
-  companion, and has ATRM, ATIF or ATCS under it, is not known. Linux took the VBIOS from
-  VFCT, after ATRM gave nothing (R3 §1.4). RenkuOS publishes a dump of the ACPI namespace
-  (`acpi/namespace`, `bus_managers/acpi/Module.cpp:239`), which can answer it without
-  loading amdgpu: a light read, at the next session on that machine.
+- **ACPI on the AMD test machine** (§3.18.4 step 1). *Read 2026-12-08* on the RX 9060 XT
+  machine (hrev60072+1826), without loading amdgpu: `/dev/acpi/namespace`
+  (`bus_managers/acpi/Module.cpp:239`, 2,876 lines) and `listdev -d`, which prints each
+  device manager node's attributes (`src/bin/listdev/listdev.cpp:83-141`):
+  - one PCI root, `\_SB_.PCI0`, `_HID` `PNP0A08`, `_CID` `PNP0A03`;
+  - the card's chain on RenkuOS's PCI bus: root port 00:03.1 (1022:1483), the switch's
+    upstream port on bus 43 (1002:1478), its downstream port on bus 44 (1002:1479), the
+    card 45:00.0 (1002:7590), so the layer's addresses are {0x30001, 0, 0, 0};
+  - in ACPI: `GPP8` (`_ADR` 0x30001) → `SWUS` (0) → `SWDS` (0) → `VGA_` (0), and `HDAU`
+    (1) beside the card. `GPP8` also has a child `D00A`, with `_ADR` 0xff, as each `GPPx`
+    port has a `D00x`: it doesn't match. Walked over the read attributes, the search finds
+    one node per level, `\_SB_.PCI0.GPP8.SWUS.SWDS.VGA_`, so the card gets a companion;
+  - under `VGA_`: ATIF (with `AF00`-`AF16`) and ATPX; no ATRM, no ATCS and no `_ROM`
+    anywhere in the namespace. Linux took the VBIOS from VFCT (R3 §1.4), a table, which the
+    dump doesn't list; whether RenkuOS's `get_table` finds it is first seen at bring-up.
+
+  The raw readings are kept locally (captures). The search itself has not run on the
+  machine (below).
 - **ACPI events reach no one** (§3.18.4 step 1): nothing on RenkuOS calls the layer's ACPI
   notifier, so ATIF's firmware requests (laptops: brightness, display switching) and
   power-source changes don't reach amdgpu. *To revisit with a laptop.*
