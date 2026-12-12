@@ -184,7 +184,7 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | `WARN`, `BUG`, `panic` | Linux's generic `bug.h`; a `panic` that never returns | §3.9 |
 | `printk`, `pr_*`, `dev_*`, `snprintf`, `sscanf` | Linux's `lib/vsprintf.c`, adapted; out through `dprintf("%s")` | §3.10 |
 | dma_fence | OpenBSD's ISC implementation (P3) | `drm_linux.c:1810` on |
-| `aperture_remove_conflicting_pci_devices` | the layer's `sysfb_disable` and RenkuOS's handover (§3.18.4, step 2) | R8 §8 |
+| `aperture_remove_conflicting_pci_devices` | Linux's, with nothing to detach; the boot framebuffer's VRAM kept reserved (§3.18.4, step 2) | R8 §8 |
 | sysfs, hwmon, debugfs, tracepoints, perf | stubs that hide (§3.2) | |
 
 **P3, by reading:** OpenBSD carries amdgpu's `dma_fence` use with its own ISC code in
@@ -4874,7 +4874,7 @@ GPL-2.0-or-later, `uuid.h` GPL-2.0-only, `video.h` GPL-2.0.
   result, so the search itself is compiled (`tools/renkuos-syntax-check.sh`, the VM
   build) but not run yet. It runs with the layer test on the AMD machine.
 
-##### Step 2: the screen (designed 2026-12-12; decided the same day)
+##### Step 2: the screen (designed 2026-12-12, revised the same day)
 
 **What the ported code asks:**
 - `aperture_remove_conflicting_pci_devices`, in `amdgpu_device_init` after the IP blocks'
@@ -4974,11 +4974,23 @@ or write any system memory: R9's T4 by another road. The writers are:
 - the kernel console, after any program's `_kern_frame_buffer_update(0)`, and the debugger;
 - a new open of `/dev/graphics/framebuffer`, which maps it again.
 
-A corrupted picture is the mild outcome. So before the memory controller starts, the
-handover must revoke every mapping, stop the console drawing there, and keep new mappings
-from being made.
+A corrupted picture is the mild outcome. So from the memory controller's start, nothing of
+amdgpu's may lie under any of those mappings: either every mapping is revoked and kept from
+coming back, or amdgpu keeps its buffers out of that memory.
 
-**The design:**
+**RenkuOS already chose the second, and so does Linux on the earlier GMC versions.**
+radeon_hd's render node starts its VRAM allocator above "the boot frame buffer, which the
+kernel debugger's frame buffer console keeps drawing into"
+(`src/add-ons/kernel/drivers/graphics/radeon_hd/render_node.cpp:274-298`, `:341-355`). amdgpu on GMC 9 to 11 reserves the pre-OS framebuffer from VRAM offset 0, its
+size read from the display's registers (`gmc_v11_0.c:515-535`; `amdgpu_gmc.c:1095-1118`), as
+"pre-OS scanout buffers to avoid display artifacts while transitioning between pre-OS and
+driver" (`amdgpu_ttm.c:1801-1806`). The reservation is made right after the VRAM manager
+starts and before anything is allocated (`amdgpu_ttm.c:2145`, `:2168-2172`; then
+`amdgpu_bo_init` and the GART table, `gmc_v12_0.c:939`, `:943`), and released only in
+`amdgpu_ttm_fini` (`amdgpu_ttm.c:2300-2303`), so it lasts amdgpu's whole life. Why GMC 12
+returns 0 is not known: neither Linux clone here has the history.
+
+**The design** (revised the same day, after reading radeon_hd's render node):
 1. **The VGA arbiter is the layer's own,** with Linux's calls and rules for the card the
    layer adds (step 1, item 7). Neither `/dev/vga_arbiter` nor `vga_get`'s locking is
    offered: nothing in the port calls them.
@@ -4994,73 +5006,72 @@ from being made.
      while nothing uses the arbiter.
    - `vga_remove_vgacon` returns 0: no VGA console is in use on RenkuOS (above). That is
      Linux's answer without `VGA_CONSOLE` (`vgaarb.c:157-161`).
-2. **`aperture.c` stays Linux's, unchanged;** its list stays empty.
-3. **`SYSFB` on, with the layer's own `sysfb_disable`.** RenkuOS's boot framebuffer is what
-   Linux's sysfb names: the framebuffer the firmware set up, which generic drivers use.
-   Linux's rule picks the card: `sysfb_disable(dev)` acts when `dev` is NULL or the card
-   holding the boot framebuffer (item 1's first rule), and then hands the framebuffer over
-   (item 4). `sysfb_handles_screen_info` returns false; nothing in the port calls it.
-4. **The handover itself needs RenkuOS:** the open decision, below.
-5. **The layer refuses to bind a card that holds the boot framebuffer when the handover
-   can't be done,** with a log line, before amdgpu's probe. `sysfb_disable` returns
-   nothing, so after a failed handover amdgpu would go on to its memory controller.
+2. **`aperture.c` stays Linux's, unchanged, and `SYSFB` stays off, as in Linux's build;**
+   `sysfb_disable` is Linux's empty stub. Nothing is detached: the `framebuffer` driver,
+   app_server and the kernel console keep the old picture, which item 3 keeps out of
+   amdgpu's memory.
+3. **amdgpu keeps the boot framebuffer's VRAM reserved: patch 0001,** the port's first
+   (`patches/`, one per reason). `amdgpu_gmc_init_vga_resv_regions` takes the larger of the
+   GMC's own pre-OS size and `renku_boot_framebuffer_end(pdev)`, a layer call. That is the
+   end, as an offset into VRAM, of the boot framebuffer if it lies wholly inside BAR 0,
+   VRAM's CPU window (`gmc.aper_base`), and 0 otherwise. The framebuffer's size is the
+   larger of the boot area's size, which is the GOP's whole `FrameBufferSize`
+   (`efi/video.cpp:301-304`; `frame_buffer_console.cpp:498-500`), and bytes per row times
+   height; the boot item carries no size. The region runs from offset 0, as Linux's
+   (`amdgpu_gmc.c:1108-1118`) and radeon_hd's do. It applies to every GMC version, not
+   only 12: a GOP framebuffer the registers don't describe is still covered.
+4. **The layer refuses to bind a card that holds the boot framebuffer when item 3 can't
+   cover it,** with a log line, before amdgpu's probe. That is when the framebuffer
+   overlaps one of the card's memory BARs but:
+   - doesn't lie wholly inside BAR 0;
+   - ends at 4 GiB or beyond (the size is an `unsigned`);
+   - or ends within 8 MiB of the VRAM's size, where amdgpu drops the reservation
+     (`amdgpu_gmc.c:1106-1107`).
+5. **What it gives:** from amdgpu's start until its display block starts, the picture,
+   app_server and the on-screen debugger keep working. Nothing of amdgpu's lies under their
+   mappings, so the threats above are met without revoking anything, and without a
+   RenkuOS change. A program writing into the reserved memory changes only the old
+   picture. When the display block starts it blanks the screen (§6.3). The display path,
+   built before the next run (below), brings the picture back through amdgpu, and points
+   the kernel console at amdgpu's screen.
 
-**The handover: the open decision (the person's).** RenkuOS has to do three things the
-layer can't do safely on its own:
-- the kernel console stops drawing into its boot mapping, and stops restoring it;
-- the boot mapping's clones are nulled, and the area is deleted;
-- the `framebuffer` and `vesa` drivers null their clones, drop their mapping and refuse
-  later opens.
-
-That is Linux's aperture model on RenkuOS: generic drivers own their range, and a native
-driver's call detaches them. The options:
-- **A (recommended):** a RenkuOS change, prepared as a pull request series like M0: a release
-  call in the kernel console, and an owner registry that the two drivers join. Until it is
-  in a nightly on the AMD machine, item 5 refuses the card, so stages A to E wait for it.
-- **B:** the same change, tested before its merge with a test system package on the AMD
-  machine, after noting its rollback state. AGENTS.md §6 keeps drivers under test out of
-  the system package, so this would be the person's exception.
-- **C:** the layer alone, with private kernel calls: null the clones of the areas it can
-  find, and point the console at a buffer in RAM. It can't stop a new open of the
-  framebuffer device or a program's restore of the boot mapping, so it doesn't meet the
-  threats above. Not recommended.
-
-Under every option app_server loses its picture: its clone is nulled, its next draw
-faults and it crashes. The person sees the screen freeze or go black; ssh stays up. On
-Linux in this configuration no program maps the firmware framebuffer, so Linux offers
-nothing to copy here. Keeping app_server running on a copy in RAM would need a kernel call
-RenkuOS doesn't export (above); if wanted, it is part of option A's design.
+**How a patch is applied** is designed with it: `linux/` stays unchanged and checked
+against `manifest.tsv`; the build compiles a patched copy, and refuses a patch that
+doesn't apply cleanly.
 
 **Decided by the person (2026-12-12):**
-- **Option B,** in the person's words: "renkuos pr, test early. the test code will be
-  removed once the pr is merged. but before doing the pr make the changes so i can test
-  that it actually works", and the same "in the future if the need arises". A RenkuOS
-  change the driver needs is built and tested on the AMD machine as a test system
-  package (its rollback state noted first) before any pull request. This is the person's
-  standing exception to AGENTS.md §6 for kernel changes; drivers under test stay
-  non-packaged.
-- **app_server is kept alive:** the RenkuOS change gains a call that moves the clones to
-  memory of their own instead of a null cache, so app_server keeps drawing, unseen.
+- **Option B of the first version of this step** (a RenkuOS change, revoking the
+  mappings), in the person's words: "renkuos pr, test early. the test code will be removed
+  once the pr is merged. but before doing the pr make the changes so i can test that it
+  actually works", and the same "in the future if the need arises". This stands for any
+  RenkuOS change the driver needs: it is built and tested on the AMD machine as a test
+  system package (its rollback state noted first) before any pull request, the person's
+  standing exception to AGENTS.md §6 for kernel changes. Drivers under test stay
+  non-packaged. The revised design above needs no RenkuOS change for this step.
+- **app_server is kept alive:** the revised design keeps it alive without a new kernel
+  call, as nothing is revoked.
 - **No machine run that only leaves a black screen:** "it would be better to implement
   everything first so this doesn't happen ... then i can test", "that way i can have a
-  working gpu driver then submit however many pr's are needed". So the next machine run
-  of amdgpu is the whole path: the handover, amdgpu's start, and the picture back through
-  amdgpu's display (R8; M2's display path is built before that run). §6.1's stage masks
-  stay, to find where a failed full run stopped, not as the plan. The pull requests are
-  split after it works.
+  working gpu driver then submit however many pr's are needed", and "a well researched
+  plan from the sources should work and if there are any bugs we can fix them". So the
+  next machine run of amdgpu is the whole path: amdgpu's start, and the picture back
+  through amdgpu's display (R8; M2's display path is built before that run). §6.1's stage
+  masks stay, to find where a failed full run stopped, not as the plan. The pull requests
+  are split after it works.
 
-**Licences:** the layer's arbiter and sysfb are MIT. They follow `vgaarb.c` (MIT, Benjamin
-Herrenschmidt, Paulo R. Zanoni, Tiago Vignatti) and `sysfb.c` (GPL-2.0-or-later); any line
-taken from them keeps its file's licence and authors. `aperture.c` is MIT, as already
-taken.
+**Licences:** the layer's arbiter is MIT. It follows `vgaarb.c` (MIT, Benjamin
+Herrenschmidt, Paulo R. Zanoni, Tiago Vignatti); any line taken from it keeps its licence
+and authors. `aperture.c` is MIT, as already taken. Patch 0001 changes `amdgpu_gmc.c`
+(MIT) and is MIT.
 
 **Tests (host, lighter, §9):**
 - the default device: the framebuffer inside a BAR; outside every BAR with the legacy
   ranges owned; with a bridge that doesn't forward VGA, NULL; no boot framebuffer;
 - `vga_client_register` for the card and for another device;
-- `sysfb_disable`: for the card, one handover; for another device, none;
-- **planted:** a card holding the boot framebuffer, with no handover available, isn't
-  bound (item 5, the safety rule).
+- `renku_boot_framebuffer_end`: inside BAR 0 at offset 0 and higher up; the boot area
+  larger than bytes per row times height; outside every BAR, 0;
+- **planted:** a card whose boot framebuffer item 3 can't cover isn't bound, for each of
+  item 4's three cases (the safety rule).
 
 ## 4. The driver on RenkuOS
 
@@ -5484,8 +5495,8 @@ The stages, a choice of this design:
 - **The firmware framebuffer handover** (`aperture_remove_conflicting_pci_devices`):
   designed in §3.18.4, step 2. *Corrected 2026-12-12:* this said app_server's writes into
   the firmware's framebuffer harm nothing. On this card amdgpu reserves none of that VRAM,
-  so its GART table and page tables may lie there from stage A, and writes there steer the
-  GPU's DMA. So no stage runs on the machine until the handover is done (step 2, item 5).
+  so its GART table and page tables could lie there from stage A, and writes there would
+  steer the GPU's DMA. Step 2 keeps that VRAM reserved (patch 0001), as radeon_hd does.
 
 ## 7. Building
 
