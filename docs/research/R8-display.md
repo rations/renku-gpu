@@ -485,6 +485,10 @@ both test cards are on x86_64.
   That decides whether amdgpu starts before app_server opens a device, or because it opens
   one.
 - **What the screen shows between the two** is for P5 to see on the card.
+- **Found later (2026-12-12, M1 §3.18.4 step 2):** the second job is a safety matter, not
+  only the picture's. On the RX 9060 XT amdgpu reserves none of the firmware framebuffer's
+  VRAM, so its page tables may lie under app_server's mapping. The handover needs a
+  RenkuOS change; the options are in M1.
 
 ## 9. Not verified
 

@@ -184,7 +184,7 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | `WARN`, `BUG`, `panic` | Linux's generic `bug.h`; a `panic` that never returns | §3.9 |
 | `printk`, `pr_*`, `dev_*`, `snprintf`, `sscanf` | Linux's `lib/vsprintf.c`, adapted; out through `dprintf("%s")` | §3.10 |
 | dma_fence | OpenBSD's ISC implementation (P3) | `drm_linux.c:1810` on |
-| `aperture_remove_conflicting_pci_devices` | see §6.3 | R8 §8 |
+| `aperture_remove_conflicting_pci_devices` | the layer's `sysfb_disable` and RenkuOS's handover (§3.18.4, step 2) | R8 §8 |
 | sysfs, hwmon, debugfs, tracepoints, perf | stubs that hide (§3.2) | |
 
 **P3, by reading:** OpenBSD carries amdgpu's `dma_fence` use with its own ISC code in
@@ -4874,6 +4874,176 @@ GPL-2.0-or-later, `uuid.h` GPL-2.0-only, `video.h` GPL-2.0.
   result, so the search itself is compiled (`tools/renkuos-syntax-check.sh`, the VM
   build) but not run yet. It runs with the layer test on the AMD machine.
 
+##### Step 2: the screen (designed 2026-12-12; one decision open)
+
+**What the ported code asks:**
+- `aperture_remove_conflicting_pci_devices`, in `amdgpu_device_init` after the IP blocks'
+  early init and before any block's software init, for VGA and display-other cards
+  (`amdgpu_device.c:3962-3972`);
+- `vga_client_register` with `amdgpu_device_vga_set_decode` for a VGA-class card, and its
+  unregister at the end (`:4197-4202`, `:4377-4378`; the callback, `:1438-1449`);
+- `vga_default_device`, which only orders the VBIOS sources tried after ATRM and VFCT
+  (`amdgpu_bios.c:513-519`, `:539-557`);
+- Linux's `drivers/video/aperture.c`, compiled (above), which calls `sysfb_disable`,
+  `vga_default_device` and `vga_remove_vgacon`.
+
+**Linux's rules** (`linux-7.3`; options from the Linux build's `.config`):
+- **Aperture owners:** `aperture.c` keeps a list of the ranges generic drivers own, each
+  with a detach hook (`aperture.c:141-198`). `aperture_remove_conflicting_pci_devices`
+  calls `sysfb_disable` for the card, detaches every owner overlapping one of its memory
+  BARs and, for the default VGA device, the legacy VGA range and the VGA console
+  (`:347-373`, `:325-333`). Only generic drivers acquire a range
+  (`devm_aperture_acquire_for_platform_device`, `:239-245`). None is compiled in the port,
+  so the list stays empty.
+- **sysfb** is the framebuffer the system firmware set up. `sysfb_disable(dev)` unregisters
+  its device, and keeps one from being registered later, when `dev` is NULL or its parent
+  (`drivers/firmware/sysfb.c:55-79`). The parent is the display-class PCI device with a
+  memory BAR that holds the framebuffer (`:124-140`; `drivers/video/screen_info_pci.c:116-157`).
+  Only generic framebuffer drivers select `SYSFB` (`drivers/firmware/Kconfig:205-208`), and
+  all are off in Linux's build (`.config:1623`, `:3416-3418`, `:3437`). So there
+  `sysfb_disable` is the empty stub (`include/linux/sysfb.h:75-91`).
+- **The VGA arbiter** (`VGA_ARB` y, `.config:1492-1493`) keeps a record per VGA-class device
+  (`drivers/pci/vgaarb.c:736-818`). The default device is, in order: the one holding the
+  firmware framebuffer; the first that owns the legacy VGA ranges (I/O and memory decoding
+  on, and every bridge above it forwarding VGA); an integrated GPU with either decoding on;
+  the first discrete one with either on (`:566-662`). `vga_client_register` only stores the
+  callback (`:958-972`). The arbiter calls the callbacks only once it has been used by a
+  `vga_get` (`:198-208`, `:446`, `:516`, `:1452-1472`). Nothing in the port calls `vga_get`;
+  its other users are programs, through `/dev/vga_arbiter` (`:1520-1543`).
+- **The VGA console** (`VGA_CONSOLE` and `DUMMY_CONSOLE` y, `.config:3467-3468`):
+  `vga_remove_vgacon` hands the consoles to the dummy console when the card is the default
+  device (`vgaarb.c:157-191`). With `FB` and `DRM_FBDEV_EMULATION` off (`.config:3437`,
+  `:3337`), amdgpu gives Linux no console in their place. After the handover the screen
+  shows nothing until a display server sets a mode.
+
+**What amdgpu keeps of the firmware framebuffer's memory on this card: nothing.** GMC 12
+reports a pre-OS framebuffer of size 0 (`gmc_v12_0.c:551-554`), so
+`amdgpu_gmc_init_vga_resv_regions` reserves no VRAM for it (`amdgpu_gmc.c:1095-1118`). From
+the memory controller's start, stage A (§6.1), all of VRAM is amdgpu's to place buffers in,
+its GART table and page tables included. This corrects §6.3, which said the old picture's
+writers harm nothing.
+
+**RenkuOS's side** (`renkuos-source`; *seen* on the AMD machine at hrev60072+2416, 2026-12-12):
+- **The kernel console** maps the firmware framebuffer as the kernel area "frame buffer",
+  cloneable (`src/system/kernel/debug/frame_buffer_console.cpp:490-517`), and publishes its
+  record as the boot item `frame_buffer/v1` (`:520-521`). *Seen:* protection 0x130 (kernel
+  read and write, `B_CLONEABLE_AREA`), 0x1fa4000 bytes. Any team can clone it by name
+  (R9 §4.2). The on-screen kernel debugger draws only through this console
+  (`debug/blue_screen.cpp:597-608`).
+- **`frame_buffer_update`** points the console at another kernel mapping; address 0
+  restores the boot mapping (`:425-466`, `:433-437`). Programs reach it through
+  `_kern_frame_buffer_update`, which refuses only a user address and a caller that isn't
+  root (`:564-573`), and every program is root (R9 §4.1). app_server calls it at each mode
+  set and page flip (`src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp:665-676`,
+  `:1565-1568`).
+- **The `framebuffer` driver** loads when the boot loader gave a framebuffer and no VESA
+  modes (`src/add-ons/kernel/drivers/graphics/framebuffer/driver.cpp:51-60`). At its first
+  open it maps the framebuffer again, as "framebuffer buffer", and points the console at it
+  (`framebuffer.cpp:53-88`, `:96-139`). `VESA_CLONE_FRAME_BUFFER` clones that area into the
+  caller (`device.cpp:117-126`). At the last close it nulls the clones, points the console
+  back at the boot mapping and deletes its own (`framebuffer.cpp:142-152`). The `vesa`
+  driver does the same (`drivers/graphics/vesa/vesa.cpp:321-351`, `:479-484`).
+  *Seen:* `/dev/graphics` holds only `framebuffer`; the kernel has "framebuffer buffer"
+  (0x2033), and app_server (team 130) "cloned framebuffer", read-write, 0x2133. That is
+  cloneable: app_server makes the screen's area cloneable for a `BDirectWindow`
+  (`src/servers/app/DirectWindowInfo.cpp:96-113`). An earlier reading the same day showed
+  0x2033; what changed it was not read.
+- **app_server** opens the `framebuffer` device only when no other graphics device's
+  accelerant loads (`AccelerantHWInterface.cpp:224-241`, `:275-296`), and keeps the device
+  it opened (R8 §1.2).
+- **Revoking a mapping:** `vm_change_clones_to_null_areas` moves every other area on the
+  same cache to a null cache (`src/system/kernel/vm/vm.cpp:2749-2768`), as the vesa,
+  framebuffer and hyperv drivers do. A later access faults (`VMCache.cpp:1444-1448`;
+  `vm.cpp:4180`), so a program still drawing there crashes. The kernel exports no call
+  that moves clones to ordinary memory instead (`headers/private/kernel/vm/vm.h:114`).
+- **The kernel comes only from the system package:** the boot loader opens
+  `kernel_x86_64` in the system directory (`src/system/boot/loader/loader.cpp:38-45`,
+  `:72-84`). So a changed kernel can't be tested as a non-packaged add-on (AGENTS.md §6).
+  The EFI loader always passes the GOP framebuffer when there is one; no boot choice
+  leaves it out (`src/system/boot/platform/efi/video.cpp:199-263`).
+- **No VGA text console in use:** the `vga_text` module ships
+  (`build/jam/packages/Haiku:86`; `src/add-ons/kernel/console/vga_text/vga_text.c:155-166`),
+  but nothing in `src/` or `headers/` loads it.
+
+**Threats (AGENTS.md §9).** Once amdgpu has started its memory controller, every CPU write
+into the firmware framebuffer lands in memory amdgpu may have given to its GART table or
+page tables, which steer the GPU's DMA. A program that writes there could make the GPU read
+or write any system memory: R9's T4 by another road. The writers are:
+- app_server, through its clone;
+- any team, by cloning "frame buffer" or "cloned framebuffer" by name;
+- the kernel console, after any program's `_kern_frame_buffer_update(0)`, and the debugger;
+- a new open of `/dev/graphics/framebuffer`, which maps it again.
+
+A corrupted picture is the mild outcome. So before the memory controller starts, the
+handover must revoke every mapping, stop the console drawing there, and keep new mappings
+from being made.
+
+**The design:**
+1. **The VGA arbiter is the layer's own,** with Linux's calls and rules for the card the
+   layer adds (step 1, item 7). Neither `/dev/vga_arbiter` nor `vga_get`'s locking is
+   offered: nothing in the port calls them.
+   - `vga_default_device` returns the card if the boot framebuffer (the boot item's
+     physical address and size) lies inside one of its memory BARs: Linux's first rule.
+     Otherwise it returns the card if the card owns the legacy VGA ranges: its command
+     register has I/O and memory decoding on, and every bridge above it (made in part 3,
+     step 4) forwards VGA. That is the second rule. Otherwise it returns NULL, with a log
+     line. Linux's last two rules compare every VGA device in the machine, which the layer
+     doesn't add. NULL only changes the order of the VBIOS sources after VFCT (above).
+   - `vga_client_register` stores the callback on the card's record, and returns `-ENODEV`
+     for any other device (`vgaarb.c:958-972`). No callback is ever called, as on Linux
+     while nothing uses the arbiter.
+   - `vga_remove_vgacon` returns 0: no VGA console is in use on RenkuOS (above). That is
+     Linux's answer without `VGA_CONSOLE` (`vgaarb.c:157-161`).
+2. **`aperture.c` stays Linux's, unchanged;** its list stays empty.
+3. **`SYSFB` on, with the layer's own `sysfb_disable`.** RenkuOS's boot framebuffer is what
+   Linux's sysfb names: the framebuffer the firmware set up, which generic drivers use.
+   Linux's rule picks the card: `sysfb_disable(dev)` acts when `dev` is NULL or the card
+   holding the boot framebuffer (item 1's first rule), and then hands the framebuffer over
+   (item 4). `sysfb_handles_screen_info` returns false; nothing in the port calls it.
+4. **The handover itself needs RenkuOS:** the open decision, below.
+5. **The layer refuses to bind a card that holds the boot framebuffer when the handover
+   can't be done,** with a log line, before amdgpu's probe. `sysfb_disable` returns
+   nothing, so after a failed handover amdgpu would go on to its memory controller.
+
+**The handover: the open decision (the person's).** RenkuOS has to do three things the
+layer can't do safely on its own:
+- the kernel console stops drawing into its boot mapping, and stops restoring it;
+- the boot mapping's clones are nulled, and the area is deleted;
+- the `framebuffer` and `vesa` drivers null their clones, drop their mapping and refuse
+  later opens.
+
+That is Linux's aperture model on RenkuOS: generic drivers own their range, and a native
+driver's call detaches them. The options:
+- **A (recommended):** a RenkuOS change, prepared as a pull request series like M0: a release
+  call in the kernel console, and an owner registry that the two drivers join. Until it is
+  in a nightly on the AMD machine, item 5 refuses the card, so stages A to E wait for it.
+- **B:** the same change, tested before its merge with a test system package on the AMD
+  machine, after noting its rollback state. AGENTS.md §6 keeps drivers under test out of
+  the system package, so this would be the person's exception.
+- **C:** the layer alone, with private kernel calls: null the clones of the areas it can
+  find, and point the console at a buffer in RAM. It can't stop a new open of the
+  framebuffer device or a program's restore of the boot mapping, so it doesn't meet the
+  threats above. Not recommended.
+
+Under every option app_server loses its picture: its clone is nulled, its next draw
+faults and it crashes. The person sees the screen freeze or go black; ssh stays up. On
+Linux in this configuration no program maps the firmware framebuffer, so Linux offers
+nothing to copy here. Keeping app_server running on a copy in RAM would need a kernel call
+RenkuOS doesn't export (above); if wanted, it is part of option A's design.
+
+**Licences:** the layer's arbiter and sysfb are MIT. They follow `vgaarb.c` (MIT, Benjamin
+Herrenschmidt, Paulo R. Zanoni, Tiago Vignatti) and `sysfb.c` (GPL-2.0-or-later); any line
+taken from them keeps its file's licence and authors. `aperture.c` is MIT, as already
+taken.
+
+**Tests (host, lighter, §9):**
+- the default device: the framebuffer inside a BAR; outside every BAR with the legacy
+  ranges owned; with a bridge that doesn't forward VGA, NULL; no boot framebuffer;
+- `vga_client_register` for the card and for another device;
+- `sysfb_disable`: for the card, one handover; for another device, none;
+- **planted:** a card holding the boot framebuffer, with no handover available, isn't
+  bound (item 5, the safety rule).
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -5293,11 +5463,11 @@ The stages, a choice of this design:
   at the machine.
 - On Linux the console moves to amdgpu's framebuffer (R3 §1.4). The layer has no fbdev, so
   that doesn't happen on RenkuOS. M2 brings the picture back through the display path.
-- **The firmware framebuffer handover** (`aperture_remove_conflicting_pci_devices`): *to
-  design in part 1,* with R8 §8's two jobs: the kernel console, and app_server's use of the
-  framebuffer device. In M1, app_server keeps writing to the firmware's framebuffer in VRAM.
-  amdgpu's memory manager may place its own buffers there. That gives a corrupted or black
-  screen, and harms nothing, but the design is to stop it rather than accept it.
+- **The firmware framebuffer handover** (`aperture_remove_conflicting_pci_devices`):
+  designed in §3.18.4, step 2. *Corrected 2026-12-12:* this said app_server's writes into
+  the firmware's framebuffer harm nothing. On this card amdgpu reserves none of that VRAM,
+  so its GART table and page tables may lie there from stage A, and writes there steer the
+  GPU's DMA. So no stage runs on the machine until the handover is done (step 2, item 5).
 
 ## 7. Building
 
