@@ -5161,18 +5161,19 @@ hrev60072+1826, booted by the person, who was at its screen. Run over ssh with
   on the way to it (`src/system/kernel/device_manager/devfs.cpp:594-602`), and a later
   node at that path replaces the empty directory (`:744`).
 **Rerun at hrev60072+2416 (2026-12-12),** after the machine was updated (M0 §11), with the
-layer at dev tree `9d6fd16` (then `ec1cd3a`) built against `c661e7e8` with GCC 13.3, M0's module rebuilt
-there (branch `m0-shared-core-2416`). The person rebooted it, choosing RenkuOS in the other
+layer at dev tree `9d6fd16` (then `ec1cd3a`, then `67b321c`) built against `c661e7e8` with
+GCC 13.3, M0's module rebuilt there (branch `m0-shared-core-2416`). The person rebooted it, choosing RenkuOS in the other
 OS's boot menu, and was at its screen. Run over ssh with `tools/run-layer-test.sh`:
 - **Check:** hrev60072+2416, rollback state `state_2026-12-04_11:32:47` (+1826), the nine
   graphics packages present, nothing of the test installed; every symbol the two add-ons
   take from the kernel (80 and 33) defined in the machine's kernel.
-- **Runs 1 to 3, 20 s apart, twice** (the second time after the fix below): each 55 checks
-  in the program, 0 failed, exit 0; every kernel test "No error". Each stop, each failure
-  path and each killed owner left none of the layer's areas or threads. The firmware loaded
+- **Runs 1 to 3, 20 s apart, three times** (the second and third after the fixes below):
+  each 55 checks in the program, 0 failed, exit 0; every kernel test "No error". Each stop,
+  each failure path and each killed owner left none of the layer's areas or threads. The firmware loaded
   once per run with the pinned SHA-256; each run's three log lines appeared once, in order.
 - **Temperature** (`/dev/power/amd_thermal/0`, the CPU), before and after each run: 46.7 to
-  50.8, 49.5 to 53.8, 51.7 to 54.3 °C; then 50.3 to 54.1, 51.3 to 54.8, 51.2 to 54.7 °C.
+  50.8, 49.5 to 53.8, 51.7 to 54.3 °C; then 50.3 to 54.1, 51.3 to 54.8, 51.2 to 54.7 °C;
+  then 50.8 to 54.8, 50.8 to 54.6, 51.7 to 55.1 °C.
   ActivityMonitor shows the same sensor as its "Temperature" graph, under a graph's
   right-click menu, "Additional items" (`src/apps/activitymonitor/ActivityView.cpp:991-1013`,
   `DataSource.cpp:34`, `:236-240`).
@@ -5183,11 +5184,21 @@ OS's boot menu, and was at its screen. Run over ssh with `tools/run-layer-test.s
   the pools' counts, which `set_worker_dying` lowers at once (`workqueue.c`, the layer's), so
   the final kthread join can find a worker that has not yet returned. Linux waits for each
   dying worker with `kthread_stop_put` in `reap_dying_workers`
-  (`linux-7.3/kernel/workqueue.c:2962-2971`). *To do:* reap the dying workers as Linux does,
-  so the warning means a thread that never ended. A first fix, made before the cause was
+  (`linux-7.3/kernel/workqueue.c:2962-2971`). A first fix, made before the cause was
   found, stays: `kthread.c` now warns only for a thread whose function has not returned
   (a `returned` flag set before `exited` is completed), as a stopped thread can still be
   leaving when `kthread_stop` returns. It was not the cause here.
+- **Fixed (dev tree `67b321c`):** the layer reaps dying workers as Linux does. A dying
+  worker returns from `worker_thread` without freeing itself (`:3516-3526`), and
+  `reap_dying_workers`, taken unchanged, stops each one with `kthread_stop_put` and frees
+  it. This runs from `idle_cull_fn` (`:3097`) and from `renku_workqueue_exit`.
+  `kthread_stop_put` is Linux's (`kernel/kthread.c:769-785`). `idle_cull_fn` doesn't take
+  `wq_pool_attach_mutex` and doesn't call `detach_dying_workers` (`:3069-3075`,
+  `:3094-3095`): they guard CPU unbinding and the list of attached workers (`:2821-2827`),
+  and the layer's unbound pools have neither. The host test of workqueues now checks that
+  no "still running at exit" warning comes at the join: all 29 host tests passed, then
+  `test_workqueue` 10 more times, 126/126 each. In the third set of runs on the machine
+  there was no such warning, and no other warning.
 - **Cleanup:** the files removed, `drivers/bin` kept empty; the rollback state unchanged.
 
 - **Not tested on the machine:** PCI binding and interrupts on a real vector (stage A);
