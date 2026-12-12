@@ -128,9 +128,9 @@ Paths without a clone name are in `renkuos-source`.
 - **The client side asks, and gets one screen.** `BScreen` walks the screens with
   `AS_GET_NEXT_SCREEN_ID` (`src/kits/interface/PrivateScreen.cpp:174-180`, `:251-254`).
   app_server answers: "TODO: for now, just say we're the last one"
-  (`src/servers/app/ServerApp.cpp:3059-3070`).
+  (`src/servers/app/ServerApp.cpp:3160-3171`).
 - **Screen changes reach windows.** `Desktop::_ScreenChanged` sends `B_SCREEN_CHANGED` to
-  the windows on that screen (`src/servers/app/Desktop.cpp:3912`, `:3935-3946`). That is the
+  the windows on that screen (`src/servers/app/Desktop.cpp:4266`, `:4289-4300`). That is the
   path a hotplugged screen would also take.
 
 ### 1.3 The retrace today
@@ -138,10 +138,10 @@ Paths without a clone name are in `renkuos-source`.
 - **idumych's compositor:**
   - It builds the screen from the windows' buffers "at most once for every refresh of the
     screen, and after the vertical retrace where the driver can wait for it"
-    (`src/servers/app/Compositor.h:24-35`).
-  - It waits with `WaitForRetrace(kFrameInterval)` (`Compositor.cpp:302`), where
-    `kFrameInterval` is 16,667 µs (`:35`).
-  - Without a retrace semaphore, it paces itself by that same interval (`:310-315`).
+    (`src/servers/app/Compositor.h:26-41`).
+  - It waits with `WaitForRetrace(kFrameInterval)` (`Compositor.cpp:324`), where
+    `kFrameInterval` is 16,667 µs (`:36`).
+  - Without a retrace semaphore, it paces itself by that same interval (`:332-337`).
 - **Page flipping** (commit `8a826147`):
   - app_server makes the virtual height two screens and a row, when the driver can move
     the display (`AccelerantHWInterface.cpp:594-600`).
@@ -180,7 +180,7 @@ Paths without a clone name are in `renkuos-source`.
   `:988-999`);
 - calls its mode, display-move and 2D hooks directly (`:350`, `:416`, `:763-777`).
 
-app_server answers with its `HWInterface`'s path (`ServerApp.cpp:3732-3758`). So any display
+app_server answers with its `HWInterface`'s path (`ServerApp.cpp:3833-3859`). So any display
 path keeps an accelerant that can be cloned, for these programs.
 
 ### 1.6 The kernel debugger's screen
@@ -188,7 +188,7 @@ path keeps an accelerant that can be cloned, for these programs.
 - **The console needs a kernel address.** The on-screen kernel debugger draws into a frame
   buffer that app_server names with `_kern_frame_buffer_update`
   (`AccelerantHWInterface.cpp:673-675`). The kernel refuses a user address there
-  (`src/system/kernel/debug/frame_buffer_console.cpp:561-570`).
+  (`src/system/kernel/debug/frame_buffer_console.cpp:564-573`).
 - **Address 0 restores the boot loader's frame buffer** (`:432-437`). After a driver has
   reprogrammed the display, that memory may no longer be what is shown.
 
@@ -333,7 +333,7 @@ All paths here are in `linux-7.3/drivers/gpu/drm/amd/display/`.
   (`headers/private/kernel/arch/x86/64/cpu.h:13-40`). A syscall saves no floating-point state
   and resets no control register, so kernel code in a syscall runs with the program's MXCSR;
   `kernel_fpu_begin` on RenkuOS has to load the default, as Linux's does.
-- **Covers SSE and AVX in the saved state** (`arch_cpu.cpp:1681-1701`).
+- **Covers SSE and AVX in the saved state** (`arch_cpu.cpp:1674-1694`).
 
 **So, on x86_64,** `kernel_fpu_begin`/`kernel_fpu_end` would need little more than to
 disable preemption, as DC already does around them. *Not verified by running.* P4 becomes a
@@ -457,10 +457,10 @@ both test cards are on x86_64.
   - each screen keeps its own `HWInterface` and drawing engine (`VirtualScreen.cpp:163-167`);
   - screens have positions (`:236-238`);
   - `RemoveScreen` works (`:216-220`).
-- **`AS_GET_NEXT_SCREEN_ID`:** walks the screens (`ServerApp.cpp:3059-3070`).
+- **`AS_GET_NEXT_SCREEN_ID`:** walks the screens (`ServerApp.cpp:3160-3171`).
 - **The compositor:**
   - it paces each screen by that screen's vblank, not by a 16,667 µs constant
-    (`Compositor.cpp:35`, `:302`);
+    (`Compositor.cpp:36`, `:324`);
   - with outputs at different refresh rates, it needs one frame loop per screen, or one
     driven by the fastest;
   - it flips with atomic commits, not `B_MOVE_DISPLAY`.

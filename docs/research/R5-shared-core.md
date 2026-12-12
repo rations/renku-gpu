@@ -111,7 +111,7 @@ idumych's is `headers/private/graphics/radeon_hd/radeon_gpu.h` in `idumych-radeo
 | wait | `WAIT` on a sequence, with a timeout (`:390-412`) | `WAIT` on a context's sequence (`:268-277`) |
 | errors | a hang timeout; a guilty client; an engine reset (`:339-346`, `:398-401`) | context reset and page-fault flags (`:214-217`) |
 | device info | `QUERY_INFO`, shaped after amdgpu's `AMDGPU_INFO_DEV_INFO` (`:414-488`) | `GET_INFO` (`:55-66`) |
-| firmware | read from `data/firmware/amdgpu` (`gfx8/Gpu.cpp:213-217`) | read from `data/firmware/powervr` (`PowerVRDevice.cpp:188-191`, `:645-656`) |
+| firmware | read from `data/firmware/amdgpu` (`gfx8/Gpu.cpp:213-217`) | read from `data/firmware/powervr` (`PowerVRDevice.cpp:1507-1510`, `:1964-1975`) |
 
 **On the Mesa side:**
 
@@ -187,7 +187,7 @@ The patchset lines are in
     (`render_node.cpp:146-157`). Its GFX8 page tables are behind a small class with an
     allocator interface (`gfx8/GpuVm.h:37-53`, `:86-96`).
   - powervr maps at addresses the client chooses, inside the Rogue heaps
-    (`powervr_jh7110.h:100-109`).
+    (`powervr_jh7110.h:415-424`).
 - **In Linux,** the VA bookkeeping is shared in `drm_gpuvm` (dual MIT), while each driver
   writes its own page tables. amdgpu doesn't use it (§1).
 - *Option:* share the bookkeeping (ranges, splitting, deferred unmap), with a page-table
@@ -279,7 +279,7 @@ objects from the RM's events. Which is better is for R7; neither has been tried.
   `BBitmap` has a constructor that takes an area (`renkuos-source/headers/os/interface/Bitmap.h:60`).
 - **So on RenkuOS a shared buffer is an area,** not a dma-buf. The kernel operation needed
   is "make this area of the calling team GPU memory": powervr's `IMPORT_AREA`
-  (`powervr_jh7110.h:86-98`), and RADV's `create_bo_from_user_mem`, which is
+  (`powervr_jh7110.h:401-413`), and RADV's `create_bo_from_user_mem`, which is
   `DRM_AMDGPU_GEM_USERPTR` on Linux (R1 §3.2). idumych's layer has no such call yet
   (`ac_haiku_drm.c:690-694`).
 - *Option:* area import as a shared helper: check the area, clone it, lock its pages,
@@ -291,7 +291,7 @@ objects from the RM's events. Which is better is for R7; neither has been tried.
   - radeon_hd: the system's and the user's non-packaged `data/firmware/amdgpu`, then the
     system's (`gfx8/Gpu.cpp:213-217`);
   - powervr: the system's non-packaged and system `data/firmware/powervr`; the user's
-    folder is not searched (`PowerVRDevice.cpp:188-191`);
+    folder is not searched (`PowerVRDevice.cpp:1507-1510`);
   - two other RenkuOS drivers read firmware their own way (R4 §6).
 - **Linux's firmware names map onto these folders unchanged** (R4 §6): amdgpu's 12 files
   for the RX 9060 XT (R3 §2.3); the RM's GSP files under `nvidia/<version>/` (R2 §4).
@@ -364,7 +364,7 @@ the NVIDIA package the user prefers (R2 §5), which would load it like any other
 
 - **idumych's radeon_hd:** MIT (`radeon_gpu.h:1-3`). **idumych's Mesa branch:** MIT
   (R1).
-- **atomozero's PowerVR driver:** MIT (`powervr_jh7110.h:1-3`, `driver.cpp:1-3`). **Its
+- **atomozero's PowerVR driver:** MIT (`powervr_jh7110.h:316-318`, `driver.cpp:1-3`). **Its
   Mesa patches:** the winsys files carry MIT (`mesa-26.2.8.patchset:2413-2416`).
 - **Mesa:** MIT (R1).
 - **Linux:** per file, in §1.

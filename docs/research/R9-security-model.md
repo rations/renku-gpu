@@ -69,9 +69,10 @@ Sources:
 - open-gpu-kernel-modules-620.85.02;
 - openbsd-src at `23070707` (`sys/kern` and `sys/sys` added for `pledge`);
 - freebsd-src-15.1.0 and drm-kmod-6.14;
-- renkuos-source at `ba6f37a4`;
+- renkuos-source at `c661e7e8` (hrev60072+2416; moved from `ba6f37a4` on 2026-12-12, M0 §11);
 - renkuos-planandgovernance at `9ed3893a`;
-- idumych-radeon-gfx8 at `f19d32da` (identical to renkuos-source `main`, R4 §11);
+- idumych-radeon-gfx8 at `f19d32da` (identical to the series as merged, R4 §11; renkuos-source
+  has the fix in §5.1 since);
 - atomozero-powervr at `1d19807f`.
 
 All were read from source, except where §4 says "seen", which was read on the AMD machine
@@ -328,7 +329,7 @@ taken from programs (`linux-7.3/drivers/gpu/drm/drm_syncobj.c:1054`, `:1274`, `:
 - **Any program can add kernel code:** the kernel loads drivers and modules from the user's
   non-packaged add-on folder (`renkuos-source/src/system/kernel/module.cpp:338-340`;
   `device_manager/legacy_drivers.cpp:260-262`). "Disable user add-ons" turns that off
-  (`legacy_drivers.cpp:941`).
+  (`legacy_drivers.cpp:950`).
 - **Governance defers multi-user:**
   - "Multi-user is deferred; encryption and a keystore are wanted sooner"
     (`renkuos-planandgovernance/engineering-charter.md:26`);
@@ -338,22 +339,22 @@ taken from programs (`linux-7.3/drivers/gpu/drm/drm_syncobj.c:1054`, `:1274`, `:
 
 ### 4.2 Areas
 
-- **A program cannot clone a `B_KERNEL_AREA`** (`renkuos-source/src/system/kernel/vm/vm.cpp:2506-2507`,
-  `:2534-2535`).
-- **Cloning another team's area needs `B_CLONEABLE_AREA`** (`vm.cpp:2541-2548`). The clone
-  can't have more access than the source (`:2551-2562`).
+- **A program cannot clone a `B_KERNEL_AREA`** (`renkuos-source/src/system/kernel/vm/vm.cpp:2517-2518`,
+  `:2545-2546`).
+- **Cloning another team's area needs `B_CLONEABLE_AREA`** (`vm.cpp:2552-2559`). The clone
+  can't have more access than the source (`:2562-2573`).
 - **`B_CLONEABLE_AREA` is a grant to every team:**
-  - `find_area` looks up a name among all areas (`vm.cpp:5551-5554`), and programs can call it
-    (`:5772-5781`);
+  - `find_area` looks up a name among all areas (`vm.cpp:5569-5572`), and programs can call it
+    (`:5796-5805`);
   - the clone check does not look at the user;
-  - a uid-0 team may list every team's areas, the kernel's included (`vm.cpp:5794-5801`,
-    `:5826-5833`).
+  - a uid-0 team may list every team's areas, the kernel's included (`vm.cpp:5818-5825`,
+    `:5850-5857`).
 - **Areas created `B_FULL_LOCK` or `B_CONTIGUOUS` are cleared** unless the creator passes
-  `CREATE_AREA_DONT_CLEAR` (`vm.cpp:1588-1589`, `:1832-1833`).
-- **`fork()` copies every area of the team** (`renkuos-source/src/system/kernel/team.cpp:2276-2302`).
-  - A `B_SHARED_AREA` is copied sharing its cache, which keeps a reference (`vm.cpp:3041`,
-    `:3129-3133`).
-  - Other writable areas are made copy-on-write (`:3135-3145`).
+  `CREATE_AREA_DONT_CLEAR` (`vm.cpp:1597-1598`, `:1843-1844`).
+- **`fork()` copies every area of the team** (`renkuos-source/src/system/kernel/team.cpp:2277-2303`).
+  - A `B_SHARED_AREA` is copied sharing its cache, which keeps a reference (`vm.cpp:3052`,
+    `:3140-3144`).
+  - Other writable areas are made copy-on-write (`:3146-3156`).
   - Nothing tells a driver that its mapping was copied. Linux, by contrast, takes a buffer
     reference for each copy (§1.5).
 
@@ -369,12 +370,12 @@ taken from programs (`linux-7.3/drivers/gpu/drm/drm_syncobj.c:1054`, `:1274`, `:
   (`renkuos-source/headers/private/kernel/kernel.h:36-44`; on x86_64 the user range is
   `0x100000` to just under `0x800000000000`, `headers/private/kernel/arch/x86/arch_kernel.h:50-53`).
 - **`user_memcpy` refuses a range that wraps or crosses between user and kernel space**
-  (`vm.cpp:4864-4877`, `:4884-4893`). It does not know which side should be the user's, so
+  (`vm.cpp:4875-4888`, `:4895-4904`). It does not know which side should be the user's, so
   the caller's `IS_USER_ADDRESS` check is what stops a program passing a kernel address.
 - **SMEP and SMAP are turned on when the CPU has them,** unless a safe-mode option disables
-  them (`renkuos-source/src/system/kernel/arch/x86/arch_cpu.cpp:1651-1665`). A kernel access
+  them (`renkuos-source/src/system/kernel/arch/x86/arch_cpu.cpp:1644-1658`). A kernel access
   to user memory outside `user_memcpy` then panics (`arch_int.cpp:323-334`).
-- **Address-space randomisation is on** unless `DISABLE_ASLR=1` is set (`team.cpp:1553-1554`).
+- **Address-space randomisation is on** unless `DISABLE_ASLR=1` is set (`team.cpp:1554-1555`).
 - **No `array_index_nospec`:** no speculation-safe index helper was found in
   `headers/private/kernel` or the x86 kernel code (search for `array_index_nospec`,
   `speculation`, `lfence`; the only hit is an `lfence` in `arch/x86/64/atomic.h:12`).
@@ -418,14 +419,27 @@ What it checks (`idumych-radeon-gfx8/src/add-ons/kernel/drivers/graphics/radeon_
   something, it is leaked rather than freed (`:2383-2400`).
 - **The debug ioctls are built only with `RADEON_GPU_DEBUG_IOCTLS`** (`:2538-2560`).
 
+**Missed here first, and fixed in RenkuOS since (found 2026-12-12):** the render node took the
+framebuffer's kernel address, physical address and sizes from the shared-info area, which any
+team can clone and write (§5.2): `info.shared_info->graphics_memory_size` (`:318`),
+`->frame_buffer` (`:550`, `:1173`, `:1361`) and `->frame_buffer_phys` (`:1553`). A program
+that rewrote them could make the node clear memory at a kernel address of its choosing (the
+`memset` at `:1361`), or map any physical memory into itself (`:1553`). RenkuOS fixed this in
+`dd4c1fd9` (2026-12-07, public advisory GHSA-6x3v-ccg6-mwff, in hrev60072+2416): the driver
+keeps its own copies (`renkuos-source/src/add-ons/kernel/drivers/graphics/radeon_hd/radeon_hd_private.h:47-52`),
+and the node reads only those (`render_node.cpp:318`, `:1361`, `:1553` there). The same
+commit moved intel_extreme's vblank semaphore out of its shared area. The lesson for this
+design: a value the kernel reads back from memory a program can map is program input, under
+§3's rules, however it got there. The register BAR is still cloneable at that pin (§5.2).
+
 ### 5.2 The existing display drivers' register sharing
 
 - **radeon_hd's display driver maps the register BAR read-write, cloneable**
   (`renkuos-source/src/add-ons/kernel/drivers/graphics/radeon_hd/radeon_hd.cpp:756-759`). It
   does the same for its shared-info area (`:733-737`).
 - **The accelerant clones both into app_server** (`renkuos-source/src/add-ons/accelerants/radeon_hd/accelerant.cpp:124-136`).
-- **intel_extreme does the same** (`renkuos-source/src/add-ons/kernel/drivers/graphics/intel_extreme/intel_extreme.cpp:616`,
-  `:655`).
+- **intel_extreme does the same** (`renkuos-source/src/add-ons/kernel/drivers/graphics/intel_extreme/intel_extreme.cpp:624`,
+  `:664`).
 - **Since a cloneable area is reachable by every team (§4.2),** any program can program the
   card's registers. With no IOMMU (§4.4), that reaches all of memory through the card's DMA.
   This is the accelerant design RenkuOS inherited from Haiku, not a fault of the render
@@ -446,9 +460,9 @@ What it checks (`idumych-radeon-gfx8/src/add-ons/kernel/drivers/graphics/radeon_
   - must be writable and not a kernel area. The comment cites the read-only commpage that
     "must not become writable through the GPU".
 - **Command streams are checked in the kernel,** with Linux's pvr stream parser ported
-  (`rogue/pvr_stream.cpp:1-8`, `GPL-2.0-only OR MIT`).
-- **No check of the calling team was found in `powervr_control` (`:1595`).** `team` appears
-  only where buffers are mapped (`:301`, `:350`, `:415`). So a descriptor inherited or passed
+  (`rogue/pvr_stream.cpp:722-729`, `GPL-2.0-only OR MIT`).
+- **No check of the calling team was found in `powervr_control` (`:2316`).** `team` appears
+  only where buffers are mapped (`:1022`, `:1071`, `:1136`). So a descriptor inherited or passed
   to another team works there. Whether that matters depends on S5 (§7).
 
 ## 6. Threat model

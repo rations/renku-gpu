@@ -29,8 +29,8 @@ kernel, what RenkuOS/Source provides, cited.
 
 Sources:
 
-- renkuos-source at `ba6f37a4` (`main`, 2026-12-03), with 200 commits of history fetched for
-  §11;
+- renkuos-source at `c661e7e8` (hrev60072+2416; moved from `ba6f37a4` on 2026-12-12,
+  M0 §11), with the history since `hrev60072` fetched for §11;
 - renkuos-planandgovernance at `9ed3893a`;
 - idumych-radeon-gfx8 at `f19d32da`.
 
@@ -110,9 +110,9 @@ RenkuOS hrev60072+1680, an RX 9060 XT (1002:7590, revision c0). This is the boot
   - Devices are reached through `device_hooks`: open, close, free, control, read, write,
     select, deselect, readv and writev. There is no mmap hook (`headers/os/drivers/Drivers.h:45-57`).
   - `mmap()` of a file descriptor ends in `_vm_map_file`
-    (`src/system/kernel/vm/vm.cpp:2272-2276`). That takes the vnode's file cache
-    (`:2390`), with the comment "this only works for file systems that use the file cache"
-    (`:2388`).
+    (`src/system/kernel/vm/vm.cpp:2283-2287`). That takes the vnode's file cache
+    (`:2401`), with the comment "this only works for file systems that use the file cache"
+    (`:2399`).
   - So the Linux pattern NVK and RADV use, `mmap(drm_fd, buffer_offset)`
     ([R1](R1-nvk-radv-kernel-interface.md) §2.3, §3.2), has no counterpart.
 - **radeon_hd's way:** an ioctl maps the buffer into the calling team and returns the
@@ -120,6 +120,9 @@ RenkuOS hrev60072+1680, an RX 9060 XT (1002:7590, revision c0). This is the boot
   - VRAM with `vm_map_physical_memory`, write-combined;
   - GTT with `vm_clone_area` of the kernel's area;
   - both as `B_KERNEL_AREA`, so the team cannot delete or reprotect them.
+  - Since `dd4c1fd9` (in this pin) the physical address comes from the driver's own copy
+    (`radeon_hd_private.h:47-52`), not from the shared-info area a program can write
+    (R9 §5.1).
 - **Passing descriptors between teams** (for dma-buf-like sharing): Unix sockets carry
   `SCM_RIGHTS` (`src/add-ons/kernel/network/protocols/unix/unix.cpp:315-316`, `:345`).
 
@@ -160,7 +163,7 @@ radeon_hd's fences are signalled from its interrupt handler. That design is in t
     `/boot/system/data/firmware/amdgpu`. Its comment says the kernel's `open()` and `read()`
     work from any thread.
   - Others: `B_SYSTEM_DATA_DIRECTORY` with `find_directory` in
-    `src/add-ons/kernel/drivers/audio/intel_lpe/intel_lpe.cpp:317-325` and
+    `src/add-ons/kernel/drivers/audio/intel_lpe/intel_lpe.cpp:370-378` and
     `network/wlan/broadcom43xxn/brcms/glue_attach.c:58-60`, `:111-114`.
 - **The paths match Linux's layout:** linux-firmware's `amdgpu/` and `nvidia/` directories
   go under `data/firmware/` as they are.
@@ -239,11 +242,18 @@ From RenkuOS/Source `AGENTS.md`:
 
 - **idumych's radeon_hd series is merged.** RenkuOS/Source #739 to #749 were merged into
   `main` between 2026-12-01 and 2026-12-03 (`git log` on the renkuos clone, e.g.
-  `08868b19` for #739, `9bb99527` for #749). `main`'s radeon_hd driver and
-  `headers/private/graphics/radeon_hd/` are identical to idumych-radeon-gfx8 at `f19d32da`
-  (`diff -rq`, no differences). §2 of the research plan still calls it open.
-- **atomozero's PowerVR driver (#712, #719) is not in `main`.** There is no
-  `src/add-ons/kernel/drivers/gpu/`, and no merge of either PR in the last 200 commits.
+  `08868b19` for #739, `9bb99527` for #749). At `ba6f37a4` (hrev60072+1826, this note's
+  first pin) `main`'s radeon_hd driver and `headers/private/graphics/radeon_hd/` were
+  identical to idumych-radeon-gfx8 at `f19d32da` (`diff -rq`, no differences).
+- **One change since, a security fix:** `dd4c1fd9` (2026-12-07, GHSA-6x3v-ccg6-mwff) keeps
+  the driver's own copies of the framebuffer's address and sizes, which the render node
+  used to read from the client-writable shared-info area (R9 §5.1). It is the only commit
+  between `ba6f37a4` and this pin that touches radeon_hd's kernel driver (`git log
+  --no-merges -- src/add-ons/kernel/drivers/graphics/radeon_hd`); `diff -rq` against
+  idumych-radeon-gfx8 shows `radeon_hd.cpp`, `radeon_hd_private.h` and `render_node.cpp`.
+- **atomozero's PowerVR driver is merged:** #712 as `2432adf8` and #719 as `cd67ef05`
+  (2026-12-04), so `src/add-ons/kernel/drivers/gpu/powervr_jh7110/` is in this pin. It was
+  not in `ba6f37a4`.
 
 ## 12. Not verified
 

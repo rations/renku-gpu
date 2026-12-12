@@ -428,7 +428,7 @@ take R8's results.
   2026-11-15):
   - it builds the screen from the windows' off-screen buffers, at most once per refresh,
     "after the vertical retrace where the driver can wait for it"
-    (`src/servers/app/Compositor.h:30-31`);
+    (`src/servers/app/Compositor.h:32-33`);
   - it flips between two pages by moving the display within the frame buffer
     (`B_MOVE_DISPLAY`, `drawing/interface/local/AccelerantHWInterface.cpp:416`, `:597`).
 

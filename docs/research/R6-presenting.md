@@ -229,13 +229,15 @@ It answers the open point of [R1 §5](R1-nvk-radv-kernel-interface.md) and corre
 ### 3.1 What app_server can take
 
 - **A `BBitmap` on an area of the application** (`renkuos-source/headers/os/interface/Bitmap.h:60-64`).
-  The kit checks that the area belongs to the calling team (`src/kits/interface/Bitmap.cpp:1102-1110`)
-  and sends `AS_RECONNECT_BITMAP` (`:1112-1123`).
-- **app_server clones that area** (`src/servers/app/ServerApp.cpp:907-931`,
-  `BitmapManager.cpp:191-217`, `ClientMemoryAllocator.cpp:389-399`), with write access
-  (`src/kits/app/ServerMemoryAllocator.cpp:95-98`).
+  The kit checks that the area belongs to the calling team (`src/kits/interface/Bitmap.cpp:1110-1118`)
+  and sends `AS_RECONNECT_BITMAP` (`:1120-1131`).
+- **app_server clones that area** (`src/servers/app/ServerApp.cpp:911-936`,
+  `BitmapManager.cpp:197-240`, `ClientMemoryAllocator.cpp:389-399`), with write access
+  (`src/kits/app/ServerMemoryAllocator.cpp:95-98`). Since `0e59d6f4` (in hrev60072+2416)
+  app_server also checks that the area belongs to the client's team, and that the bitmap
+  lies inside it (`BitmapManager.cpp:210-214`, `:226-234`).
 - **The kernel lets another team clone an area only if it is `B_CLONEABLE_AREA`**
-  (`src/system/kernel/vm/vm.cpp:2541-2549`), and never a `B_KERNEL_AREA` (`:2534-2535`).
+  (`src/system/kernel/vm/vm.cpp:2552-2560`), and never a `B_KERNEL_AREA` (`:2545-2546`).
 - So a frame app_server can draw from without a copy is memory in a cloneable area of the
   application. app_server draws view bitmaps with the CPU, so cached system memory suits it
   better than VRAM.
@@ -253,7 +255,7 @@ It answers the open point of [R1 §5](R1-nvk-radv-kernel-interface.md) and corre
 - **On RenkuOS:** per swapchain image, the back end creates an area (`B_FULL_LOCK |
   B_CLONEABLE_AREA`), returns its address from `alloc_shm`, and builds a `BBitmap` on it
   with the image's row pitch (`image->base.row_pitches[0]`, which `BBitmap` accepts if at
-  least the minimum, `Bitmap.cpp:1076-1083`). Present waits for the fence and calls
+  least the minimum, `Bitmap.cpp:1084-1091`). Present waits for the fence and calls
   `SetViewBitmap` with that image's bitmap. Nothing is copied by the CPU.
 - **A new rule for acquire:** the bitmap on screen is read by app_server whenever it redraws,
   so the image whose bitmap is on screen must not be copied into again. Acquire must skip it
@@ -294,7 +296,7 @@ It answers the open point of [R1 §5](R1-nvk-radv-kernel-interface.md) and corre
 - **But the drivers' mappings are deliberately not shareable.** radeon_hd creates each
   team mapping as `B_KERNEL_AREA` and not cloneable, so the team can't delete, clone or
   reprotect it (`idumych-radeon-gfx8/src/add-ons/kernel/drivers/graphics/radeon_hd/render_node.cpp:1535-1543`). app_server's
-  clone would be refused (`vm.cpp:2534-2535`). powervr maps without `B_CLONEABLE_AREA`
+  clone would be refused (`vm.cpp:2545-2546`). powervr maps without `B_CLONEABLE_AREA`
   (`driver.cpp:316-323`, the same file as above).
 - Z2 would need a new kernel option ("map this buffer cloneable"), a way for the WSI to ask
   for it (Mesa marks WSI allocations with `wsi_memory_allocate_info`,
@@ -316,7 +318,7 @@ It answers the open point of [R1 §5](R1-nvk-radv-kernel-interface.md) and corre
 
 app_server still draws each view bitmap to the screen with the CPU. Avoiding that means the
 display side: overlays (`BBitmap` already has a framebuffer overlay case,
-`Bitmap.cpp:1173-1179`) or a GPU-driven display. That is the "display later" step of the
+`Bitmap.cpp:1181-1187`) or a GPU-driven display. That is the "display later" step of the
 research plan's §1, not part of R6.
 
 ## 4. idumych's and atomozero's work, for all cards

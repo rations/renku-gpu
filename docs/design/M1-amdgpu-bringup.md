@@ -24,7 +24,7 @@ Sources, as pinned in [SOURCES.md](../SOURCES.md):
 
 - `linux-7.3`: amdgpu, DRM, TTM, the scheduler and the display code that are ported;
 - `openbsd-src`: its Linux compatibility code, a source for the layer;
-- `renkuos-source` at `ba6f37a4`;
+- `renkuos-source` at `c661e7e8` (hrev60072+2416; moved from `ba6f37a4` on 2026-12-12, M0 §11);
 - `linux-firmware-20261124`.
 
 ## 0. In short
@@ -267,7 +267,7 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
 
 ### 3.7 Locking (part 1 design)
 
-**RenkuOS's rules** (`renkuos-source` at `ba6f37a4`):
+**RenkuOS's rules** (`renkuos-source` at `c661e7e8`):
 
 - **A spinlock is held with interrupts disabled.** `acquire_spinlock` and
   `release_spinlock` panic on a `KDEBUG` kernel if interrupts are enabled
@@ -385,7 +385,7 @@ against Linux 7.3's `dma-fence.c` call by call; that is part 1.
   - **The `_interruptible` forms can be interrupted,** unlike the layer's
     `mutex_lock_interruptible`. A pending signal ends the wait with `-EINTR`, as in Linux:
     the waiter sleeps with `B_CAN_INTERRUPT`, which RenkuOS checks before blocking
-    (`headers/private/kernel/thread.h:194-201`, `src/system/kernel/thread.cpp:3083-3090`).
+    (`headers/private/kernel/thread.h:194-201`, `src/system/kernel/thread.cpp:3027-3034`).
 - **The wait primitive,** for `ww_mutex` now and for wait queues and completions later. It
   is a RenkuOS `ConditionVariable` and a `ConditionVariableEntry`, in storage whose size
   the bridge header fixes.
@@ -469,7 +469,7 @@ exactly.
 - **Linux's saturation argument holds on RenkuOS:**
   - It counts on there being at most `PID_MAX_LIMIT` tasks, 0x400000, to keep a saturated
     count from leaving the saturated range (`refcount.h:42-51`). RenkuOS allows 4096
-    threads (`src/system/kernel/thread.cpp:85`, checked at `:1145`, and never raised).
+    threads (`src/system/kernel/thread.cpp:85`, checked at `:1141`, and never raised).
   - It also counts on an attacker not being able to repeat kernel oopses in the middle of
     a refcount operation. On RenkuOS a `BUG` stops the machine (§3.9).
 
@@ -508,7 +508,7 @@ returning `int`, and a returned pointer would lose its upper half.
 - **`panic` never returns, as Linux declares** (`include/linux/panic.h:13`, `__noreturn`).
   - RenkuOS's `panic` is declared without it (`headers/os/drivers/KernelExport.h:214`). It
     enters the kernel debugger, and returns when the person types `continue`
-    (`src/system/kernel/debug/debug.cpp:2172-2185`, `:790`). Code compiled against Linux's
+    (`src/system/kernel/debug/debug.cpp:2178-2191`, `:790`). Code compiled against Linux's
     declaration may have nothing after the call, so it would run on into whatever
     follows.
   - So the Linux side's `panic` is renamed to the layer's (§3.6). The layer formats the
@@ -618,7 +618,7 @@ layer's `lib/vsprintf.c`, its header kept):
   image, and `(____ptrval____)` otherwise.
   - Linux without `kallsyms` prints the address itself (`:1011`).
   - RenkuOS's symbol lookup is for the kernel debugger. It runs without the image lock
-    (`src/system/kernel/elf.cpp:1792-1809`, the lock commented out), so calling it while
+    (`src/system/kernel/elf.cpp:1823-1840`, the lock commented out), so calling it while
     add-ons load and unload would race.
   - The offset names the function with `addr2line` against the add-on's file. It is
     printed as Linux's `special_hex_number`, 16 digits. Where the image's bounds come
@@ -660,7 +660,7 @@ the formatter):
     guard page (`:63-68`, `:76-77`).
   - 1,024 is also `dprintf`'s own limit (`src/system/kernel/debug/debug.cpp:121-123`).
 - **`dprintf`'s cost:**
-  - serial output is on by default (`debug.cpp:90`, `:1798-1799`);
+  - serial output is on by default (`debug.cpp:90`, `:1804-1805`);
   - it is written byte by byte, with interrupts off, polling the port for each character at
     115,200 baud (`arch/x86/arch_debug_console.cpp:62`, `:89-102`, `:413-430`). That is
     about 87 µs a character, about 9 ms for a 100-character line.
@@ -938,7 +938,7 @@ sleep" is "interrupts are disabled" in the layer.
   unchanged.
 - **`vmalloc`:** a kernel area, `B_ANY_KERNEL_ADDRESS`, `B_FULL_LOCK`, readable and
   writable by the kernel only, never `B_CLONEABLE_AREA` (`headers/os/kernel/OS.h:73-106`;
-  `KernelExport.h:126-127`). No program can clone it (`vm/vm.cpp:2541-2548`; R9).
+  `KernelExport.h:126-127`). No program can clone it (`vm/vm.cpp:2552-2559`; R9).
   - The layer keeps its own table of the areas it made: the block table, with each
     area's id. `vfree` and `is_vmalloc_addr` look an address up there. So a wrong pointer
     can never delete an area the layer didn't make; it warns instead.
@@ -947,8 +947,8 @@ sleep" is "interrupts are disabled" in the layer.
     built:* the queue's link is written into the area itself, which stays mapped until
     the layer's daemon, or the next `vmalloc`, deletes it.
   - The area's pages are cleared, since `CREATE_AREA_DONT_CLEAR` isn't given
-    (`vm/vm.cpp:1588-1589`), and flags that don't allow blocking add
-    `CREATE_AREA_DONT_WAIT` (`headers/private/kernel/vm/vm.h:30`, `vm.cpp:1718`).
+    (`vm/vm.cpp:1597-1598`), and flags that don't allow blocking add
+    `CREATE_AREA_DONT_WAIT` (`headers/private/kernel/vm/vm.h:30`, `vm.cpp:1729`).
   - `is_vmalloc_addr` answers for the start of a block, which is how `kvfree` asks.
     `ttm_pool.c:215` asks it of an address from `dma_alloc_attrs`, so that use is designed
     with DMA (§3.14).
@@ -1033,20 +1033,20 @@ calls in the dev tree, 2026-12-06):
   physically contiguous (`B_CONTIGUOUS`), below an address and aligned
   (`vm/vm_types.h:51-62`); `vm_page_allocate_page_run` honours both
   (`src/system/kernel/vm/vm_page.cpp:3017-3048`). Its pages are cleared unless
-  `CREATE_AREA_DONT_CLEAR` is given (`vm.cpp:1588-1589`).
+  `CREATE_AREA_DONT_CLEAR` is given (`vm.cpp:1597-1598`).
 - **It may sleep, even with `CREATE_AREA_DONT_WAIT`.** That flag bounds only the memory
-  commitment (`vm.cpp:1718-1720`). The run allocator then reserves its pages with the
+  commitment (`vm.cpp:1729-1731`). The run allocator then reserves its pages with the
   waiting call (`vm_page.cpp:3054`), and the address space lock is a sleeping lock.
 - **A failed run writes a line to the syslog** (`vm_page.cpp:3091-3096`). TTM expects large
   blocks to fail quietly and steps down one order at a time (`ttm_pool.c:833-842`), so a
   fragmented machine logs up to ten lines per buffer.
-- `vm_map_physical_memory_vecs` (`vm.h:99-101`; `vm.cpp:2077-2170`) maps a list of
-  physical ranges into one area. It refuses a memory type (`:2090`), so the mapping has the
+- `vm_map_physical_memory_vecs` (`vm.h:99-101`; `vm.cpp:2088-2181`) maps a list of
+  physical ranges into one area. It refuses a memory type (`:2101`), so the mapping has the
   area's default, 0, which the x86_64 page tables make write-back
   (`arch/x86/paging/64bit/X86PagingMethod64Bit.h:167-184`), and it registers no
   memory-type range, so M0 §6.5's conflict check isn't reached. RenkuOS maps I/O buffers in
   RAM this way (`device_manager/IORequest.cpp:176-181`). Its cache is a device cache
-  (`vm.cpp:2112`), which holds no reference to the pages.
+  (`vm.cpp:2123`), which holds no reference to the pages.
 - `area_for` (`headers/os/kernel/OS.h:105`) finds the area holding an address.
   `vm_page_max_address` (`vm_page.h:56`; `vm_page.cpp:3304-3307`) is the end of RAM, as
   Linux's `max_pfn` is.
@@ -1143,7 +1143,7 @@ calls in the dev tree, 2026-12-06):
 - **Memory totals:** TTM sizes its pools from `si_meminfo` and each node's managed pages
   (`ttm_device.c:81-97`, `ttm_pool.c:1468-1483`), and amdgpu its GTT and VM sizes
   (`amdgpu_ttm.c:2204`, `amdgpu_vm.c:2416-2417`, `amdgpu_device.c:1513-1514`). The layer
-  answers from RenkuOS's `get_system_info` (`headers/os/kernel/OS.h:467-474`): all RAM as
+  answers from RenkuOS's `get_system_info` (`headers/os/kernel/OS.h:468-475`): all RAM as
   one node and one zone, `ZONE_NORMAL`, no high memory, and free memory as RenkuOS
   counts it (`vm_page.cpp:3249-3290`), which is approximate, as Linux's is.
 - **Paging out and mapping into programs (M3)** need shmem, folios, `unmap_mapping_range`,
@@ -1246,7 +1246,7 @@ with group 4 (below).
 
 **What RenkuOS offers:**
 - `system_time()` in microseconds and `system_time_nsecs()` in nanoseconds
-  (`headers/os/kernel/OS.h:395-397`). On x86-64 each is one TSC read, scaled with a
+  (`headers/os/kernel/OS.h:396-398`). On x86-64 each is one TSC read, scaled with a
   128-bit multiply (`src/system/libroot/os/arch/x86_64/system_time.cpp:18-55`, which the
   kernel builds too: `src/system/kernel/lib/arch/x86_64/Jamfile:17`). No lock, so they
   can be read anywhere, with interrupts disabled too.
@@ -1256,7 +1256,7 @@ with group 4 (below).
   It has microsecond resolution, so `spin(0)` returns at once.
 - `snooze` and `snooze_etc` (`OS.h:367-369`; `src/system/kernel/thread.cpp:3545-3567`)
   block the thread, and signals don't interrupt them in the kernel (`:3551-3556`). A KDEBUG
-  kernel panics if they are called with interrupts disabled (`:1515-1520`).
+  kernel panics if they are called with interrupts disabled (`:1439-1444`).
 - `add_timer` and `cancel_timer` (`headers/os/drivers/KernelExport.h:175-177`): hooks
   called in interrupt context. Group 4's question.
 
@@ -1444,28 +1444,28 @@ Group 4 is designed in parts, each before its code:
   - A task cloned from a kernel thread has no `mm` (`:1579-1589`).
 
 **What RenkuOS offers** (`renkuos-source`):
-- **A team is a program, and its id is its main thread's id** (`src/system/kernel/team.cpp:1751-1757`
-  for a new program, `:2221` for fork). A Linux process's tgid is likewise its leader's pid.
+- **A team is a program, and its id is its main thread's id** (`src/system/kernel/team.cpp:1752-1758`
+  for a new program, `:2222` for fork). A Linux process's tgid is likewise its leader's pid.
 - **The current thread and team:** `thread_get_current_thread()`
   (`headers/private/kernel/thread.h:102-109`), and `team_get_current_team_id` and
   `team_get_kernel_team_id` (`team.h:31-33`).
 - **Names:**
   - `get_thread_info` copies a thread's name under the thread's lock
-    (`thread.cpp:3377-3384`, `:1290`).
-  - `get_team_info` copies the team's name under the team's lock (`team.cpp:2791`,
-    `:2815`; `headers/os/kernel/OS.h:259`).
+    (`thread.cpp:3377-3384`, `:3323`).
+  - `get_team_info` copies the team's name under the team's lock (`team.cpp:2792`,
+    `:2816`; `headers/os/kernel/OS.h:259`).
   - A program may rename only its own team's threads (`thread.cpp:3494-3496`).
-  - Exec renames the team and its main thread (`team.cpp:2071`, `:2080`).
+  - Exec renames the team and its main thread (`team.cpp:2072`, `:2081`).
 - **Ids are reused.**
-  - Thread ids wrap, skipping only ids in use (`thread.cpp:2612-2627`).
+  - Thread ids wrap, skipping only ids in use (`thread.cpp:2556-2571`).
   - The `serial_number` fields are set to -1 and never assigned (`team.cpp:436`,
     `thread.cpp:267`), so they can't tell two objects apart.
 - **Three ways to learn that a team has gone:**
   - **The "teams" notification service** (`team.cpp:98-103`, `:406-423`). A notice names
     the event, the team id and the `Team` object itself (`"teamStruct"`, `:420`).
     - `TEAM_REMOVED` is sent from `team_delete_team` once all the team's threads have gone
-      and the team is unlocked (`:3407`, `:3450-3452`).
-    - `TEAM_EXEC` is sent at exec, after the team is renamed (`:2071`, `:2091`).
+      and the team is unlocked (`:3411`, `:3454-3456`).
+    - `TEAM_EXEC` is sent at exec, after the team is renamed (`:2072`, `:2092`).
     - A listener is added with `NotificationManager::AddListener("teams", mask, listener)`,
       as the system profiler does (`debug/system_profiler.cpp:418-420`).
     - The service holds its recursive lock while it calls listeners
@@ -1473,22 +1473,22 @@ Group 4 is designed in parts, each before its code:
       lock (`:233-236`). So when `RemoveListener` returns, no listener call is running, and
       none will come.
   - **Team watchers:** `start_watching_team` adds a hook that `team_delete_team` calls with
-    the team locked (`team.cpp:3624-3650`, `:3413`, `:3426-3434`). `stop_watching_team` finds
-    the team by id (`:3654-3661`). Once a dying team has left the team table, it can't be
+    the team locked (`team.cpp:3628-3654`, `:3417`, `:3430-3438`). `stop_watching_team` finds
+    the team by id (`:3658-3665`). Once a dying team has left the team table, it can't be
     found, while its hook may still be about to run.
   - **Data tied to a team:**
-    - `team_associate_data` adds an object to the current team (`team.cpp:3858-3862`,
+    - `team_associate_data` adds an object to the current team (`team.cpp:3862-3866`,
       `team.h:64`).
     - `Team::~Team` calls each object's `OwnerDeleted`, before it frees anything
       (`:521-523`), and then drops its reference, which may delete the object
       (`:3842-3845`).
     - `team_dissociate_data` acts only on the current team (`:3872-3875`).
 - **A thread doesn't end inside the kernel.** A deadly signal is acted on only on the way
-  back to user space (`thread.cpp:2525-2539`, `signal.cpp:924-931`). So a thread that is
+  back to user space (`thread.cpp:2469-2483`, `signal.cpp:924-931`). So a thread that is
   inside the layer leaves it before it can end.
 - **Exec keeps the team, its id and its `VMAddressSpace`.** It deletes the areas
-  (`team.cpp:2043`) and then notifies `TEAM_EXEC` (`:2091`).
-- **`THREAD_REMOVED` is sent from the ending thread** (`thread.cpp:2428`) through the
+  (`team.cpp:2044`) and then notifies `TEAM_EXEC` (`:2092`).
+- **`THREAD_REMOVED` is sent from the ending thread** (`thread.cpp:2372`) through the
   kernel's private notification manager. The design doesn't use it (below). Its
   two-argument `Notify` passes the thread id as the team and the team id as the thread
   (`:142-145`, against `:127`). Listed in §11, to raise with RenkuOS.
@@ -1505,7 +1505,7 @@ Group 4 is designed in parts, each before its code:
   - **On a thread's first entry** the helper makes its task with the layer's `kmalloc`
     (§3.13). This is process context. If it fails, the hook returns `B_NO_MEMORY` before
     any Linux code runs. Not an object cache, as RenkuOS keeps its own `Thread` objects
-    (`thread.cpp:2904`): `object_cache_free` stores into a depot under its `rw_lock`, which
+    (`thread.cpp:2848`): `object_cache_free` stores into a depot under its `rw_lock`, which
     sleeps (`src/system/kernel/slab/Slab.cpp:1401-1404`, `slab/ObjectDepot.cpp:311-314`,
     `slab/ObjectDepot.h:19`).
     A task's last reference may be dropped with interrupts disabled, and the layer's
@@ -1654,11 +1654,11 @@ Group 4 is designed in parts, each before its code:
   - `renku_identity` reads the thread and team through `get_thread_info` and
     `get_team_info`.
   - The "teams" listener is made with placement new, as the kernel makes its own services
-    (`thread.cpp:2952`), so the add-on's static constructors are not relied on.
+    (`thread.cpp:2896`), so the add-on's static constructors are not relied on.
 
   It passed the host syntax check only.
 - **The leader's name on exec** is read with `get_team_info` from the notice's team id. The
-  team lock is not held when `TEAM_EXEC` is sent (`team.cpp:2070-2072`, `:2091`).
+  team lock is not held when `TEAM_EXEC` is sent (`team.cpp:2071-2073`, `:2092`).
 - **`get_task_comm` is not tested.** It is Linux's macro over `strscpy_pad`, and the string
   functions (`lib/string.c`) are not designed yet.
 - **The harness:**
@@ -1745,7 +1745,7 @@ Group 4 is designed in parts, each before its code:
   NMIs aside. **`in_atomic()`** is a non-zero preemption count, which a spinlock held also
   makes.
 
-**What RenkuOS offers** (`renkuos-source` ba6f37a4):
+**What RenkuOS offers** (`renkuos-source` c661e7e8):
 - **`ConditionVariable`** (`headers/private/kernel/condition_variable.h:25-101`;
   `src/system/kernel/condition_variable.cpp`):
   - An entry added before the wait catches a notify that comes in between: `Wait` then
@@ -1755,11 +1755,11 @@ Group 4 is designed in parts, each before its code:
     switch waits for its end (`scheduler.cpp:500-507`).
   - `Wait` takes `B_CAN_INTERRUPT` (any unblocked signal) or `B_KILL_CAN_INTERRUPT`
     (`SIGKILL` and `SIGKILLTHR`, `ksignal.h:33-34`), and `B_RELATIVE_TIMEOUT`, in µs
-    (`:179-203`; `thread.cpp:3136-3171`).
+    (`:179-203`; `thread.cpp:3080-3115`).
   - The signal check is made under the scheduler lock before the thread blocks
-    (`thread_block_locked`, `thread.cpp:3082-3092`; `thread_is_interrupted`,
-    `thread.h:194-201`). A signal sent later interrupts the wait (`signal.cpp:1524-1533`; kills,
-    `:1460-1467`).
+    (`thread_block_locked`, `thread.cpp:3026-3036`; `thread_is_interrupted`,
+    `thread.h:194-201`). A signal sent later interrupts the wait (`signal.cpp:1551-1558`; kills,
+    `:1488-1492`).
     So no signal is missed between the check and the sleep.
   - `Wait` panics with interrupts disabled on a KDEBUG kernel (`:167-172`).
 - **RenkuOS's own compatibility layer builds its sleeps this way.** FreeBSD's `msleep`,
@@ -1775,15 +1775,15 @@ Group 4 is designed in parts, each before its code:
 - **Signals:**
   - A program's thread gets signals pending in its own set or its team's
     (`Thread::AllPendingSignals`, `thread_types.h:782-785`).
-  - A kernel thread never has one pending: a signal only wakes it (`signal.cpp:1430-1434`).
+  - A kernel thread never has one pending: a signal only wakes it (`signal.cpp:1457-1461`).
   - An ignored signal is still added to the pending set until the thread leaves the kernel
-    (`:1436-1439`), so an interruptible wait can end early for it. RenkuOS's own
+    (`:1463-1466`), so an interruptible wait can end early for it. RenkuOS's own
     interruptible waits end the same way.
 - **An interrupted ioctl is restarted, as Linux restarts `-ERESTARTSYS`.** `_user_ioctl`
-  returns through `SyscallRestartWrapper` (`src/system/kernel/fs/fd.cpp:965-967`), which marks
+  returns through `SyscallRestartWrapper` (`src/system/kernel/fs/fd.cpp:998-1000`), which marks
   `B_INTERRUPTED` for restart (`headers/private/kernel/syscall_restart.h:80-90`). The restart
-  is kept when no handler runs (`signal.cpp:1305-1316`) or the handler has `SA_RESTART`
-  (`:1264-1267`); otherwise the program sees `EINTR`, which is `B_INTERRUPTED`
+  is kept when no handler runs (`signal.cpp:1317-1328`) or the handler has `SA_RESTART`
+  (`:1265-1268`); otherwise the program sees `EINTR`, which is `B_INTERRUPTED`
   (`headers/os/support/Errors.h:203`). libdrm retries on `EINTR` (`libdrm-2.4.134/xf86drm.c:695-697`).
 - **Preemption, per thread:** `Thread::preemption_disabled`
   (`headers/private/kernel/thread_types.h:430-433`, commit `75322b3c`, an ancestor of the
@@ -2113,19 +2113,19 @@ named is compiled, `objects.tsv`):
   `SUSPEND` off (`port-config.tsv`), so `FREEZER` is off too, and `freezer.h` gives its stubs
   (`include/linux/freezer.h:78-92`).
 
-**What RenkuOS offers** (`renkuos-source` ba6f37a4):
+**What RenkuOS offers** (`renkuos-source` c661e7e8):
 - **Kernel threads:** `spawn_kernel_thread(function, name, priority, arg)`
   (`headers/os/drivers/KernelExport.h:180`) makes a suspended thread in the kernel team;
   `resume_thread` starts it (`src/system/kernel/thread.cpp:3601-3614`). The function runs from
   `common_thread_entry`, the kernel's own code, which ends the thread when it returns
-  (`:819-834`). So once the layer's entry function has returned, no add-on code is left
+  (`:808-823`). So once the layer's entry function has returned, no add-on code is left
   on that thread.
 - **Joining:** `wait_for_thread` waits on the thread's exit semaphore; if the thread is
   already gone it looks for a death entry in the caller's team, else returns
-  `B_BAD_THREAD_ID` (`:2684-2781`). RenkuOS's own compat code ends its threads this way
+  `B_BAD_THREAD_ID` (`:2628-2725`). RenkuOS's own compat code ends its threads this way
   before unloading: the FreeBSD callout thread (`src/libs/compat/freebsd_network/callout.cpp:152-161`)
   and taskqueue threads (`taskqueue.c`, `taskqueue_terminate`).
-- **The whole system has at most 4096 threads** (`thread.cpp:85`, `:1145-1160`).
+- **The whole system has at most 4096 threads** (`thread.cpp:85`, `:1141-1156`).
 - **Priorities** (`headers/os/kernel/OS.h:325-339`): normal 10, urgent display 20, and the
   real-time band from `B_REAL_TIME_DISPLAY_PRIORITY` (100) to `B_REAL_TIME_PRIORITY` (120).
   A real-time thread keeps its priority, with no penalty
@@ -2139,13 +2139,13 @@ named is compiled, `objects.tsv`):
     (`taskqueue.c`, `init_taskqueues`).
 - **Absolute timeouts:** `ConditionVariableEntry::Wait` passes `B_ABSOLUTE_TIMEOUT` on to
   `thread_block_with_timeout`, in `system_time()` µs (`condition_variable.cpp:200-201`;
-  `thread.cpp:3112-3175`), the clock `jiffies` is computed from (§3.15).
+  `thread.cpp:3056-3119`), the clock `jiffies` is computed from (§3.15).
 - **A notify doesn't reschedule.** `NotifyAll` unblocks the waiter
   (`condition_variable.cpp:383-431`). The scheduler then sends another CPU an interrupt, but
   for the current CPU it only sets `invoke_scheduler` (`scheduler/scheduler.cpp:130-139`),
   which is acted on at interrupt exit (`arch/x86/arch_int.cpp:276`) or by
   `scheduler_reschedule_if_necessary`. That does nothing with interrupts disabled
-  (`kscheduler.h:118-136`). `release_sem` calls it unless told not to (`sem.cpp:972-978`), and
+  (`kscheduler.h:118-136`). `release_sem` calls it unless told not to (`sem.cpp:977-983`), and
   the compat taskqueue explains why: otherwise "the woken worker only runs at the next
   scheduling event, which on an idle system is the next (device) interrupt"
   (`taskqueue.c`, `taskqueue_thread_enqueue`).
@@ -2550,7 +2550,7 @@ checkout, SOURCES.md):
     `drm_dev_enter` calls. Its per-CPU variables would be in sections the layer refuses
     (§3.11).
 
-**What RenkuOS offers** (`renkuos-source` ba6f37a4):
+**What RenkuOS offers** (`renkuos-source` c661e7e8):
 - **No RCU.** The FreeBSD compat's network epochs are empty macros
   (`src/libs/compat/freebsd_network/compat/sys/epoch.h:13-15`).
 - **A thread with `preemption_disabled` above 0 "stays on its CPU"** and "must not block"
@@ -2574,8 +2574,8 @@ checkout, SOURCES.md):
 - **The scheduler's listeners** see every context switch (`scheduler.cpp:454-456`). They are
   rejected: a private interface, run on every switch of the whole system while the driver is
   loaded, and an idle CPU doesn't switch at all.
-- `smp_get_num_cpus` (`headers/private/kernel/smp.h:97`, `smp.cpp:1394-1397`),
-  `smp_get_current_cpu` (`smp.cpp:1401-1404`), `SMP_MAX_CPUS` 64.
+- `smp_get_num_cpus` (`headers/private/kernel/smp.h:67`, `smp.cpp:1395-1398`),
+  `smp_get_current_cpu` (`smp.cpp:1402-1405`), `SMP_MAX_CPUS` 64.
 - x86-64 kernel code lies from `KERNEL_BASE`, `0xffffff0000000000`
   (`headers/private/kernel/arch/x86/arch_kernel.h:37`).
 
@@ -2789,7 +2789,7 @@ Planted bugs for each rule above.
   `ratelimit_set_flags` 4, `printk_ratelimit` 25, and 86 `*_ratelimited` macros (`pr_`,
   `dev_`, DRM's). Each comes down to `___ratelimit` (`lib/ratelimit.c`).
 
-**RenkuOS's locks, and what they can't do** (`renkuos-source` at `ba6f37a4`):
+**RenkuOS's locks, and what they can't do** (`renkuos-source` at `c661e7e8`):
 - **`rw_lock`** (`headers/private/kernel/lock.h:49-65`, `src/system/kernel/locks/lock.cpp`):
   - **no trylock.** The header declares lock, lock with timeout, and unlock only
     (`lock.h:136-168`). A zero timeout would still enqueue and block
@@ -2806,7 +2806,7 @@ Planted bugs for each rule above.
   RenkuOS's has none, so it can't be used the same way.
 - **`rw_spinlock`,** exported to drivers (`headers/os/drivers/KernelExport.h:51-58`,
   `:157-162`):
-  - readers add 1, and a writer sets bit 31 only when the word is 0 (`smp.h:262-305`);
+  - readers add 1, and a writer sets bit 31 only when the word is 0 (`smp.h:116-159`);
   - its loops serve other CPUs' interrupts while they spin (`smp.cpp:397`, `:500`);
   - a writer has no priority. It waits for the word to be 0 (`smp.cpp:390`), and readers
     enter whenever no writer holds the lock (`:470`). Linux's queued rwlock makes
@@ -3031,7 +3031,7 @@ layer's start.
   uses one.
 - **The CPU number:** `raw_smp_processor_id` is `renku_current_cpu` (RenkuOS's
   `smp_get_current_cpu`), in the layer's own `smp.h`, which has only that,
-  `smp_processor_id` (Linux's without `DEBUG_PREEMPT`, `smp.h:268-269`, `:293`),
+  `smp_processor_id` (Linux's without `DEBUG_PREEMPT`, `smp.h:122-123`, `:147`),
   `get_cpu` and `put_cpu` (`:296-297`). Linux's `smp.h` brings `cpumask.h`, and no ported
   file uses a CPU mask. The current CPU stays the same while preemption is disabled (§3.16.2,
   `preempt.h`), which `this_cpu_ptr` requires, as in Linux.
@@ -3855,13 +3855,13 @@ allowed.
   when the architecture's header defines none (`io.h:126-143`, `:170-181`). The layer's
   `asm/io.h` defines none, so those apply. The kernel sets each area's memory type itself.
 - **Page alignment is RenkuOS's.** `vm_map_physical_memory` maps whole pages around the
-  range and returns the address of the range's start inside them (`vm.cpp:1986-1990`,
+  range and returns the address of the range's start inside them (`vm.cpp:1997-2001`,
   `:2062-2064`), as Linux's `ioremap.c:221-226` does, so `io.c` doesn't.
 - **`ioremap` is strong UC, stricter than Linux's UC-** (`ioremap.c:353`). RenkuOS maps
   `B_UNCACHED_MEMORY` with PCD and PWT (`X86PagingMethod64Bit.h:170-171`), PAT entry 3,
   which RenkuOS leaves as the firmware set it (`arch_cpu.cpp:336-338`); an MTRR can't turn
   it into write-combining. A memory type that conflicts with one the range already has
-  fails the mapping (`vm.cpp:2010-2024`); `ioremap` then warns and gives NULL.
+  fails the mapping (`vm.cpp:2021-2035`); `ioremap` then warns and gives NULL.
 - **Config space.** RenkuOS's x86 config access locks itself: mechanisms 1 and 2 under a
   spinlock with interrupts off (`busses/pci/x86/X86PCIController.cpp:193`, `:221`), ECAM
   as plain memory accesses whose offset is a 12-bit field (`ECAMPCIController.h:58`). So the
@@ -3989,7 +3989,7 @@ the vector, the handler's installation, and Linux's promises about both.
   - on a level-triggered line the dispatch stops at the first handler that claims the
     interrupt (`:305-317`). A handler that can't tell whether it was its device asks for
     `B_NO_HANDLED_INFO`, which puts it last (`:483-497`, `headers/private/kernel/
-    interrupts.h:19`), as the NVMe driver does (`drivers/disk/nvme/nvme_disk.cpp:299`);
+    interrupts.h:19`), as the NVMe driver does (`drivers/disk/nvme/nvme_disk.cpp:344`);
   - an edge interrupt is acknowledged before the handlers run (`arch/x86/arch_int.cpp:
     249-256`), and its return value is reduced to handled or not (`interrupts.cpp:381-389`).
     A thread woken in a handler sets `invoke_scheduler` (`scheduler/scheduler.cpp:131-140`),
@@ -3999,7 +3999,7 @@ the vector, the handler's installation, and Linux's promises about both.
     controller's lines (`arch_int.cpp:395-405`).
 - RenkuOS's drivers set up MSI as `configure_msi`, `enable_msi`, `install_io_interrupt_handler`,
   and undo it in reverse (`radeon_hd/gfx8/IhRing.cpp:230-250`, `:300-314`;
-  `intel_extreme/intel_extreme.cpp:453-475`, `:945-964`); they use INTx when the pin is 0
+  `intel_extreme/intel_extreme.cpp:454-476`, `:960-979`); they use INTx when the pin is 0
   and the line neither 0 nor 0xff (`IhRing.cpp:258-262`).
 - **Vector 0 isn't excluded** by `allocate_io_interrupt_vectors` (`interrupts.cpp:650-668`).
 
@@ -4280,8 +4280,8 @@ and `dma.c` (new, MIT); `page.c`, `slab.c`, `io.c` and `pci.c` changed;
   (`layer/src/renku/memory.cpp:50-57`); the host harness, which holds the layer to the
   bridge's contract, caught it.
 - **`ioremap`'s record is its whole pages.** RenkuOS returns the area's start plus the
-  physical address's offset in its page (`src/system/kernel/vm/vm.cpp:1984-1986`,
-  `:2064`), as Linux's vmalloc area covers whole pages.
+  physical address's offset in its page (`src/system/kernel/vm/vm.cpp:1995-1997`,
+  `:2075`), as Linux's vmalloc area covers whole pages.
 - **Two checks on a page mapping:** the range is held to the page's own block first
   (`renku_page_dma_range`), then counted in the block found by physical address. Without
   the first, an offset past the page's block could land in another block that the lookup
@@ -4696,9 +4696,9 @@ app_server's device).
   (`tbutils.c`, `AcpiTbGetTable`). The module has no put: RenkuOS's users keep the table
   mapped (`radeon_hd/radeon_hd.cpp:65`, the VFCT table, the same as amdgpu reads).
 - **Methods:** `evaluate_method` passes the caller's buffer straight to
-  `AcpiEvaluateObject` (`BusManager.cpp:701-713`). With `ACPI_ALLOCATE_BUFFER`, ACPICA
+  `AcpiEvaluateObject` (`BusManager.cpp:719-731`). With `ACPI_ALLOCATE_BUFFER`, ACPICA
   allocates the result with `AcpiOsAllocate` (`utalloc.c:369-377`), which is RenkuOS's
-  `malloc` (`ACPICAHaiku.cpp:587-592`), and lays the whole result out in that one block:
+  `malloc` (`ACPICAHaiku.cpp:588-593`), and lays the whole result out in that one block:
   package elements, strings and buffers point inside it (`utcopy.c:414-451`). Every
   failure comes back as `B_ERROR`: ACPICA's code is dropped (`:712`).
 - **ACPI devices in the device manager:** the module registers a node for each present
@@ -4706,7 +4706,7 @@ app_server's device).
   and `_ADR` (`Module.cpp:95-210`; `ACPI.h:315-321`). RenkuOS's x86 PCI controller finds the
   PCI root that way, by `_HID` `PNP0A08` (`busses/pci/x86/X86PCIController.cpp:348-356`).
   `get_device(hid, index, …)` is ACPICA's `AcpiGetDevices`, which matches `_HID` or `_CID`
-  of present devices (`BusManager.cpp:535-550`).
+  of present devices (`BusManager.cpp:553-568`).
 
 **Linux's rules** (`linux-7.3`):
 - `acpi_get_table`, `acpi_put_table`, `acpi_evaluate_object`, `acpi_get_handle` and
@@ -4882,7 +4882,7 @@ GPL-2.0-or-later, `uuid.h` GPL-2.0-only, `video.h` GPL-2.0.
   a legacy driver when its directory is scanned (`renkuos-source/src/system/kernel/device_manager/devfs.cpp:236-251`).
   A new file in a watched driver folder is loaded as well, which is why M0's node appeared
   a few seconds after install. A driver stays loaded while it publishes a node
-  (`legacy_drivers.cpp:280-360`, `:1300-1320`).
+  (`legacy_drivers.cpp:280-360`, `:1309-1329`).
 - **On load it only looks for the card:** a display-class device with vendor 0x1002 and
   device 0x7590, read from the PCI module's list. It touches no register, and publishes one
   node, `/dev/gpu/amdgpu_m1/control`.
@@ -4936,13 +4936,13 @@ teams that die, and Linux code run from a real interrupt. **The GPU is not touch
 layer starts its PCI side (it takes the PCI module) but binds no device and installs no
 interrupt handler. PCI binding and interrupts first run at stage A.
 
-**Sources** (`renkuos-source` `ba6f37a4`):
+**Sources** (`renkuos-source` `c661e7e8`):
 - **A legacy driver** exports `api_version`, `init_hardware`, `init_driver`,
   `uninit_driver`, `publish_devices` and `find_device`, and gives `device_hooks`
   (`headers/os/drivers/Drivers.h:44-66`). It stays loaded while it publishes a node; it is
   unloaded through `uninit_driver` when it publishes none or its binary is replaced or
   removed while no descriptor is open (`device_manager/legacy_drivers.cpp:352-355`,
-  `:463-471`, `:776-780`, `:816-819`). M0's test driver is the model
+  `:463-471`, `:785-789`, `:825-828`). M0's test driver is the model
   (`src/tests/add-ons/kernel/drivers/gpu/m0test.cpp`, in M0's dev tree).
 - **A kernel timer's hook runs in the timer interrupt** (`kernel/timer.cpp:243-272`, from
   `arch/x86/timers/x86_apic.cpp:45`), with interrupts disabled; `cancel_timer` waits for a
@@ -4950,7 +4950,7 @@ interrupt handler. PCI binding and interrupts first run at stage A.
   (`KernelExport.h:85-100`, `:175-177`) is the test's interrupt: amdgpu's handler wakes
   threads, queues work and arms timers (§4.3), and that is what the test's hook does.
 - **A program may list the kernel team's areas and threads** when it runs as root
-  (`vm/vm.cpp:5812-5834`, `team.cpp:4508-4523`), which every program on RenkuOS is (S1).
+  (`vm/vm.cpp:5836-5858`, `team.cpp:4519-4534`), which every program on RenkuOS is (S1).
   The layer names all of its areas and threads `amdgpu …` (`page.c:186`, `:490`,
   `slab.c:767`, `io.c:76`, `RENKU_IMAGE_NAME`, `bridge.h:132`). So the probe sees from
   outside whether a stop left any.
@@ -5081,7 +5081,7 @@ list.
   interruptible wait), which the design left untested. It must die within 2 s, and the
   layer must stop with nothing left. The probe runs as root and checks that the kernel
   team's lists were not refused: for anyone else `_user_get_next_area_info` refuses another
-  team's areas (`vm/vm.cpp:5827-5831`), and an empty list would pass for a clean one. Of
+  team's areas (`vm/vm.cpp:5851-5855`), and an empty list would pass for a clean one. Of
   the pointer checks, the probe keeps NULL, a kernel address and an unaligned buffer. The
   module's range checks (`gpu.cpp`'s `check_user_range`) are M0's, and M0's probe tested
   them.
@@ -5115,7 +5115,7 @@ hrev60072+1826, booted by the person, who was at its screen. Run over ssh with
   loaded the driver ("layer_test: loaded") and published `gpu/layer_test/control`.
 - **First run (run 0):** all nine kernel checks passed. The program failed 1 of 55 checks:
   it expected `B_DEV_INVALID_IOCTL` for an unknown op, but RenkuOS's `common_ioctl` turns
-  that into `ENOTTY` before a program sees it (`src/system/kernel/fs/fd.cpp:527-528`).
+  that into `ENOTTY` before a program sees it (`src/system/kernel/fs/fd.cpp:560-561`).
   M0's probe already expected that (`m0probe.cpp:201-204`). The program was wrong and the
   driver right: the program was fixed and rebuilt (the program only, on the VM), and the
   driver stayed loaded.
@@ -5406,11 +5406,11 @@ The stages, a choice of this design:
       protector to add-ons is not read yet.
 - **Size:** P1's amdgpu with its display code had 11.7 MB of code (R3 §8.2), plus about
   1 MB for DRM and the rest. RenkuOS reserves the add-on's whole size in kernel address
-  space (`src/system/kernel/elf.cpp:2410-2415`), and refuses an image whose memory size
-  exceeds its file size by more than 8 KiB (`:2403-2408`). The build checks both.
+  space (`src/system/kernel/elf.cpp:2418-2423`), and refuses an image whose memory size
+  exceeds its file size by more than 8 KiB (`:2411-2416`). The build checks both.
 - **The layer's RenkuOS side is C++.** RenkuOS's private kernel headers are: `smp.h`
-  declares `class CPUSet` outside any `__cplusplus` guard
-  (`headers/private/kernel/smp.h:43`). So a RenkuOS-side file that includes them is
+  declares `CPUSet` as the C++ template `FixedSizeBitmap` outside any `__cplusplus` guard
+  (`headers/private/kernel/smp.h:43`; a class of its own before hrev60072+2416). So a RenkuOS-side file that includes them is
   `.cpp`, with the bridge header inside `extern "C"`. *Found 2026-12-05:* `lock.c` was C,
   and could not have compiled; it is `lock.cpp` now (dev tree `93587d7`). The dev tree's
   `tools/renkuos-syntax-check.sh` runs the host's `g++ -fsyntax-only` on those files
@@ -6511,7 +6511,7 @@ this in M1.
   `listdev` and the syslog.
 - **Memory types on hardware** (§3.18.3): `ioremap`'s strong UC uses PAT entry 3 as the
   firmware left it, and a mapping whose type conflicts with one the range already has
-  fails (`vm.cpp:2010-2024`). Neither has been seen on a machine: which type another
+  fails (`vm.cpp:2021-2035`). Neither has been seen on a machine: which type another
   mapping of the card's BARs already holds when the layer binds is to be read at
   bring-up.
 - ~~**`is_vmalloc_addr`** answering only for a start~~: fixed in step 3 (§3.18.3), with the
