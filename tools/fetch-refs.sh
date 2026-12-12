@@ -109,7 +109,9 @@ while read -r name dir url pin follow sparse; do
 	if [ "$head" = "$want" ]; then echo "$name: present at $pin in $d"; continue; fi
 	if [ "$mode" = update ] && [[ $follow == branch:* ]] && is_sha "$pin"; then
 		[ -z "$(git -C "$d" status --porcelain)" ] || { echo "$name: $d has local changes; not moved"; status=1; continue; }
-		git -C "$d" fetch -q --depth 1 origin "$pin"
+		# A commit the clone already has is not fetched again: a --depth 1 fetch would mark it
+		# shallow and hide the history fetched for counting builds (R4 §11).
+		git -C "$d" cat-file -e "$pin^{commit}" 2>/dev/null || git -C "$d" fetch -q --depth 1 origin "$pin"
 		git -C "$d" checkout -q --detach "$pin"
 		echo "$name: moved $d from ${head:0:12} to $pin"
 		continue
