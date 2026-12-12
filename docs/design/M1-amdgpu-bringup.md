@@ -4874,7 +4874,7 @@ GPL-2.0-or-later, `uuid.h` GPL-2.0-only, `video.h` GPL-2.0.
   result, so the search itself is compiled (`tools/renkuos-syntax-check.sh`, the VM
   build) but not run yet. It runs with the layer test on the AMD machine.
 
-##### Step 2: the screen (designed 2026-12-12; one decision open)
+##### Step 2: the screen (designed 2026-12-12; decided the same day)
 
 **What the ported code asks:**
 - `aperture_remove_conflicting_pci_devices`, in `amdgpu_device_init` after the IP blocks'
@@ -5030,6 +5030,24 @@ faults and it crashes. The person sees the screen freeze or go black; ssh stays 
 Linux in this configuration no program maps the firmware framebuffer, so Linux offers
 nothing to copy here. Keeping app_server running on a copy in RAM would need a kernel call
 RenkuOS doesn't export (above); if wanted, it is part of option A's design.
+
+**Decided by the person (2026-12-12):**
+- **Option B,** in the person's words: "renkuos pr, test early. the test code will be
+  removed once the pr is merged. but before doing the pr make the changes so i can test
+  that it actually works", and the same "in the future if the need arises". A RenkuOS
+  change the driver needs is built and tested on the AMD machine as a test system
+  package (its rollback state noted first) before any pull request. This is the person's
+  standing exception to AGENTS.md §6 for kernel changes; drivers under test stay
+  non-packaged.
+- **app_server is kept alive:** the RenkuOS change gains a call that moves the clones to
+  memory of their own instead of a null cache, so app_server keeps drawing, unseen.
+- **No machine run that only leaves a black screen:** "it would be better to implement
+  everything first so this doesn't happen ... then i can test", "that way i can have a
+  working gpu driver then submit however many pr's are needed". So the next machine run
+  of amdgpu is the whole path: the handover, amdgpu's start, and the picture back through
+  amdgpu's display (R8; M2's display path is built before that run). §6.1's stage masks
+  stay, to find where a failed full run stopped, not as the plan. The pull requests are
+  split after it works.
 
 **Licences:** the layer's arbiter and sysfb are MIT. They follow `vgaarb.c` (MIT, Benjamin
 Herrenschmidt, Paulo R. Zanoni, Tiago Vignatti) and `sysfb.c` (GPL-2.0-or-later); any line
