@@ -4962,7 +4962,7 @@ interrupt handler. PCI binding and interrupts first run at stage A.
   `:200-204`). Which one the test machine has is read there, not assumed.
 - **The add-on uses private kernel headers** (`team.h`, `thread.h`, `vm/vm.h`), so it is
   built at the commit the machine runs, as M0's module was (M0 §11): `ba6f37a4`, which is
-  hrev60072+1826.
+  hrev60072+1826, until 2026-12-12, and `c661e7e8`, hrev60072+2416, since.
 
 **Threats first** (AGENTS.md §9):
 - **A program can start the layer and run its tests** through the node. Every program is
@@ -5160,6 +5160,36 @@ hrev60072+1826, booted by the person, who was at its screen. Run over ssh with
   behaviour at this build: unpublishing removes only the node, never the directories made
   on the way to it (`src/system/kernel/device_manager/devfs.cpp:594-602`), and a later
   node at that path replaces the empty directory (`:744`).
+**Rerun at hrev60072+2416 (2026-12-12),** after the machine was updated (M0 §11), with the
+layer at dev tree `9d6fd16` (then `ec1cd3a`) built against `c661e7e8` with GCC 13.3, M0's module rebuilt
+there (branch `m0-shared-core-2416`). The person rebooted it, choosing RenkuOS in the other
+OS's boot menu, and was at its screen. Run over ssh with `tools/run-layer-test.sh`:
+- **Check:** hrev60072+2416, rollback state `state_2026-12-04_11:32:47` (+1826), the nine
+  graphics packages present, nothing of the test installed; every symbol the two add-ons
+  take from the kernel (80 and 33) defined in the machine's kernel.
+- **Runs 1 to 3, 20 s apart, twice** (the second time after the fix below): each 55 checks
+  in the program, 0 failed, exit 0; every kernel test "No error". Each stop, each failure
+  path and each killed owner left none of the layer's areas or threads. The firmware loaded
+  once per run with the pinned SHA-256; each run's three log lines appeared once, in order.
+- **Temperature** (`/dev/power/amd_thermal/0`, the CPU), before and after each run: 46.7 to
+  50.8, 49.5 to 53.8, 51.7 to 54.3 °C; then 50.3 to 54.1, 51.3 to 54.8, 51.2 to 54.7 °C.
+  ActivityMonitor shows the same sensor as its "Temperature" graph, under a graph's
+  right-click menu, "Additional items" (`src/apps/activitymonitor/ActivityView.cpp:991-1013`,
+  `DataSource.cpp:34`, `:236-240`).
+- **Found: a false "still running at exit" warning** for an "amdgpu kworker/u0:N", at the
+  layer's stop, in 2 of the first 3 runs and 1 of the second 3; none at +1826. The join
+  after it waited, and nothing was left. The cause is the layer's workqueue exit:
+  `renku_workqueue_exit` tells the idle workers to die and wakes them, but waits only for
+  the pools' counts, which `set_worker_dying` lowers at once (`workqueue.c`, the layer's), so
+  the final kthread join can find a worker that has not yet returned. Linux waits for each
+  dying worker with `kthread_stop_put` in `reap_dying_workers`
+  (`linux-7.3/kernel/workqueue.c:2962-2971`). *To do:* reap the dying workers as Linux does,
+  so the warning means a thread that never ended. A first fix, made before the cause was
+  found, stays: `kthread.c` now warns only for a thread whose function has not returned
+  (a `returned` flag set before `exited` is completed), as a stopped thread can still be
+  leaving when `kthread_stop` returns. It was not the cause here.
+- **Cleanup:** the files removed, `drivers/bin` kept empty; the rollback state unchanged.
+
 - **Not tested on the machine:** PCI binding and interrupts on a real vector (stage A);
   memory pressure; "Disable user add-ons" (not needed: nothing went wrong); a second boot;
   the NVIDIA machine.
