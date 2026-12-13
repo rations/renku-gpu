@@ -9,3 +9,7 @@ is tested, and what is not verified. Facts are cited as in the research notes
   clients, mappings into a team, kernel floating point.
 - [M1](M1-amdgpu-bringup.md): the compatibility layer, and amdgpu starting on the
   RX 9060 XT.
+- [M2](M2-display-node.md): the display node, the RenkuOS libdrm, the KMS accelerant, and
+  the kernel console following the screen.
+- [GPU temperatures](gpu-temperatures.md): amdgpu's sensors as read-only
+  `/dev/power/amdgpu_thermal` nodes for ActivityMonitor.
