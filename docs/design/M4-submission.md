@@ -388,11 +388,13 @@ tested.
     the client's own table (`syncobj_xa`, `ctx_handles`, `bo_list_handles`);
   - a per-client lock keeps these commands of one client from running together, so the
     counts and the tables agree. None of them waits on the GPU.
+  - *Replaced for `CTX` and `BO_LIST` after the card session (§8):* reserving by number
+    refused their frees at the limit.
 - *Buffer lists are also counted by their entries.* A list may name one buffer many times
   (`amdgpu_bo_list.c:60-110` doesn't check), up to 128K entries (`:39`, `:169`). So 4096 lists
   could hold half a billion entries. A team's lists together may hold as many entries as
   Linux allows in one list. A command is let in while the team is under that, so a team
-  holds at most twice it. Neither RADV nor radeonsi uses the buffer-list ioctl; both pass
+  holds at most twice it. (Exact since §8: a list holds what its copied argument asks.) Neither RADV nor radeonsi uses the buffer-list ioctl; both pass
   buffers in the CS (`radv_amdgpu_cs.c:1849-1857`, `amdgpu_cs.cpp:1323`).
 - *Where the counts are tested.* They are RenkuOS-side code (`driver/node.cpp`), so the host
   can't run them. The card probe fills each one to its limit and back, in a child process.
@@ -401,4 +403,64 @@ tested.
 - *Descriptors a program holds are counted only by RenkuOS's table.* A sync object exported
   as a descriptor, with its handle destroyed, stays alive without a count. That is bounded by
   the team's descriptor limit (256 by default, at most 8192, `vfs.h:27-28`).
+
+## 8. On the card (2026-12-14)
+
+An RX 9060 XT (1002:7590), RenkuOS hrev60072+2416. The person was at the machine and saw the
+screen. Outputs are kept with the binaries (`captures/2026-12-14-m4/`, not tracked).
+
+- **Install:** `install-driver.sh hold`, reboot, `update` (the gpu module, driver,
+  accelerant and libdrm, every checksum as built), reboot. The desktop came up through
+  amdgpu (the person saw it); the boot log had only the known `optc401_disable_crtc`
+  REG_WAIT warning.
+- **The gpu module probe:** 113 of 114, then 114 of 114. The one failure was the probe's:
+  `fd_ioctl` turns a hook's `B_DEV_INVALID_IOCTL` into `ENOTTY` for every descriptor
+  (`fd.cpp:557-561`). Fixed in the probe (RenkuOS dev tree 1d5856f7).
+- **`check-submit`, light parts:** three runs.
+  - Run 1, 38 checks, 9 failed. The probe's SDMA copy had CPV set and 7 dwords; SDMA 7's
+    is 8 (`sdma_v7_0.c:1766-1783`, `copy_num_dw` `:1812`). The engine ran the first packet
+    and stopped; after 2 s amdgpu reset that queue alone ("Ring sdma0 reset succeeded").
+    That context was then guilty, which failed the sync file part. Two more of the probe's
+    own mistakes: a wait for any over a sync object without a fence needs
+    `WAIT_FOR_SUBMIT` (`drm_syncobj.c:1080-1091`); and in a `fork()` child, libdrm_amdgpu's
+    deduplicated device was the parent's, on the parent's descriptor, which the node
+    refused to the child's team, as R9 S5 says (fixed with `amdgpu_device_initialize2`).
+  - Run 2, 40 checks, 2 failed: a job held by a sync object point the CPU signals later,
+    which amdgpu can't do (`amdgpu_cs.c:471-480`: no fence yet is `EINVAL`, and
+    `WAIT_FOR_SUBMIT` blocks the submission itself, `drm_syncobj.c:420-442`); the probe now
+    holds the job with a GFX wait on a word the CPU writes. And the counts, below.
+  - Run 3, 44 checks, 1 failed: the counts. Probe fixes: libdrm tree 2ad2139, b4cf399.
+  - Passing: GFX CP DMA and SDMA copies of 4 MiB (GTT to GTT, GTT to VRAM); timeline points
+    from submissions and from the CPU; waits for a point, for submission, for any and for
+    all, and timeouts; sync files exported, merged, polled, imported, from
+    `FENCE_TO_HANDLE`, and passed to a child over `SCM_RIGHTS`, which polled it unreadable
+    and was woken; a device descriptor refused as a sync file; PRIME and the eventfd
+    refused; sync objects held at 65536 per team, given back at destroy and at close;
+    contexts and buffer lists held at 4096.
+  - The GPU's edge temperature stayed between 35 and 37 C, memory at 56 C.
+- **The counts' bug:** a team at its context or buffer-list limit could free none of them.
+  `CTX` and `BO_LIST` reserved by number, so a free was held as a create, and refused. It
+  failed closed: nothing went past a limit, and a close gave everything back.
+- **`--hangs`, once:** a GFX wait that never ends, an SDMA poll that never ends, an SDMA
+  copy to an unmapped address. The two waits: each fence signalled after about 2030 ms,
+  amdgpu reset that ring alone ("Ring gfx_0.0.0 reset succeeded", "Ring sdma1 reset
+  succeeded", "no recovery needed"), the context was guilty (`QUERY_STATE2` flags 0x5) and
+  its next submission refused with `ETIME`, and a new context's copy was right. The copy:
+  a page fault logged (`[gfxhub] page fault`, SDMA1, `PERMISSION_FAULTS`), the write
+  dropped, the canary beside it unchanged, the fence signalled at once. No full GPU reset.
+- **`--kill`, once:** a child queued a stalled GFX job and four behind it and was killed;
+  its ring was reset at the timeout, this program's copy finished 1028 ms after the kill,
+  and the child's memory came back.
+- **After both,** the person saw the screen as normal.
+
+**The fix for the counts (driver tree, after the session):** for `CTX` and `BO_LIST` the
+node copies the argument (`user_memcpy`, the exact size of amdgpu's command), the
+reservation is read from that copy (`node_commands.c`: `ALLOC_CTX` one context, `CREATE`
+one list and its `bo_number` entries, `UPDATE` its entries, anything else nothing), and
+Linux runs on the same copy: `drm_ioctl`'s lookup in amdgpu's table and `drm_ioctl_kernel`,
+inside `amdgpu_drm_ioctl`'s runtime PM hold, as Linux's 32-bit calls do
+(`drm_ioc32.c:112-319`). Another size or direction of those two commands is refused
+(`EINVAL`); `drm_ioctl` would have zero-filled it. A team's limit now refuses only a
+command that would pass it, so a free is never refused. Host test `test_commands` (23
+checks) and three planted bugs, all caught. Not yet on the card.
 
