@@ -9,6 +9,9 @@ Sources: `linux-7.3`, `mesa-26.3.1`, `libdrm-2.4.134`, `linux-firmware-20261124`
 `renkuos-source` at `c661e7e8` (SOURCES.md). Line numbers are theirs. The layer and the
 driver are cited in the driver tree.
 
+**The person chose, 2026-12-14:** descriptors as a kind of the gpu module's own (§3.3), and
+counts per team (§3.6), both as recommended.
+
 ## 0. In short
 
 - **Submission and sync objects are Linux's, unchanged.** amdgpu's CS, context and job code,
