@@ -462,5 +462,16 @@ inside `amdgpu_drm_ioctl`'s runtime PM hold, as Linux's 32-bit calls do
 (`drm_ioc32.c:112-319`). Another size or direction of those two commands is refused
 (`EINVAL`); `drm_ioctl` would have zero-filled it. A team's limit now refuses only a
 command that would pass it, so a free is never refused. Host test `test_commands` (23
-checks) and three planted bugs, all caught. Not yet on the card.
+checks) and three planted bugs, all caught.
+
+**The fix on the card (2026-12-14, later the same day):** driver tree 965d888, installed by
+hold/update with the same gpu module, accelerant and libdrm. The boot was as before (DCN
+4.0.1, three sensors, 39 modes, only the known `optc401` REG_WAIT warning). One light
+`check-submit` run: 44 checks, 0 failed. The counts child made 4096 contexts and 4096
+buffer lists, and freed every one (none refused); a list of 131072 entries was taken, and
+another then refused; sync objects stopped at 65536. Temperature after the run 35.0 C. The
+module probe, run once with `gpu_m0test` loaded for it and removed after: 114 passed,
+0 failed. The syslog shows only the probe's own refused firmware cases and the clients
+freed. Run by the agent over ssh. app_server's log shows the accelerant on amdgpu; the
+person reported the reboot, not yet what the screen showed.
 
