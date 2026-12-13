@@ -116,7 +116,7 @@ mappings, as Vulkan makes, need the fault-driven design: M3.
 |---|---|
 | T1 | `drm_ioctl`'s copies unchanged, over the layer's checked `copy_*_user`; the node's own ops copied exactly with the gpu module |
 | T4 | No register BAR mapped: §3.3 maps only buffer pages DRM's offset lookup gives, after the file check |
-| T5 | Buffers cleared at creation by amdgpu (VRAM clear on create, `AMDGPU_GEM_CREATE_VRAM_CLEARED` for dumb buffers: to confirm in the code before the accelerant uses them) |
+| T5 | amdgpu clears a dumb buffer at creation only while SDMA's buffer functions are on (`amdgpu_gem.c:1308-1314`, `amdgpu_object.c:721-735`); otherwise the buffer keeps what VRAM held. So the node refuses `DRM_IOCTL_MODE_CREATE_DUMB` while `adev->mman.buffer_funcs_enabled` is false: no uncleared VRAM reaches a program. Other buffer creation (M3) gets its own answer |
 | T6 | Mapping only through `drm_vma_node_is_allowed`; no flink is used by the accelerant, and GEM flink stays Linux's (`DRM_AUTH`) |
 | T7 | §3.3: pinned and referenced while mapped; `B_SHARED_AREA` against fork; areas deleted before unpin |
 | T8 | First opener is master (S2); `GETFB` handles only for master (Linux's check kept) |
@@ -133,8 +133,9 @@ mappings, as Vulkan makes, need the fault-driven design: M3.
 - a descriptor used from another team: refused; its free still cleans up;
 - a mapping of an offset the file holds no handle for: refused;
 - a team's death or the descriptor's free: every mapping deleted, every pin dropped;
+- `CREATE_DUMB` while the buffer functions are off: refused;
 - **planted:** the team check removed, the file check bypassed, the unpin before the area
-  deletion; each must be caught.
+  deletion, the dumb-buffer refusal removed; each must be caught.
 
 ## 6. Not verified
 
