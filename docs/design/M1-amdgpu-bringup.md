@@ -183,9 +183,10 @@ These keep AGENTS.md §9's rule that imported checks are kept.
 | atomics, barriers, `refcount_t`, `kref` | Linux's own x86-64 headers and `lib/refcount.c`, unchanged; the layer's `alternative.h` and `barrier.h` | §3.8 |
 | `WARN`, `BUG`, `panic` | Linux's generic `bug.h`; a `panic` that never returns | §3.9 |
 | `printk`, `pr_*`, `dev_*`, `snprintf`, `sscanf` | Linux's `lib/vsprintf.c`, adapted; out through `dprintf("%s")` | §3.10 |
-| dma_fence | OpenBSD's ISC implementation (P3) | `drm_linux.c:1810` on |
+| dma_fence | Linux's `drivers/dma-buf`, taken unchanged into the add-on (GPL-2.0 as a whole); changed from OpenBSD's ISC code (P3) on 2026-12-12 for Linux's exact semantics. `irq_work` runs in a worker (§3.18.4, step 3). Decision 5's MIT/ISC rule still holds for `generic/gpu`'s cross-driver sync objects (M4) | plan, phase 1 step 2 |
 | `aperture_remove_conflicting_pci_devices` | Linux's, with nothing to detach; the boot framebuffer's VRAM kept reserved (§3.18.4, step 2) | R8 §8 |
-| sysfs, hwmon, debugfs, tracepoints, perf | stubs that hide (§3.2) | |
+| sysfs, debugfs, tracepoints, perf | stubs that hide (§3.2) | |
+| hwmon | the device registered as Linux does, its sysfs groups unread; temperatures through the driver's own node (plan, phase 4) | §3.18.4, step 3 |
 
 **P3, by reading:** OpenBSD carries amdgpu's `dma_fence` use with its own ISC code in
 `drm_linux.c`: get, put, signal, wait, callbacks, arrays and chains (`:1810` to past
@@ -1147,10 +1148,20 @@ calls in the dev tree, 2026-12-06):
   one node and one zone, `ZONE_NORMAL`, no high memory, and free memory as RenkuOS
   counts it (`vm_page.cpp:3249-3290`), which is approximate, as Linux's is.
 - **Paging out and mapping into programs (M3)** need shmem, folios, `unmap_mapping_range`,
-  `vmf_insert_pfn_prot` and `vm_get_page_prot` (P1). amdgpu reaches none in M1: there's no
-  node to map from (§1), and no swap-out (above). At link they are functions that warn once
-  and fail with the error Linux's callers already handle (`ERR_PTR(-ENOSYS)` from
-  `shmem_file_setup`, `VM_FAULT_SIGBUS` from a fault), listed in §11 to be replaced at M3.
+  `vmf_insert_pfn_prot` and `vm_get_page_prot` (P1). amdgpu reaches none of them but one in
+  M1: there's no node to map from (§1), and no swap-out (above). At link they are functions
+  that warn once and fail with the error Linux's callers already handle (`ERR_PTR(-ENOSYS)`
+  from `shmem_file_setup`, `VM_FAULT_SIGBUS` from a fault), listed in §11 to be replaced at
+  M3 (`layer/src/linux/paging.c`).
+- **Correction (2026-12-13): `unmap_mapping_range` is reached in M1,** at every buffer
+  move: `ttm_bo_handle_move_mem` calls `ttm_bo_unmap_virtual` (`ttm_bo.c:133`, `:1308-1314`),
+  which calls `drm_vma_node_unmap`, which calls it for any buffer with an offset node
+  (`drm_vma_manager.h:220-227`). It is therefore an empty function that succeeds, not
+  one that warns: with no program mappings (no node in M1) there is nothing to revoke.
+  **This is a security requirement for the display node (plan, phase 3):** once a program
+  can map a buffer, the mapping must be revoked here when the buffer moves, or the program
+  keeps a window onto memory that now belongs to something else. Phase 3's R9 note covers
+  it before the mapping ioctl is written.
 
 **What a hostile program could do, and the answer** (AGENTS.md §9; R9). None of it is
 reachable in M1; it is designed now so that M3 doesn't have to undo anything:
@@ -5073,6 +5084,55 @@ and authors. `aperture.c` is MIT, as already taken. Patch 0001 changes `amdgpu_g
 - **planted:** a card whose boot framebuffer item 3 can't cover isn't bound, for each of
   item 4's three cases (the safety rule).
 
+##### Step 3, as built (2026-12-13), with the link's other decisions
+
+Built during the whole-add-on link (plan, phase 1), each from Linux's code in marked
+blocks where it applies. What a program can reach: none of it; no node is published.
+
+- **DMI** (`dmi.c`, `renku/smbios.cpp`): over RenkuOS's SMBIOS module, which compares the
+  system vendor and product as whole strings (`generic/smbios/smbios.cpp:101-124`) and
+  hands out no strings. A table row matches only if its fields are those two; Linux compares
+  `DMI_MATCH` rows as substrings (`dmi_scan.c:864-873`), so here a quirk can be missed,
+  never misapplied. amdgpu's display quirks use exactly those fields
+  (`amdgpu_dm_quirks.c:55-150`). `dmi_get_system_info` answers NULL. *Possible
+  improvement:* a string getter in the SMBIOS module (a RenkuOS change).
+- **Platform devices** (`platform.c`): no platform bus; for amdxcp's partitions only.
+  Resources and firmware nodes are refused with `-EOPNOTSUPP`.
+- **IRQ domains** (`irqdomain.c`): a linear domain is made and removed (the IH blocks
+  before `ih_v7_0` create one); mappings are refused, since only ACP and the ISP map sources
+  and both are off.
+- **`irq_work`** (`irq_work.c`): run in a `system_highpri_wq` worker, as PREEMPT_RT runs
+  non-hard work (`kernel/irq_work.c:240-244`); Linux's claim and run flags kept.
+- **hwmon** (`hwmon.c`): the device registered as Linux does; no class, no files.
+- **Shrinkers** (`shrinker.c`): registered, **not yet called.** TTM's pool keeps its freed
+  pages until TTM finishes. To connect at M3: RenkuOS's low-resource manager
+  (`low_resource_manager.h:33-48`).
+- **Device links:** never made (no PM); NULL is Linux's failure answer (`core.c:802-804`).
+- **Firmware properties** (`property.c`): Linux's, over the ACPI companion's empty
+  operations: every property is absent.
+- **Files** (`vfs.c`, `chrdev.c`): Linux's pseudo file systems and files, as DRM, dma-buf,
+  `sync_file` and TTM use them; the last `fput` runs `__fput` on the system workqueue, as
+  Linux does for a kernel thread's files (`fs/file_table.c:572-584`). **No file descriptors
+  yet:** `get_unused_fd_flags` fails with `-EOPNOTSUPP`, so every ioctl that would make one
+  fails closed until the display node of plan phase 3 and its R9 note.
+- **Power notifiers:** Linux's `!CONFIG_PM_SLEEP` stubs (`suspend.h:490-522`): never called, as §4.2 says.
+- **`orderly_poweroff`**, which SMU 14's software thermal shutdown calls, really shuts the
+  machine down: a work item calls `system_shutdown` (`kernel.h:103`). `emergency_restart`
+  reboots.
+- **`get_random_bytes`** is `secure_random_value` (`util/Random.h`), which is not a CSPRNG.
+  Its callers here are GUIDs and a DisplayPort MST nonce; nothing keyed.
+- **`boot_cpu_data`** from CPUID, as `arch/x86/kernel/cpu/common.c` fills it;
+  `x86_match_cpu` never matches a row that needs more than vendor, family and model.
+- **`kernel_fpu_begin`/`end`** over `generic/gpu`'s `fpu_begin`/`fpu_end`, nesting per CPU.
+- **`iomem_resource`** holds RAM and the card's memory BARs. `drm_need_swiotlb` walks it
+  for the highest address (`drm_cache.c:204-207`), which `gmc_v12_0.c:924` compares with
+  the card's DMA bits.
+
+On the build VM (hrev60072+2416), after this: 1,082 of 1,082 objects compile, and the whole
+add-on links as jam links a driver, against `kernel.so` with `--no-undefined`
+(`tools/renkuos-build.sh`, step 6): 14,419,264 bytes, 11 modules in the table. Not run:
+anything on hardware.
+
 ## 4. The driver on RenkuOS
 
 ### 4.1 Loading, and doing nothing until asked
@@ -6640,7 +6700,7 @@ this in M1.
   (§3.15). Not read; they are the same in the layer.
 - `layer/src/renku/time.cpp` (§3.15): a host syntax check only, not a RenkuOS build.
 - The functions that warn and fail until M3 (§3.14): shmem, folios,
-  `unmap_mapping_range`, `vmf_insert_pfn_prot`, `vm_get_page_prot`, `mark_page_accessed`,
+  `vmf_insert_pfn_prot`, `vm_get_page_prot`, `mark_page_accessed`,
   `set_page_dirty`, `__folio_put`, `check_move_unevictable_folios`, `split_page`.
   That amdgpu reaches none of them in M1 is read from the code, not run.
 - **What Linux's exec does to `mm` and the tgid** (§3.16.1): it is in `fs/exec.c`, which
