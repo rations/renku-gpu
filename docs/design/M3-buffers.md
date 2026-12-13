@@ -209,3 +209,41 @@ started. Run three times.
   measured on the card.
 - That every VRAM run's memory-type range merges with amdgpu's aperture range on this
   machine (read, not run).
+
+## 7. As built, 2026-12-13
+
+Built on the VM for hrev60072+2416; not yet run on the card.
+
+**Where:**
+- RenkuOS tree: "gpu: map memory in several physical pieces as one range"
+  (`map_physical_runs`, `gpu_physical_run`, at most `GPU_MAX_PHYSICAL_RUNS` runs), and its
+  test in `gpu_m0test`/`gpu_m0probe` (one page per run, write-back).
+- Driver tree: "M3: a render node, and buffers mapped in runs with pins counted":
+  - `drmnode.c`: the frames, the runs and the release order;
+  - `page.c`: the team-map count;
+  - `node_amdgpu.c`: the pins and limits;
+  - `node.cpp`: the render node and the team's count.
+- libdrm tree: `renkuos/check-buffers.c`, the gate's probe (§5).
+
+**Differences from §3:**
+- *The pin's domain:* VRAM if the buffer is in VRAM and allows it, else GTT if it allows
+  it, else VRAM. Buffers created without CPU access never reach the pin: amdgpu refuses
+  their mapping offset (`amdgpu_gem.c:622-625`). The pin refuses them again.
+- *Release order:* the team-map count of a system buffer's pages goes first, then the pin,
+  the reference and the file.
+- *Per-client limits:* the gpu module's defaults, 16,384 mappings and 64 GiB, not set from
+  the card's sizes. The team limit (half of what render clients may pin together, about
+  14 GiB on a 16 GiB card) is lower, so it is the one that binds.
+- *Past a limit:* the pin returns `-ENOMEM`, which reaches the program as `ENOMEM`
+  (`B_NO_MEMORY`).
+- *One lock for the team count:* held across the pin, and global, not per team. So render
+  clients' maps take turns. A map is at most 1 GiB (`MAP_MAX`). Not measured.
+
+**Host tests run:** the cases of §5 for `drmnode.c` and `page.c`. For the limits, only
+the team's budget, as the layer passes it to the pin. Not tested:
+- the reserve (`node_amdgpu.c`, which the host tests don't build);
+- the per-client limits;
+- the gpu module's reserved range taken away mid-map, which needs a second thread
+  unreserving during a map.
+
+The suite: 30 tests, 0 failed. Planted bugs: every drmnode and team-map row caught.
