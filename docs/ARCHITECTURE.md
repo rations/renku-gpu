@@ -238,7 +238,7 @@ What libdrm and RenkuOS do differently, and the change for each:
 |---|---|---|
 | No device `mmap()` on RenkuOS (R4 §3) | `drm_mmap` and `drm_munmap` (`libdrm-2.4.134/libdrm_macros.h:70-71`, `:74`), used for every CPU mapping (`amdgpu/amdgpu_bo.c:464`, `:499`). RADV maps only through them (`mesa-26.3.1/src/amd/common/ac_linux_drm.c:978`; R1 §3.1) | A RenkuOS form of these two macros. It asks the device node to map the buffer into the calling team, as radeon_hd does (R4 §3) |
 | No major and minor device numbers (R4 §7) | `drmGetMinorType` (`xf86drm.c:1031`), `drmGetDeviceFromDevId` (`:4645`), `drmGetDevices2` (R1 §4.2) | A RenkuOS branch that walks `/dev/gpu` and uses §5's common first ioctl |
-| `ioctl()` takes a size (R4 §9) | `drmIoctl` calls `ioctl(fd, request, arg)` (`xf86drm.c:691-699`). RenkuOS's three-argument form passes size 0 (`renkuos-source/headers/posix/unistd.h:384-387`) | None in libdrm. The kernel node takes the size from the request number, which Linux's DRM ioctls encode (`linux-7.3/include/uapi/drm/drm.h:1080`) |
+| `ioctl()` takes a size (R4 §9) | `drmIoctl` calls `ioctl(fd, request, arg)` (`xf86drm.c:691-699`). RenkuOS's three-argument form passes size 0 (`renkuos-source/headers/posix/unistd.h:384-387`) | None in libdrm. The kernel node takes the size from the request number, which Linux's DRM ioctls encode (`linux-7.3/include/uapi/drm/drm.h:1080`). On RenkuOS that number is in BSD's encoding, whose direction bits are the other way round; the node translates it (M2 §3.5) |
 | Negative `errno` (R4 §9) | libdrm returns `-errno` (R1 §4.3) | Turn it around in one place, as idumych's layer does (R1 §4.3) |
 
 - **RenkuOSPorts has no libdrm recipe.** A search of the recipe tree at its pin found no path

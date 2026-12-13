@@ -49,7 +49,7 @@ published by the driver (M1 §4.5) once amdgpu is bound.
 | Hook | Does |
 |---|---|
 | open | a gpu module client (bound to the opening team); a layer file on the DRM primary minor, opened as Linux's `do_dentry_open` opens one (`fs/open.c:985-1035`): `chrdev_open`, then `drm_stub_open`, then `drm_open` |
-| control | `B_GET_ACCELERANT_SIGNATURE`: the accelerant's name, the whole buffer checked with `IS_USER_ADDRESS`, then `user_strlcpy`. The node's own ops (§3.3). An op of type `'d'`: `fops->unlocked_ioctl(file, op, buffer)`. Any other: `B_DEV_INVALID_IOCTL` (`drm_ioctl` looks only at the number, `drm_ioctl.c:841-864`, so no other op may reach it) |
+| control | `B_GET_ACCELERANT_SIGNATURE`: the accelerant's name, the whole buffer checked with `IS_USER_ADDRESS`, then `user_strlcpy`. The node's own ops (§3.3). An op of type `'d'`: turned into Linux's encoding (§3.5), then `fops->unlocked_ioctl(file, op, buffer)`. Any other: `B_DEV_INVALID_IOCTL` (`drm_ioctl` looks only at the number, `drm_ioctl.c:841-864`, so no other op may reach it) |
 | read | `fops->read` (`drm_read`): vblank and flip events |
 | select, deselect | `B_SELECT_READ` only (any other is left unselected, `fs/fd.cpp:635-641`). `fops->poll` with a wait entry on the file's queue; a wake-up, which comes in the vblank interrupt, queues a work item, which polls again and, if readable, notifies the select pool in process context |
 | close | every mapping (§3.3), then `fops->flush` (`amdgpu_flush`), then the client takes no more calls |
@@ -145,6 +145,25 @@ mappings, as Vulkan makes, need the fault-driven design: M3.
   with Decision 8b's descriptor passing.
 - **No render node.** M3.
 - **No debugfs.** Off in the build (R9 T16).
+
+### 3.5 Two ioctl encodings (found on the card, plan phase 5)
+
+A program on RenkuOS builds its request numbers with RenkuOS's `<sys/ioccom.h>`, which is
+BSD's: `IOC_VOID` 0x20000000, `IOC_OUT` 0x40000000, `IOC_IN` 0x80000000, a 13-bit size
+(`renkuos-source/headers/compatibility/bsd/sys/ioccom.h:34-55`, `:70-80`). libdrm's `drm.h`
+includes it on every system but Linux (`libdrm-2.4.134/include/drm/drm.h:47`). Linux's
+encoding has the two direction bits the other way round, `_IOC_WRITE` 1 and `_IOC_READ` 2
+at bit 30, and a 14-bit size (`linux-7.3/include/uapi/asm-generic/ioctl.h:32`, `:44-66`).
+`drm_ioctl` copies in and out by Linux's bits (`drm_ioctl.c:875-879`), so a write request in
+RenkuOS's encoding reached amdgpu as zeros and a read request never copied back. The first
+run on the card failed this way (`SET_CLIENT_CAP` answered `EINVAL`), and the host tests had
+missed it because they built requests with Linux's macros.
+
+So the node translates first: void, out, in and in-out become `_IOC_NONE`, `_IOC_READ`,
+`_IOC_WRITE` and both, with the same type, number and size; any other pattern of the top
+three bits is refused with `ENOTTY` before DRM sees it. Every DRM argument is far below
+BSD's 8191-byte limit, so no size is lost. The host test now builds its requests the
+RenkuOS way.
 
 ## 4. Threats and answers (R9 §6.3)
 
