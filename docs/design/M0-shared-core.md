@@ -323,6 +323,10 @@ Settled while writing the module's second part, at `ba6f37a4`:
   - the bus (PCI, or none for a platform device);
   - vendor, device, subsystem vendor, subsystem and revision;
   - PCI domain, bus, device and function;
+  - the interface the node's other ioctls speak (added 2026-12-13, in the byte that was
+    `reserved1`, so the layout is unchanged): `GPU_INTERFACE_OWN` (0, the driver's own) or
+    `GPU_INTERFACE_DRM` (1, Linux's DRM ioctls). A driver that leaves it zero is never taken
+    for a DRM one;
   - reserved fields.
 
   This is what libdrm's RenkuOS branch needs in place of sysfs and device numbers

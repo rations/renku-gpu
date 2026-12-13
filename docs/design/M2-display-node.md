@@ -72,8 +72,8 @@ no one else can take master later.
 
 ### 3.3 Mapping a buffer
 
-`RENKU_DRM_MAP {offset, size} -> address` and `RENKU_DRM_UNMAP {address}`, ops of the node
-(`B_DEVICE_OP_CODES_END + 1` and `+ 2`, outside DRM's `'d'` type, `driver/renku_drm.h`), each
+`GPU_DRM_MAP {offset, size} -> address` and `GPU_DRM_UNMAP {address}`, ops of the node
+(`GPU_COMMON_OP_BASE + 0x100` and `+ 0x101`, outside DRM's `'d'` type, in RenkuOS's `graphics/gpu/gpu_drm.h` since 2026-12-13, §7), each
 argument copied in and out whole with the gpu module.
 
 **Only the DRM master maps.** A mapped buffer is pinned (below), and a pinned buffer can't be
@@ -107,7 +107,7 @@ at mmap, so it needs no such rule.
    (`ioremap_wc`, `amdgpu_ttm.c:2164`); x86 accepts an overlapping range of the same type
    (`arch_vm.cpp:570-573`) and, with `KDEBUG`, panics on a conflicting one (`:592`).
 
-The mapping ends at `RENKU_DRM_UNMAP`, at close and at free: the area first (the gpu
+The mapping ends at `GPU_DRM_UNMAP`, at close and at free: the area first (the gpu
 module's `unmap`), then the pin, then the reference (the vma's close), so no page is mapped
 after its buffer can move or be freed.
 
@@ -192,3 +192,57 @@ are off is refused inside amdgpu (patch 0003), also untested until then.
   not run).
 - That amdgpu's dumb buffers come out contiguous and CPU-visible after `amdgpu_bo_pin` on
   this card (read, not run).
+
+## 7. libdrm (plan phase 3, item 2)
+
+A port of libdrm 2.4.134 (SOURCES.md), core and `libdrm_amdgpu`, in a dev tree of its own; a
+RenkuOSPorts recipe comes later. It changes nothing in the kernel, so it has no threat note of
+its own. Its one safety rule is below. Measured: `xf86drm.c` has 27 blocks per operating
+system in 5,316 lines, `xf86drmMode.c` two; unchanged, the build stops at `major`, `minor`
+and `makedev`, which RenkuOS doesn't have.
+
+- **Nodes.** On Linux, libdrm finds nodes by device number and sysfs. On RenkuOS:
+  - a node says what it is (`GPU_GET_DEVICE_INFO`, M0 §4). Only a node whose answer says
+    `GPU_INTERFACE_DRM` is taken, and no other node is sent a DRM ioctl;
+  - devfs gives a descriptor's path itself (`B_GET_PATH_FOR_DEVICE`,
+    `renkuos-source/src/system/kernel/device_manager/devfs.cpp:1619-1629`);
+  - `st_rdev` is devfs's id for the node (`devfs.cpp:1888-1889`), and stands in for the
+    device number in `drmGetDeviceFromDevId`.
+- **The safety rule: a display node is opened only when the caller names it** (driver name,
+  bus id or `st_rdev`). Opening another driver's display node may start its hardware.
+  - Listing devices (`drmGetDevices2`, `drmAvailable`) opens render nodes only. It finds a
+    device's display node by its name with `stat`, using the naming rule now in RenkuOS's
+    `graphics/gpu/gpu_drm.h`.
+  - So a device with only a display node isn't listed. amdgpu has no render node until M3.
+- **Minors don't exist.** `drmOpenMinor` treats a render "minor" as a render node's place in
+  order; a primary minor gives `-ENODEV`. `drmOpen` by name or bus id walks the matching
+  nodes in place of minors. It matches by name or bus position first, so it never opens
+  another driver's display node.
+- **Mapping.** `drm_mmap` and `drm_munmap` (`libdrm_macros.h`) become `drmRenkuOSMmap` and
+  `drmRenkuOSMunmap`, exported for callers that would `mmap()` the DRM file on Linux:
+  - they use the node's `GPU_DRM_MAP` and `GPU_DRM_UNMAP` (§3.3), whose numbers and
+    structures moved from the driver to RenkuOS's `graphics/gpu/gpu_drm.h`;
+  - only `MAP_SHARED` with `PROT_READ | PROT_WRITE` is accepted, without `MAP_FIXED`: the
+    node maps read-write wherever it chooses, so anything else would give more than was
+    asked;
+  - `munmap()` takes no descriptor, so a list records which descriptor made each mapping. A
+    record left behind when its descriptor closes is dropped when its address is given out
+    again.
+- **errno.** RenkuOS's `E*` values are negative, but libdrm and its callers test
+  `ret < 0` on `-errno`. Also, RenkuOS's `ENOMEM` is `INT_MIN`, so `-ENOMEM` overflows: the
+  unchanged build gave 25 warnings.
+  - libdrm is built with `B_USE_POSITIVE_POSIX_ERRORS` (`headers/os/support/Errors.h:121-126`,
+    `:195-200`), with `libposix_error_mapper` linked in. That library's hidden `_errnop`
+    makes `errno` positive inside libdrm (`src/libs/posix_error_mapper/misc.cpp:21-29`).
+  - So the returns are negative, as libdrm expects. **Callers that compare them with
+    `-EINVAL` and the like, or read `errno` afterwards, must be built the same way**
+    (`xf86drm.h`): the accelerant, and Mesa at M3. Mesa's recipe doesn't use the switch
+    today (`renkuosports/sys-libs/mesa`, checked).
+  - One difference: `-ENOMEM` comes back as `B_POSIX_ERROR_BASE`, not `B_NO_MEMORY`
+    (`src/system/libroot/posix/errno.c:34-45`).
+- **Tests run** (2026-12-13, the RenkuOS VM, hrev60072+2416, no GPU): the build of libdrm
+  and `libdrm_amdgpu`, with no `-Woverflow` left. `renkuos/check-nodevice.c` in the dev tree,
+  run once: 29 passed, 0 failed. It covers failure paths only: no node, `/dev/null` taken
+  for nothing, the refused map arguments, and the sign of errors. Nothing has been run
+  against a DRM node.
+
