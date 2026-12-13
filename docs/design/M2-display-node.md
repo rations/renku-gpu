@@ -246,3 +246,76 @@ and `makedev`, which RenkuOS doesn't have.
   for nothing, the refused map arguments, and the sign of errors. Nothing has been run
   against a DRM node.
 
+
+## 8. The KMS accelerant (plan phase 3, item 3)
+
+`amdgpu_kms.accelerant`: the add-on app_server loads for the display node. It speaks KMS
+through the libdrm of §7. It runs in app_server, the node's master (§3.2), and adds nothing
+to the kernel, so no new threats. It is built as libdrm is (§7, errno), so libdrm's negative
+returns are RenkuOS status codes it can hand back to app_server.
+
+Sources: `renkuos-source/headers/os/add-ons/graphics/Accelerant.h` and
+`src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp` (cited as AHW).
+
+- **How app_server uses it.**
+  - It opens the node, asks `B_GET_ACCELERANT_SIGNATURE`, loads the add-on and calls
+    `B_INIT_ACCELERANT` with the descriptor (AHW `:306-358`).
+  - It requires six hooks: mode count, mode list, frame buffer config, set mode, get mode,
+    pixel clock limits (AHW `:378-396`). Engine and clone hooks are "required" in the
+    header, but app_server never fetches them; the game kit does.
+  - It checks little in a mode (`HWInterface.cpp:1320-1328`), so the accelerant checks.
+- **One head:** the first connected connector, a CRTC its encoder can drive, and that CRTC's
+  primary plane. Atomic only (`DRM_CLIENT_CAP_UNIVERSAL_PLANES`, `DRM_CLIENT_CAP_ATOMIC`).
+- **Modes.**
+  - The connector's own modes, which come from EDID: 32-bit (`B_RGB32` is
+    `DRM_FORMAT_XRGB8888`). Interlaced and double-scan modes are left out.
+  - Plus **scaled modes** (plan phase 3). For each size in amdgpu's list
+    (`amdgpu_dm_connector.c:2820-2836`) that is smaller than the native mode and that the
+    monitor doesn't list (amdgpu's own rule, `:2852-2867`), a mode with the native timing
+    and that size. This is how amdgpu builds such a mode for laptop panels (`:2796-2815`),
+    and it keeps the refresh rate app_server shows true.
+  - Setting a scaled mode gives the CRTC the native timing. The primary plane gets a buffer
+    of the smaller size, whose source rectangle the display engine scales into a centred
+    rectangle of the same shape (black bars when the shape differs). A test-only commit
+    first lets amdgpu refuse a scale it can't do.
+- **The monitor gets only timings it offered.** `SET_DISPLAY_MODE` accepts only a mode from
+  the list. The timing must match exactly, the virtual width must equal the display width,
+  and the virtual height must be the display height, or up to twice it plus one row for
+  page flipping (AHW `:594-600`). Anything else is `B_BAD_VALUE`. `PROPOSE_DISPLAY_MODE`
+  and the pixel clock limits answer from the list too.
+  - app_server keeps the chosen mode per workspace and sets it again at boot (plan phase 3,
+    `Workspace.cpp:51-67`), so a scaled mode survives a reboot if it is listed again.
+- **Setting a mode** is one atomic commit with `ALLOW_MODESET`:
+  - the connector's `CRTC_ID`;
+  - the CRTC's `MODE_ID` (a mode blob) and `ACTIVE`;
+  - the plane's `FB_ID`, `CRTC_ID` and source and destination rectangles.
+
+  The frame buffer is a dumb buffer. Its size is page-aligned (`amdgpu_gem.c:1320-1321`),
+  as the node's map needs (§3.3). It is cleared, added as an `XRGB8888` framebuffer, and
+  mapped with `drmRenkuOSMmap`. The old buffer is freed only after the new mode is on
+  screen. `frame_buffer_dma` is left NULL: no RenkuOS code reads it.
+- **Page flipping:** `MOVE_DISPLAY` is a commit of the plane's source rectangle at the
+  other page. It is blocking: the commit returns only after the flip
+  (`drm_atomic_helper.c:2316-2319`; amdgpu waits unless the flip is async,
+  `amdgpu_dm.c:5245-5247`, `:5309-5310`). After the hook returns, app_server writes into
+  the page shown until then (AHW `:1544-1562`).
+- **DPMS:** on and off, as the CRTC's `ACTIVE`.
+- **EDID:** the connector's `EDID` blob, decoded with RenkuOS's accelerant helper
+  (`src/add-ons/accelerants/common/decode_edid.c`, MIT, built in).
+- **Retrace semaphore:** made on first request (app_server asks only when a program does,
+  AHW `:1105-1120`). A thread waits on `drmWaitVBlank` for the head's CRTC and wakes the
+  waiters, as intel_extreme's interrupt handler does (`intel_extreme.cpp:76-80`).
+- **Not supported:**
+  - cloning: `CLONE_ACCELERANT` fails, since another team's open isn't master and can't
+    map (§3.3), so `BWindowScreen` gets no frame buffer;
+  - a hardware cursor (app_server draws its own);
+  - more than one head, and hotplug;
+  - indexed colour, gamma, and amdgpu's "scaling mode" property.
+- **Where it lives:** in the driver's dev tree for now, built on the VM against the libdrm
+  build. Its home for the pull requests is open: RenkuOS/Source would need libdrm as a
+  build package, and RenkuOSPorts has no accelerants.
+- **The console** (plan item 4): app_server tells the kernel console where the frame buffer
+  is (AHW `:665-675`). The kernel refuses any user address (`_user_frame_buffer_update`,
+  `src/system/kernel/debug/frame_buffer_console.cpp:564-574`), and the map is in
+  app_server's team. So the node must give the console a kernel mapping itself. That is
+  item 4.
