@@ -632,6 +632,13 @@ items apply, and how each was met or tested.
   machine has no other user to test with.
 - What `fork()` does to a driver's physical-memory mapping in the child (§4.2, §5.1): copied
   pages, a shared device cache, or a fault. To be tested for C9 before M3.
+  *Read 2026-12-13, not run:* `vm_copy_area` copies every area, `B_KERNEL_AREA` included
+  (`team.cpp:2281-2302`, `vm.cpp:3021`). A `B_SHARED_AREA` copy maps the same device cache
+  without page table entries, and a device cache has no fault handler
+  (`VMCache.cpp:1445-1448`, called at `vm.cpp:4180`), so the child faults on touch. A
+  private copy becomes copy-on-write in both teams (`vm.cpp:3147-3148`), so the parent's
+  writes would go to anonymous pages, not the device: a driver's mappings must be
+  `B_SHARED_AREA`.
 - That Nova's description of NVIDIA's signature chain holds for Ada (§1.9).
 - Whether AMD's PSP or NVIDIA's boot ROM refuse older, still-signed firmware (§1.9).
 - Whether "direct" firmware loading works on GFX12 at all, and whether anything verifies it.

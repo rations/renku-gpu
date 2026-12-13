@@ -5464,6 +5464,64 @@ OS's boot menu, and was at its screen. Run over ssh with `tools/run-layer-test.s
   memory pressure; "Disable user add-ons" (not needed: nothing went wrong); a second boot;
   the NVIDIA machine.
 
+### 4.5 Plan phase 2: amdgpu starts at load (designed 2026-12-13)
+
+This replaces §4.1's "doing nothing until asked" for the driver that ships; §4.1's control
+node with stage masks stays the way to diagnose a failed run. The person's direction
+(2026-12-12): build the whole path, then one machine session.
+
+**How RenkuOS loads it** (`renkuos-source`, `src/system/kernel/device_manager/`):
+- A legacy driver in `drivers/dev/graphics` is loaded when that directory is scanned, which
+  app_server's open of `/dev/graphics` does (`devfs.cpp:236-251`): `init_hardware`, then
+  `init_driver`, then `publish_devices` (`legacy_drivers.cpp:416-444`).
+- **All three run under devfs's driver lock** (`sLock`, taken at `:599`). Every other
+  legacy driver load or first open waits while amdgpu starts: seconds, firmware included.
+  amdgpu's start touches no `/dev` node (firmware comes from the file system through the gpu
+  module), so it can't deadlock on that lock. Accepted: Linux starts amdgpu synchronously at
+  probe as well.
+- **A driver that publishes nothing is unloaded at once** (`:345-350`), which would run
+  `uninit_driver` and stop amdgpu. So the driver always publishes its control node.
+- It stays loaded while it publishes (`:280-360`). It is unloaded only when its binary
+  changes and no node is open (`reload_driver`, `:684-760`): `uninit_driver` then stops
+  amdgpu through its remove path.
+
+**What the driver does:**
+1. `init_hardware`: finds the card in the PCI module's list, vendor 0x1002 and display
+   class, without touching it. None: `B_ERROR`, and devfs unloads the driver.
+2. `init_driver`: reads the driver settings file `amdgpu` (`load_driver_settings`, as vesa
+   does, `vesa.cpp:448-452`). With `start false` it starts nothing: the escape hatch beside
+   "Disable user add-ons". Otherwise it starts the layer with the card (`renku_layer_start`)
+   and binds it (`renku_pci_bind`), which runs amdgpu's probe. If either fails, the layer
+   is stopped, the error is logged, and `init_driver` fails: devfs unloads the driver and
+   app_server falls back to `framebuffer`.
+3. `publish_devices`: `gpu/amdgpu/control` (below); phase 3 adds the display node.
+4. `uninit_driver`: unbinds the card (amdgpu's remove) and stops the layer.
+
+**One card.** The layer drives one (`pci.c`, `sCard`). With several AMD display devices it
+takes the one holding the boot framebuffer (`renku_vga_card_added`'s rule), else the first
+in the PCI module's list. Driving more is later work.
+
+**Video blocks off, by type** (patch 0002). §6.1's mask is by position, which differs per
+card. For every card, `amdgpu_device_ip_early_init`'s mask test (`amdgpu_device.c:2100-2103`)
+also disables UVD, VCE, VCN and JPEG blocks, logged as Linux logs a masked block. Video is
+outside M1 and M2 (§1). Disabling a block is what Linux's own `ip_block_mask` does.
+
+**The control node, read only.** One ioctl, status: started, bound, the card's PCI
+location and IDs, and the last error. Exact size, copied out with the gpu module's
+`copy_out`. No program can start, stop or configure amdgpu through it; the stage masks stay
+a test build's (§6.1). **Threats** (R9): a program learns what `listdev` shows already.
+
+**Reboot.** RenkuOS calls no driver at reboot (§4.2), so amdgpu's shutdown hook (SMU
+unload) doesn't run. Linux's comment says the hook is for virtual machines, which may not
+reset the device (`amdgpu_drv.c:2587-2591`). That a PC's reboot resets the card without it
+is *not verified*, from a source or on this card: phase 5 checks a clean reboot and the
+next start, and a reboot hook for drivers stays the possible RenkuOS proposal of §4.2.
+
+**What phase 2 alone would do on the screen:** amdgpu's display init reprograms the display
+engine, so the firmware's picture can go away, and app_server's `framebuffer` would draw
+into memory nothing shows. So phase 2 is never installed without phase 3 (the person's
+direction, 2026-12-12).
+
 ## 5. Firmware
 
 - **Only from `linux-firmware-20261124`.** The 12 files loaded by default for this card are
