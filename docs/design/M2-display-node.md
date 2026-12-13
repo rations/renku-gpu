@@ -319,3 +319,51 @@ Sources: `renkuos-source/headers/os/add-ons/graphics/Accelerant.h` and
   `src/system/kernel/debug/frame_buffer_console.cpp:564-574`), and the map is in
   app_server's team. So the node must give the console a kernel mapping itself. That is
   item 4.
+
+## 9. The console follows the screen (plan phase 3, item 4)
+
+The kernel console (the on-screen debugger, and boot output) draws wherever
+`frame_buffer_update` last pointed it. A zero address sends it back to the boot framebuffer
+(`src/system/kernel/debug/frame_buffer_console.cpp:433-437`). vesa calls it after each mode
+set (`src/add-ons/kernel/drivers/graphics/vesa/vesa.cpp:327`, `:351`) and with zero when
+it is closed (`:481`). The accelerant can't do it (§8), so the node does:
+
+- **When:**
+  - after a DRM request that succeeded and can change what a CRTC shows: `ATOMIC`,
+    `SETCRTC`, `PAGE_FLIP`, `SETPLANE`, `RMFB`, `CLOSEFB`. The node tells them apart as
+    `drm_ioctl` does, by type and then number alone (`drm_ioctl.c:841`, `:853`,
+    `:868-871`);
+  - after a client is released, since releasing the master removes its framebuffers.
+- **What:**
+  - With every modeset lock held (`DRM_MODESET_LOCK_ALL_BEGIN`, `drm_modeset_lock.h:175`),
+    the node takes the first active CRTC whose primary plane shows a framebuffer.
+  - It gives the console that buffer's address inside amdgpu's own write-combined mapping of
+    the visible VRAM (`aper_base_kaddr`, `amdgpu_ttm.c:2164-2165`). The address is computed
+    as amdgpu computes a VRAM buffer's kernel address (`:662-666`), plus the plane's
+    source offset. Width, height and pitch come from the plane.
+- **Only if that address is right.** Otherwise the console goes back to the boot
+  framebuffer. The buffer must be:
+  - in VRAM, pinned (`ttm_bo.h:125`), and contiguous (amdgpu's own condition, `:664-665`);
+  - linear, and `XRGB8888` or `ARGB8888`;
+  - such that the shown rectangle lies wholly inside both the buffer and the visible VRAM.
+
+  The accelerant's dumb buffers meet this (they are pinned for scanout); the check is for
+  everything else. The values come from DRM's own state, not from the program, and the
+  arithmetic is in 64 bits.
+- **Order:** the bind lock (`pci.c:200-212`) is taken before the modeset locks, as when
+  binding and unbinding. A node mutex keeps the console on the last state read.
+  `frame_buffer_update` is called outside the layer, and only when the result changed.
+
+**Threats (R9 §6.3).** No value from the program reaches the console. A program can do
+only one thing: make the node read DRM's state again, after a request it was allowed to
+make. Calling the console after a failed request is not possible, because the call comes
+after success only.
+
+**The rest risk, flagged:**
+- Between a buffer's release and the node's next read, the console can hold an address in
+  VRAM that a new buffer then uses. The aperture mapping stays for the device's life, so
+  this is never a stray kernel memory write. At worst the debugger draws into another
+  buffer's pixels.
+- After the release, the boot framebuffer the console goes back to is not on screen
+  either: amdgpu's display engine no longer scans it. Neither case is tested; both matter
+  only while the debugger draws.
