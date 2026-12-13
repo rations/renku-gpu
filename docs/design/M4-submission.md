@@ -343,8 +343,62 @@ memory, at no load.
 - That `poll()` on a gpu module descriptor reaches `sync_file_poll` through the select
   bridge (read, not run).
 - That RenkuOS's team removal happens before the I/O context is put, so `client_team_alive`
-  is false by then (`team.cpp:519-526` read; the order inside team deletion not traced).
+  is false by then. *Now read:* the team leaves the hash before it is marked dead
+  (`team.cpp:3227-3235`), and its files are closed in `Team::~Team` (`team.cpp:519-526`),
+  later. Not run.
+- That a `select()` or `poll()` already waiting on a descriptor when the driver stops ends
+  only at its timeout (`gpu_module.h`, `file_owner_detach`): by design, never seen.
 - That the reset domain's single-threaded workqueue and the scheduler's ordered queues
   behave under the layer as Linux's do with a reset in progress (`workqueue.c` follows
   Linux's semantics, M1 §3.16.3; not run with a reset).
 - How RADV behaves at a count limit (§3.6).
+
+## 7. As built (2026-12-14)
+
+Built on the build VM (hrev60072+2416), not yet run on the card. Each commit says how it was
+tested.
+
+- **The gpu module** (RenkuOS dev tree, 6012e8cf, 5fcf245a): descriptors of its own kind
+  (`file_*`), `client_team_alive`, the module kept loaded; its test driver and probe test
+  basics, reservations, select, teams (fork, close-on-fork, `SCM_RIGHTS`, a killed child)
+  and detach.
+- **The layer's descriptors** (driver tree, 965cda3): `fd.c` and `files.cpp`, as §3.3 says.
+  - `fd_install` gives a program only a file made as a sync file or a syncobj file on the
+    anonymous mount (`vfs.c`, `renku_file_installable`); any other is refused with a warning.
+  - The driver detaches the owner before it unbinds the card, then runs the puts that wait.
+  - `ETIME` and `ENODATA` added to the error map: RADV tells a guilty submission by them
+    (`radv_amdgpu_cs.c:1879-1887`), and they reached programs as a bare `B_ERROR`.
+  - Host test `test_fd` (199 checks) and nine planted bugs, all caught.
+- **The node** (driver tree, c93d16c):
+  - §3.4's flush, with a host check and two planted bugs.
+  - §3.5's PRIME refusal.
+  - §3.6's counts, with two changes from the plan, below.
+- **The probe** `check-submit` (libdrm tree, 52c05f0), as §5 says. The light parts run by
+  default; the bad jobs only with `--hangs`, and the kill only with `--kill`.
+
+**Changes from §3.6 and §5, found while building:**
+
+- *A count can't trust the op it reads.* The ops of `CTX`, `BO_LIST`, `SYNCOBJ_FD_TO_HANDLE`
+  and `FENCE_TO_HANDLE` are in the program's memory, and `drm_ioctl` copies them after the
+  node could read them (`drm_ioctl.c:834-932`). So a program could pass the node "query" and
+  `drm_ioctl` "alloc". Instead:
+  - the node tells the commands apart by number alone, as `drm_ioctl` dispatches them;
+  - a command reserves what it can add, before it runs;
+  - after it runs, `SYNCOBJ_CREATE` and `DESTROY` settle by one, and the others by counting
+    the client's own table (`syncobj_xa`, `ctx_handles`, `bo_list_handles`);
+  - a per-client lock keeps these commands of one client from running together, so the
+    counts and the tables agree. None of them waits on the GPU.
+- *Buffer lists are also counted by their entries.* A list may name one buffer many times
+  (`amdgpu_bo_list.c:60-110` doesn't check), up to 128K entries (`:39`, `:169`). So 4096 lists
+  could hold half a billion entries. A team's lists together may hold as many entries as
+  Linux allows in one list. A command is let in while the team is under that, so a team
+  holds at most twice it. Neither RADV nor radeonsi uses the buffer-list ioctl; both pass
+  buffers in the CS (`radv_amdgpu_cs.c:1849-1857`, `amdgpu_cs.cpp:1323`).
+- *Where the counts are tested.* They are RenkuOS-side code (`driver/node.cpp`), so the host
+  can't run them. The card probe fills each one to its limit and back, in a child process.
+- *Not done in the probe:* an illegal GFX opcode. No pinned source names an opcode that the
+  CP rejects.
+- *Descriptors a program holds are counted only by RenkuOS's table.* A sync object exported
+  as a descriptor, with its handle destroyed, stays alive without a count. That is bounded by
+  the team's descriptor limit (256 by default, at most 8192, `vfs.h:27-28`).
+
