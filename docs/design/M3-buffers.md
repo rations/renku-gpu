@@ -1,0 +1,211 @@
+# M3. Buffers and GPU virtual memory: design and threats
+
+Plan step B (ARCHITECTURE §10.2, M3): programs allocate buffers on the card, map them for the
+CPU and bind them into their GPU address space, through libdrm_amdgpu, as RADV does on Linux.
+This note comes before the code (AGENTS.md §9, R9 C15).
+
+Sources: `linux-7.3` and `renkuos-source` (the M0 tree, `c661e7e8`) at their pins
+(SOURCES.md). Line numbers are theirs.
+
+## 0. In short
+
+- **A render node, `/dev/gpu/amdgpu/<n>`** (M0 §4), on amdgpu's DRM render minor. Any program
+  may open it; DRM itself lets a render client reach only the ioctls marked
+  `DRM_RENDER_ALLOW`, and never mode setting or master rights.
+- **amdgpu's buffer ioctls unchanged:** `GEM_CREATE`, `GEM_MMAP`, `GEM_VA`, `GEM_WAIT_IDLE`,
+  `GEM_METADATA`, `GEM_OP`, `INFO`, `GEM_CLOSE`. Their checks are Linux's.
+- **CPU mappings are pinned while mapped** (the person's choice, 2026-12-13: "pin now,
+  Linux-like later"). A mapped buffer stays where it is until it is unmapped. Each team, and
+  all render clients together, have a limit on pinned memory, so no program can take the
+  memory the desktop needs.
+- **A buffer in several physical pieces maps as one range:** VRAM as write-combined runs
+  inside amdgpu's own write-combined aperture, system memory as cached pages, each page
+  checked to be one the layer allocated.
+- **The Linux-like version** (mappings that follow a moving buffer) is a later RenkuOS VM
+  pull request, behind the same driver interface (§3.6).
+
+## 1. What Linux does
+
+- **Render nodes.** amdgpu sets `DRIVER_RENDER` (`amdgpu_drv.c:3122`), so DRM allocates a
+  render minor (`drm_drv.c:777`). Opening it makes a render client: no master
+  (`drm_file.c:339-340`, primary clients only). `drm_ioctl_permit` exempts render clients from
+  `DRM_AUTH` (`drm_ioctl.c:618`) and refuses them every ioctl without `DRM_RENDER_ALLOW`
+  (`:628-629`). amdgpu's buffer, context and submission ioctls all carry it
+  (`amdgpu_drv.c:3094-3115`); `AMDGPU_SCHED` is master only (`:3097`).
+- **Buffers.** `GEM_CREATE` always asks for cleared VRAM (`amdgpu_gem.c:454-455`); the clear
+  needs SDMA's buffer functions and fails with `-EINVAL` without them
+  (`amdgpu_ttm.c:2633-2647`), so creation fails rather than handing out old VRAM. System
+  pages for a program's buffer are allocated zeroed (`ttm_tt.c:82`, `ttm_pool.c:799-800`) and
+  cleared when given back to the pool (`ttm_pool.c:329-335`).
+- **CPU mappings.** `GEM_MMAP` returns a fake offset; `mmap` on it goes through
+  `drm_gem_mmap`, which checks the file may map that object (`drm_gem.c:1307`), then TTM's
+  fault handler inserts each page on first touch. It may drop the memory-map lock, wait for
+  the GPU and retry (`ttm_bo_vm.c:44-71`, `:119-150`). When TTM moves a buffer it removes
+  every program mapping of it (`ttm_bo_unmap_virtual`, `ttm_bo.c:1308`), and the next touch
+  faults the new place in. Nothing is pinned by a mapping.
+- **GPU virtual memory.** Each open file has its own GPU VM (`amdgpu_driver_open_kms`);
+  `GEM_VA` maps a buffer into it. The kernel validates every address and size there.
+- **Usage.** `AMDGPU_INFO_VRAM_USAGE`, `VIS_VRAM_USAGE`, `GTT_USAGE` (`amdgpu_kms.c:804-811`)
+  report what is in use; M3's gate checks it returns to where it started after a killed
+  client.
+
+## 2. RenkuOS's side
+
+- **A cache may handle its own faults** (`vm.cpp:4175-4182`), but it is called with the
+  address space and cache locked and cannot ask for a retry; the VM retries only for its own
+  page reads (`:3941-3951`). TTM's wait-and-retry has no counterpart. Hence the pin (§3.3)
+  and the later VM change (§3.6).
+- **Scattered pages:** `vm_map_physical_memory_vecs` maps a list of physical runs as one
+  area, but refuses a memory type (`vm.cpp:2101-2102`) and maps with the area's default
+  (`:2168-2169`), which is write-back: right for RAM pages, wrong for VRAM.
+- **Memory types cost MTRRs:** every typed physical mapping registers a range
+  (`arch/x86/arch_vm.cpp:835-840`), and running out of MTRRs panics (`:515-543`). A range of
+  the same type as one it overlaps adds nothing: overlapping ranges of one type are allowed
+  (`:570-574`) and the MTRRs are computed over their union (`:332-360`). amdgpu maps its whole
+  CPU-visible VRAM write-combined itself (`amdgpu_ttm.c:2164`, through the layer's
+  `ioremap_wc`), so a write-combined run inside that aperture costs no MTRR.
+- **One range out of several areas:** `vm_reserve_address_range` (`vm.cpp:1556`) reserves a
+  range in a team; an area created at an exact address inside it takes that part of the
+  reservation (`VMUserAddressSpace.cpp:491-556`, `:571-573`).
+- **On this card** (boot log, plan phase 5): 16304M of VRAM, BAR 16384M, so all of VRAM is
+  CPU-visible; 16346M of GTT. Cards with a small BAR have little visible VRAM, which the
+  limits must allow for (§3.4).
+
+## 3. The design
+
+### 3.1 The render node
+
+- Published by the driver once amdgpu is bound, beside the display node:
+  `/dev/gpu/amdgpu/<n>`, `n` counting the bound cards from 0 (M0 §4; radeon_hd's form,
+  `driver.cpp:913`). libdrm's port already looks for it there (libdrm dev tree d06cee8).
+- **open:** a gpu module client bound to the opening team (M0 §5), then a layer file on the
+  card's render minor (`ddev->render`), opened as the display node opens the primary one
+  (M2 §3.1): `drm_open` makes it a render client.
+- **ioctl:** `GPU_GET_DEVICE_INFO` (kind render, interface DRM); the map and unmap ops
+  (§3.3); type `'d'` translated to Linux's encoding (M2 §3.5), then `drm_ioctl`, whose
+  `drm_ioctl_permit` decides what a render client may call. No accelerant signature.
+- **read, select:** as the display node (DRM events; render clients get none today).
+- **close, free:** as the display node: mappings first, then `drm_release`, which frees the
+  client's buffers, GPU VM and contexts.
+
+### 3.2 What a render client reaches
+
+Everything amdgpu and DRM mark `DRM_RENDER_ALLOW`, with their own checks. In this step only
+the buffer ioctls are exercised; contexts and submission are step C (M4) and get their own
+note before they are relied on. Closed here (§3.5): user pointers, buffer sharing by
+descriptor, user-mode queues.
+
+### 3.3 Mapping a buffer
+
+`GPU_DRM_MAP {offset, size}` and `GPU_DRM_UNMAP {address}`, as on the display node (M2 §3.3),
+with these changes:
+
+1. **Who may map:** the display node's master, as before, and any render client, within the
+   limits of §3.4. A non-master client of the display node still may not (it isn't
+   authenticated, and pins only through a render node, where the limits apply).
+2. **Pin:** `amdgpu_bo_pin(bo, domain)` with the domain the buffer is in now (VRAM or GTT),
+   so pinning moves nothing that need not move; a VRAM buffer not yet CPU-visible is moved
+   into visible VRAM by the pin itself (`amdgpu_object.c:980-981`).
+   Doorbell and MMIO_REMAP buffers are refused, as now (their pages are register BARs).
+3. **Faults:** every page through the vma's fault handler, as now; the layer records each
+   page's frame and memory type.
+4. **The pages** may now be several runs:
+   - **VRAM:** every run must lie inside the CPU-visible aperture (the driver's `range_ok`,
+     as now) and be write-combined. Mapped as one write-combined area per run, at exact
+     addresses inside one reserved range, so the program sees one contiguous range. No run
+     adds an MTRR (§2).
+   - **System memory:** every page must be one the layer's page allocator handed out
+     (`page.c`, its by-physical table) and be mapped write-back, the type of RAM
+     (M0 §6.5). Mapped as one area over the list of runs (`vm_map_physical_memory_vecs`).
+     Each block counts its team mappings, like its vmaps, and `__free_pages` refuses a block
+     still mapped (a leak and a warning, never a page freed under a mapping). With
+     `X86_PAT` off (M1 §3.4) amdgpu makes GTT buffers cached
+     (`amdgpu_bo_support_uswc`, `amdgpu_object.c:585-605`), so write-back is also what
+     amdgpu asks for.
+   - **Mixed or anything else:** refused.
+5. **The gpu module** gets `map_physical_runs(client, runs, count, memoryType, protection,
+   &address, &mapping)`: the same rules as `map_physical` (M0 §6.5): into the client's own
+   team, `B_KERNEL_AREA`, `B_SHARED_AREA`, never cloneable or executable, at a random
+   address; write-back runs as one area, write-combined runs as one area each in a reserved
+   range. One mapping record holds all its areas; `unmap`, close and free delete them all,
+   each only if the team still has it (M0 §6.3). If the team unreserves or fills the
+   reserved range while it is being mapped (it can do so only to itself), the map fails and
+   every area made so far is deleted.
+6. **Order at unmap, close and free:** the areas, then the pin, then the reference, as now:
+   no page is mapped after its buffer can move or be freed. A system page leaves the
+   buffer only after its areas are gone, so TTM's pool reusing it later is safe (this
+   replaces M0 §6.1's rule for pages mapped through a device cache).
+
+### 3.4 Limits on pinned memory
+
+A pinned buffer can't be evicted, so pinning is the one new way for a program to hold memory
+others need. Choices of this design, recorded with the pull request:
+
+- **A reserve for the display:** render clients together may keep pinned at most the
+  visible VRAM less a reserve of one eighth of it, at least 256 MiB, at most half; and the
+  GTT less one eighth of it. Checked against amdgpu's own counts (`visible_pin_size`,
+  `gart_pin_size`, kept by `amdgpu_bo_pin`), under one lock, so two pins can't both pass on
+  the same room.
+- **Per team:** at most half of what render clients may pin together, counted over all the
+  team's descriptors, so one program can't take it all by opening many.
+- **Per client:** M0's mapping limits (count and bytes), set from the card's sizes.
+- Past a limit the map fails with `B_NO_MEMORY`; nothing is pinned.
+- The display node's master (app_server) is exempt, as now: it pins only what it shows.
+
+### 3.5 What stays closed
+
+- **User pointers** (`GEM_USERPTR`): `DRM_AMDGPU_USERPTR` is off, as in Linux's build
+  (`port-config.tsv`); amdgpu refuses them.
+- **Buffer sharing by descriptor** (PRIME, sync files): the layer has no descriptors for
+  DRM (M2 §3.4). Sharing between programs comes with Decision 8b's descriptor passing.
+- **User-mode queues** (`AMDGPU_USERQ*`): they need doorbell pages mapped into the program,
+  which the node refuses (§3.3, step 2). Whether amdgpu enables them on this card at all is
+  not checked (§6).
+- **KFD** (`HSA_AMD`) is off.
+
+### 3.6 Later: mappings that follow the buffer
+
+The same `GPU_DRM_MAP` interface, with the RenkuOS side replaced: a VM cache whose fault
+handler may drop the locks, wait for the buffer and restart the fault, and a way to remove an
+area's pages without deleting the area, so `unmap_mapping_range` can do what Linux's does.
+Then nothing is pinned by a mapping and §3.4's limits go. A RenkuOS/Source pull request to
+the VM, designed in its own note.
+
+## 4. Threats and answers (R9 §6.3)
+
+| R9 | Here |
+|---|---|
+| T1 | ioctl arguments through `drm_ioctl`'s copies over the layer's checked `copy_*_user`; the map ops copied whole by the gpu module; a run list built in the kernel, never taken from the program |
+| T4 | No register BAR: doorbell and MMIO_REMAP refused; VRAM pages must lie in the visible aperture; system pages must be the layer's own allocations; anything else refused |
+| T5 | VRAM cleared at creation or creation fails (`amdgpu_gem.c:454-455`, `amdgpu_ttm.c:2633-2647`); system pages zeroed (`ttm_tt.c:82`, `ttm_pool.c:329-335`, `:799-800`) and the layer's blocks are cleared when created |
+| T6 | A client maps only what `drm_vma_node_is_allowed` lets its file map (`drm_gem.c:1307`): its own objects; no flink on render nodes (`DRM_AUTH` without `DRM_RENDER_ALLOW`) |
+| T7 | Pinned and referenced while mapped; areas deleted before unpin; system blocks count team mappings and are never freed while mapped; `B_SHARED_AREA`, so a fork's copy faults instead of reaching the pages |
+| T10 | §3.4: a reserve for the display, per-team and per-client limits; amdgpu's own placement limits stay |
+| T11 | close and free delete the mappings, then `drm_release` frees the client's objects and GPU VM; a killed probe's usage returns to its start (the gate) |
+| T14 | Every refusal from DRM, amdgpu and TTM returned to the program |
+| S5 | Each hook checks the caller's team; mappings only into the client's own team |
+
+## 5. Tests (host, lighter)
+
+`tests/host/test_drmnode.c` and the gpu module's tests:
+- a VRAM buffer in several runs maps as one range, in order, and unmaps all of it;
+- a system-memory buffer maps write-back; a page not from the layer's allocator, a mixed
+  buffer, a run outside the aperture, a write-combined system page: each refused and
+  undone;
+- past each limit (reserve, team, client) the map fails and nothing stays pinned;
+- `__free_pages` on a block with a team mapping warns and keeps it;
+- the gpu module: a reserved range the team takes away mid-map leaves no area behind.
+
+On the card, the gate (ARCHITECTURE §10.2): a libdrm_amdgpu probe allocates VRAM and GTT,
+maps, writes, reads back, binds a GPU address; killed, the usage queries return to where they
+started. Run three times.
+
+## 6. Not verified
+
+- Whether amdgpu turns on user-mode queues for GFX 12 here, and what `AMDGPU_USERQ` does
+  when their doorbells can't be mapped.
+- How RADV behaves when a map fails at a limit (it should report out of memory).
+- The cost of `set_mtrrs` on every write-combined run's mapping and unmapping (M0 §6.5);
+  measured on the card.
+- That every VRAM run's memory-type range merges with amdgpu's aperture range on this
+  machine (read, not run).

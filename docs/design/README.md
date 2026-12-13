@@ -11,5 +11,7 @@ is tested, and what is not verified. Facts are cited as in the research notes
   RX 9060 XT.
 - [M2](M2-display-node.md): the display node, the RenkuOS libdrm, the KMS accelerant, and
   the kernel console following the screen.
+- [M3](M3-buffers.md): buffers and GPU virtual memory: the render node, CPU mappings
+  pinned while mapped, and the limits on pinned memory.
 - [GPU temperatures](gpu-temperatures.md): amdgpu's sensors as read-only
   `/dev/power/amdgpu_thermal` nodes for ActivityMonitor.
