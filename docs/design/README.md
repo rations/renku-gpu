@@ -13,5 +13,7 @@ is tested, and what is not verified. Facts are cited as in the research notes
   the kernel console following the screen.
 - [M3](M3-buffers.md): buffers and GPU virtual memory: the render node, CPU mappings
   pinned while mapped, and the limits on pinned memory.
+- [M4](M4-submission.md): submission, sync objects and recovery: descriptors for GPU
+  objects from the gpu module, a dead program's queue, counts on kernel objects.
 - [GPU temperatures](gpu-temperatures.md): amdgpu's sensors as read-only
   `/dev/power/amdgpu_thermal` nodes for ActivityMonitor.
