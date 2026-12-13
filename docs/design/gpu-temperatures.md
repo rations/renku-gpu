@@ -85,7 +85,8 @@ dev tree.
   - the values are compared with amdgpu's own readings under Linux on the same card
     (`/sys/class/drm/card*/device/hwmon/hwmon*/temp*_input`, no root; M1 note 11);
   - `cat` of each node;
-  - `B_GET_DEVICE_NAME` with a kernel address and a too-short buffer, both refused.
+  - `B_GET_DEVICE_NAME` with a kernel address and with length 0, both refused; a short
+    buffer gets the name cut short.
 
 ## 6. Not verified
 
