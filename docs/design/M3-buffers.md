@@ -212,7 +212,7 @@ started. Run three times.
 
 ## 7. As built, 2026-12-13
 
-Built on the VM for hrev60072+2416; not yet run on the card.
+Built on the VM for hrev60072+2416; run on the card the same day (§8).
 
 **Where:**
 - RenkuOS tree: "gpu: map memory in several physical pieces as one range"
@@ -247,3 +247,59 @@ the team's budget, as the layer passes it to the pin. Not tested:
   unreserving during a map.
 
 The suite: 30 tests, 0 failed. Planted bugs: every drmnode and team-map row caught.
+
+## 8. On the card, 2026-12-13
+
+**What ran:** an RX 9060 XT (1002:7590) on hrev60072+2416, the driver (c51a323) and the gpu
+module installed as non-packaged files with `install-driver.sh` hold, update and reboot. The
+desktop came back through amdgpu (seen by the person at the machine). The log names the
+render node: "started, display node graphics/amdgpu_2d0000, render node gpu/amdgpu/0".
+
+**The gpu module's probe** (`gpu_m0probe`, with `gpu_m0test` installed for the run, then
+removed):
+- *First run:* 86 passed, 3 failed. All three compared module-wide counts with 0, and amdgpu
+  shares the module. Read directly: 12 firmware files, which is amdgpu's 11 with MES's
+  loaded twice, once per pipe (`mes_v12_0.c:2130-2131`; the log says "Last message repeated
+  1 time"); and 1 mapping, app_server's framebuffer.
+- *The probe was fixed* to compare with the count at its start, as its other checks do.
+- *Second run:* 89 of 89, the scattered-pages checks among them.
+
+**The gate** (`check-buffers`, libdrm tree):
+- *First runs:* `amdgpu_device_initialize` failed. The RenkuOS libdrm read devfs's answer to
+  `B_GET_PATH_FOR_DEVICE` (the path's length) as a failure, so libdrm_amdgpu took the
+  render node for a primary node and asked for `DRM_IOCTL_GET_CLIENT`, which a render node
+  refuses. Fixed in libdrm (f1d07b9).
+- *Then:* 25 of 25, three times:
+  - VRAM and GTT buffers were allocated, mapped, written, read back, unmapped, mapped again
+    and bound at GPU addresses;
+  - the refusals held: no CPU access, `-EPERM`; another descriptor's handle, `-ENOENT`; its
+    offset, `EACCES`; another team's offset, `EACCES`;
+  - after the kill, VRAM, visible VRAM and GTT usage were back to where they started within
+    3 ms.
+- *A fourth run* timed the write and the read apart:
+
+  | Heap | 16 MiB written | 16 MiB read |
+  |---|---|---|
+  | VRAM | 9 ms | 3.9 s |
+  | GTT | 10 ms | 4 ms |
+
+  So VRAM is mapped write-combined and the memory-type range merged with the aperture's
+  (§6), and GTT is cached.
+
+**The syslog:** only "client … freed" lines from the runs; no panic or fault.
+
+**Load and temperatures:** no command reached the GPU. Edge, junction and memory read
+32/33/52 °C before and 32/34/53 °C after.
+
+**Seen by:** the agent, over ssh. The person saw the desktop come back.
+
+**Not tested on the card:**
+- the limits, which would need about 14 GiB pinned to reach;
+- a map at a limit, and RADV's answer to it (§6);
+- `set_mtrrs`'s cost on each map.
+
+**Left over:**
+- libdrm looks for `amdgpu.ids` in `/boot/system/non-packaged/data/libdrm/` and doesn't find
+  it, so the marketing name is unknown. That is for the RenkuOSPorts recipe.
+- The accelerant's copy of libdrm on the machine still has the old path test. It doesn't
+  use that path, and the next driver update replaces it.
