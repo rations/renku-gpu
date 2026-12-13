@@ -48,16 +48,20 @@ published by the driver (M1 §4.5) once amdgpu is bound.
 
 | Hook | Does |
 |---|---|
-| open | a layer file on the DRM primary minor, then `fops->open` (`drm_open`); records the opening team |
-| control | `B_GET_ACCELERANT_SIGNATURE`: the accelerant's name, at most `length` bytes, with `user_strlcpy`. The node's own ops (§3.3). Any other op: `fops->unlocked_ioctl(file, op, buffer)` |
+| open | a gpu module client (bound to the opening team); a layer file on the DRM primary minor, opened as Linux's `do_dentry_open` opens one (`fs/open.c:985-1035`): `chrdev_open`, then `drm_stub_open`, then `drm_open` |
+| control | `B_GET_ACCELERANT_SIGNATURE`: the accelerant's name, the whole buffer checked with `IS_USER_ADDRESS`, then `user_strlcpy`. The node's own ops (§3.3). An op of type `'d'`: `fops->unlocked_ioctl(file, op, buffer)`. Any other: `B_DEV_INVALID_IOCTL` (`drm_ioctl` looks only at the number, `drm_ioctl.c:841-864`, so no other op may reach it) |
 | read | `fops->read` (`drm_read`): vblank and flip events |
-| select, deselect | `fops->poll`, with a wait entry whose wake calls `notify_select_event` |
-| close | `fops->flush` (`amdgpu_flush`) |
-| free | the cookie's mappings deleted, then the file's last `fput`: `fops->release` |
+| select, deselect | `B_SELECT_READ` only (any other is left unselected, `fs/fd.cpp:635-641`). `fops->poll` with a wait entry on the file's queue; a wake-up, which comes in the vblank interrupt, queues a work item, which polls again and, if readable, notifies the select pool in process context |
+| close | every mapping (§3.3), then `fops->flush` (`amdgpu_flush`), then the client takes no more calls |
+| free | mappings made by calls still running at close, the wait entry, then the file's last `fput`: `drm_release` |
 
-Every hook but `free` first checks that the caller's team is the one that opened the
-descriptor; another team gets `B_NOT_ALLOWED` (R9 S5). A forked child holding the descriptor
-can only close it.
+Every hook but close, free and deselect first checks that the caller is the team that opened
+the descriptor: the gpu module's `client_check`, by team id and serial number, so a later
+team with a reused id fails too (M0's `gpu.cpp`, `client_check`). Another team gets `B_NOT_ALLOWED`
+(R9 S5). A forked child holding the descriptor can only close it.
+
+Code: `driver/node.cpp` (RenkuOS side), `layer/src/linux/drmnode.c` (Linux side),
+`driver/node_amdgpu.c` (amdgpu's part of a mapping).
 
 ### 3.2 Who is master
 
@@ -69,33 +73,65 @@ no one else can take master later.
 ### 3.3 Mapping a buffer
 
 `RENKU_DRM_MAP {offset, size} -> address` and `RENKU_DRM_UNMAP {address}`, ops of the node
-(above `B_DEVICE_OP_CODES_END`, outside DRM's `'d'` range), argument copied in and out
-exactly with the gpu module.
+(`B_DEVICE_OP_CODES_END + 1` and `+ 2`, outside DRM's `'d'` type, `driver/renku_drm.h`), each
+argument copied in and out whole with the gpu module.
+
+**Only the DRM master maps.** A mapped buffer is pinned (below), and a pinned buffer can't be
+evicted, so another opener could otherwise hold all of the visible VRAM. Linux pins nothing
+at mmap, so it needs no such rule.
 
 1. A layer `vm_area_struct` for `[offset, offset + size)` in pages, shared and writable, is
    passed to `fops->mmap` (`drm_gem_mmap`): DRM looks up the offset, checks the file may map
    it, takes a reference on the object, and amdgpu sets its fault handler. Every refusal
-   there is returned to the program.
-2. A first fault on each page moves the buffer where the CPU can reach it (amdgpu's own
-   handler).
-3. The buffer is reserved, **pinned** (`ttm_bo_pin`) and checked to be still CPU-visible,
-   then unreserved. Pinned, it can't move while mapped.
-4. The fault handler is run again for every page; the layer's `vmf_insert_pfn_prot` records
-   each page's physical address and caching instead of writing page tables.
-5. The pages are mapped into the caller's team with `vm_map_physical_memory_vecs`:
-   `B_KERNEL_AREA` (the team can't clone, delete, reprotect or resize it: `vm.cpp:2517`,
-   `:2545`, `:2850`, `:3200`, `:4706`, `:6133`), `B_SHARED_AREA` (a fork gives the child a copy that faults),
-   write-combined for VRAM. Never `B_CLONEABLE_AREA`.
+   there is returned to the program. At most 1 GiB.
+2. amdgpu's part (`node_amdgpu.c`) checks that the vma is one amdgpu's mmap made (TTM's
+   `vm_ops`), that the caller is master, and that the buffer is a VRAM buffer the CPU may
+   access: doorbell and MMIO_REMAP buffers are refused, as their pages are register BARs
+   (`amdgpu_ttm.c:699-702`). It pins with `amdgpu_bo_pin(bo, VRAM)`, which keeps amdgpu's
+   count of pinned memory (`amdgpu_object.c:934-1004`; a bare `ttm_bo_pin` interleaved with
+   the display's pins would leave it wrong) and places a buffer not yet pinned in
+   CPU-visible VRAM (`:972-974`).
+3. The fault handler runs for every page, without retry; the layer's `vmf_insert_pfn_prot`
+   records each page's frame and memory type instead of writing page tables. A wait cut
+   short by a signal records nothing and fails the call with `EINTR`.
+4. The pages must be **one contiguous run, write-combined, inside the CPU-visible VRAM
+   aperture** (`amdgpu_ttm_io_mem_pfn`, `:704`). RenkuOS can't map scattered pages with a
+   memory type: `vm_map_physical_memory_vecs` refuses one (`vm.cpp:2101-2102`) and maps
+   with the area's default. Dumb buffers are contiguous (`AMDGPU_GEM_CREATE_VRAM_CONTIGUOUS`,
+   `amdgpu_gem.c:1302-1304`). RAM pages and scattered buffers wait for M3.
+5. The gpu module's `map_physical` maps the run into the caller's team
+   (`gpu.cpp`, `map_physical`): `B_KERNEL_AREA` (the team can't clone, delete, reprotect or
+   resize it: `vm.cpp:2517`, `:2545`, `:2850`, `:3200`, `:4706`, `:6133`), `B_SHARED_AREA`
+   (a fork gives the child a copy that faults), at a random address, write-combined. Never
+   `B_CLONEABLE_AREA`. Write-combined is the type amdgpu maps the aperture with itself
+   (`ioremap_wc`, `amdgpu_ttm.c:2164`); x86 accepts an overlapping range of the same type
+   (`arch_vm.cpp:570-573`) and, with `KDEBUG`, panics on a conflicting one (`:592`).
 
-The mapping is unmapped, unpinned and its reference dropped at `RENKU_DRM_UNMAP`, at the
-descriptor's free, and when its team dies (the layer's team listener). The area goes first,
-then the pin, then the reference, so no page is mapped after its buffer can move or be
-freed.
+The mapping ends at `RENKU_DRM_UNMAP`, at close and at free: the area first (the gpu
+module's `unmap`), then the pin, then the reference (the vma's close), so no page is mapped
+after its buffer can move or be freed.
+
+**When RenkuOS deletes the areas itself** (read 2026-12-13):
+- *Team death.* `team_delete_team` sends `TEAM_REMOVED` once the team has no threads
+  (`team.cpp:3410`, `:3456`), then `RemoveAndPut` deletes every area of the team, kernel
+  areas included (`:3468`; `VMAddressSpace.cpp:153-161`; `vm_delete_areas`,
+  `vm.cpp:3515-3541`, has no filter). The descriptors are closed later still, when the
+  `Team` object goes (`vfs_put_io_context`, `team.cpp:526`), and the node then unpins.
+- *exec.* `vm_delete_areas` deletes every area (`team.cpp:2044`) while the descriptor stays
+  open, then `TEAM_EXEC` is sent (`:2092`), before the new image runs.
+
+The gpu module deletes a mapping's area only if the team still has it, by id, team, address
+and size (`gpu.cpp`, `mapping_is_in_team`, `delete_mapping`; `vm_delete_area` acts only on
+an area of the named team, `VMAddressSpaceLocking.cpp:273-291`). At its limit it forgets
+mappings whose area is gone (`check_limits`), so before each map the node drops its own
+records of those first, with their pins. After an exec, a buffer stays pinned until the
+next map or the descriptor's close; the client's limit (256 mappings) bounds that.
 
 **`unmap_mapping_range`** (M1 §3.14's correction): a mapped buffer is pinned and referenced,
-so TTM can't move or free it, and the call should never find one of these mappings. If it
-does, the mapping is deleted at once and a warning logged: the program then faults, which
-is safe; a mapping onto memory that changed owner is not.
+so TTM can't move or free it, and its memory can't change owner while the area exists. A
+call over a mapped range is logged with a warning and the area stays: it means a path this
+note doesn't expect (amdgpu's reset and unplug, `amdgpu_device.c:4247`, `:5788`, are the
+known callers; the node holds the driver loaded, so unplug can't come while it is open).
 
 **Linux differs:** its mapping follows the buffer (refaulted after a move) and survives the
 descriptor's close. Here a mapped buffer stays put, and closing the descriptor ends its
@@ -115,12 +151,12 @@ mappings, as Vulkan makes, need the fault-driven design: M3.
 | R9 | Here |
 |---|---|
 | T1 | `drm_ioctl`'s copies unchanged, over the layer's checked `copy_*_user`; the node's own ops copied exactly with the gpu module |
-| T4 | No register BAR mapped: §3.3 maps only buffer pages DRM's offset lookup gives, after the file check |
-| T5 | amdgpu clears a dumb buffer at creation only while SDMA's buffer functions are on (`amdgpu_gem.c:1308-1314`, `amdgpu_object.c:721-735`); otherwise the buffer keeps what VRAM held. So the node refuses `DRM_IOCTL_MODE_CREATE_DUMB` while `adev->mman.buffer_funcs_enabled` is false: no uncleared VRAM reaches a program. Other buffer creation (M3) gets its own answer |
+| T4 | No register BAR mapped: §3.3 maps only a VRAM buffer's pages that DRM's offset lookup gives, after the file check; doorbell and MMIO_REMAP buffers are refused, and every page must lie in the CPU-visible VRAM aperture |
+| T5 | amdgpu clears a dumb buffer at creation only while SDMA's buffer functions are on (`amdgpu_gem.c:1308-1314`, `amdgpu_object.c:721-735`); otherwise the buffer keeps what VRAM held. So amdgpu, with the port's patch 0003, refuses `DRM_IOCTL_MODE_CREATE_DUMB` while `adev->mman.buffer_funcs_enabled` is false: no uncleared VRAM reaches a program. Other buffer creation (M3) gets its own answer |
 | T6 | Mapping only through `drm_vma_node_is_allowed`; no flink is used by the accelerant, and GEM flink stays Linux's (`DRM_AUTH`) |
-| T7 | §3.3: pinned and referenced while mapped; `B_SHARED_AREA` against fork; areas deleted before unpin |
+| T7 | §3.3: pinned and referenced while mapped; `B_SHARED_AREA` against fork; areas deleted before unpin; only the master maps, so no other opener can pin VRAM |
 | T8 | First opener is master (S2); `GETFB` handles only for master (Linux's check kept) |
-| T11 | The free hook deletes the mappings and runs `drm_release`, which frees the client's objects; a team's death closes its descriptors |
+| T11 | The free hook deletes the mappings and runs `drm_release`, which frees the client's objects; the team listener ends a dying or exec'ing team's mappings first (§3.3) |
 | T12 | DRM's EDID and DisplayPort checks unchanged |
 | T14 | Every refusal in `drm_gem_mmap`, amdgpu's mmap and fault handlers is returned |
 | T15 | R9 §9: frames measured, depth not; the machine session may use a `DEBUG_KERNEL_STACKS` kernel |
@@ -128,18 +164,31 @@ mappings, as Vulkan makes, need the fault-driven design: M3.
 
 ## 5. Tests (host, R9 C11, lighter)
 
-- an ioctl with a bad pointer (NULL, a kernel address) and with a size beyond the buffer:
-  `-EFAULT`, nothing written;
-- a descriptor used from another team: refused; its free still cleans up;
-- a mapping of an offset the file holds no handle for: refused;
-- a team's death or the descriptor's free: every mapping deleted, every pin dropped;
-- `CREATE_DUMB` while the buffer functions are off: refused;
-- **planted:** the team check removed, the file check bypassed, the unpin before the area
-  deletion, the dumb-buffer refusal removed; each must be caught.
+`tests/host/test_drmnode.c`, over a fake DRM file and fake driver ops (87 checks,
+2026-12-13):
+- a contiguous write-combined buffer maps, in the order mmap, pin, faults; its unmap
+  releases the pin, then the reference, then the file;
+- every refusal is returned and undone, with no buffer left: sizes of 0, not whole pages or
+  over 1 GiB, an unaligned or wrapping offset, the file's mmap refusing, the pin refusing, a
+  fault failing, a wait cut short, scattered pages, RAM pages, a range the driver refuses;
+- a command not of type `'d'` never reaches the file's ioctl;
+- `unmap_mapping_range` warns over a mapped buffer only.
+
+**Planted, each caught** (`tests/host/mutations.tsv`): the driver's range refusal ignored,
+scattered pages accepted, the reference dropped before the unpin, other commands passed to
+`drm_ioctl`, RAM pages mapped, the pin kept after a failure.
+
+**Not tested on the host:** the RenkuOS side (`driver/node.cpp`): the team check, the area
+deleted before the unpin, the sweep after exec, select; and amdgpu's part
+(`node_amdgpu.c`): the master check, the VRAM and aperture checks. They need RenkuOS and
+the card, at the machine session (plan phase 5). `CREATE_DUMB` while the buffer functions
+are off is refused inside amdgpu (patch 0003), also untested until then.
 
 ## 6. Not verified
 
-- That RenkuOS deletes a dying team's areas before its descriptors' free hooks run, or the
-  other way round. The order of §3.3's teardown must hold either way.
 - That the `B_SHARED_AREA` fork copy faults (read, not run).
-- That `vm_map_physical_memory_vecs` gives write-combining for a whole VRAM range.
+- That `map_physical` of a VRAM range, write-combined, is accepted beside the layer's
+  write-combined mapping of the aperture and the boot console's (read, `arch_vm.cpp:556-598`;
+  not run).
+- That amdgpu's dumb buffers come out contiguous and CPU-visible after `amdgpu_bo_pin` on
+  this card (read, not run).
