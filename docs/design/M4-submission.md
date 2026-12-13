@@ -473,5 +473,5 @@ another then refused; sync objects stopped at 65536. Temperature after the run 3
 module probe, run once with `gpu_m0test` loaded for it and removed after: 114 passed,
 0 failed. The syslog shows only the probe's own refused firmware cases and the clients
 freed. Run by the agent over ssh. app_server's log shows the accelerant on amdgpu; the
-person reported the reboot, not yet what the screen showed.
+person saw the desktop.
 
