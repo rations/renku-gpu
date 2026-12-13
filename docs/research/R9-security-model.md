@@ -644,7 +644,16 @@ items apply, and how each was met or tested.
 - Whether "direct" firmware loading works on GFX12 at all, and whether anything verifies it.
   The design never uses it.
 - Which of NVIDIA's 265 privileged control calls NVK, NVKMS or the display path need (S1).
-- The stack depth of amdgpu's display code (T15).
+- The stack depth of amdgpu's display code (T15). *Measured 2026-12-13, frames only:* every
+  ported file built with RenkuOS's compiler and jam's flags plus `-fstack-usage` (the build
+  VM, hrev60072+2416). The largest frame is 1,488 bytes (`dml32_recalculate`,
+  `display_mode_vba_32.c:39`); on this card's DCN 4.01 path the largest are 912, 800 and
+  784 bytes (`dml2_core_dcn5_funcs_populate_programming`,
+  `dml2_core_calcs_mode_programming_ex`, `dml21_mode_check_and_programming`). The depth of
+  whole call chains is not measured, so whether the deepest path fits in 16 KiB is still
+  open. RenkuOS has no guard page unless built with `DEBUG_KERNEL_STACKS`
+  (`headers/private/kernel/kernel.h:76-80`): the machine session can use a test kernel
+  built with it (C14).
 - Whether `launch_daemon` starts app_server before any program that could open the display
   node (S2). Its configuration is not in this note's sources.
 
