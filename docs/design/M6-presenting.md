@@ -16,7 +16,11 @@ back end is the person's (RenkuOSPorts' Mesa recipe, `f976447`); in the Mesa dev
   GPU driver gets them. The third gives RADV the surface, as lavapipe has it.
 - **No kernel change** (§2). The kernel already gives RADV what presenting needs: an SDMA
   queue (M4), timeline sync objects (M5), and a refusal of PRIME that Mesa falls back from.
-- **Passed on the VM with lavapipe, not run on the card yet** (§4).
+- **On the card, RADV presents correctly** (§4.2). `vksurfaceprobe` passes with and without
+  `RADV_DEBUG=nodma`, and the person saw RADV's moving bars with the compositor off.
+- **With the compositor on, the window shown is wrong for RADV and lavapipe alike.** That is
+  app_server's compositor (plan step A1), not this step (§4.3). The gate's vsync half waits
+  for it.
 
 ## 1. What changes
 
@@ -73,6 +77,10 @@ Mesa dev branch `renku-26.3.1-amdgpu`, after M5's commits:
 - **Vsync** is app_server's job. The back end's FIFO paces presents by the refresh interval;
   it does not wait for the retrace. With the compositor on, app_server shows the window's
   bitmap through page flips on amdgpu's vblank (plan step A1). The tearing test checks that.
+  With the compositor off, app_server copies each changed rectangle to the screen at once,
+  with no wait for the retrace (`HWInterface::Invalidate`, `CopyBackToFront`,
+  `src/servers/app/drawing/HWInterface.cpp:453-517` in `renkuos-source`). So any window can
+  tear there, whichever driver drew it (§4.3).
 
 ## 3. Security
 
@@ -85,6 +93,8 @@ No kernel code changes, so no new kernel interface and no new threat (R9).
   shown in its place.
 
 ## 4. Tests
+
+### 4.1 Built, and on the VM
 
 - **Built on the VM, 2026-12-14:**
   - RADV from the branch (`build-radv`, no warnings);
@@ -101,18 +111,63 @@ No kernel code changes, so no new kernel interface and no new threat (R9).
   - `m6_tear 3` on the branch's lavapipe: 181 of 181 frames in 3.00 s, 60.3 a second, longest
     gap 17.1 ms. A screenshot shows the three bars
     (`captures/2026-12-14-m6/vm/m6-tear-lavapipe.png`, untracked).
-- **Next, on the card,** with the person at the screen. RADV is used through `VK_DRIVER_FILES`,
-  with nothing installed:
-  1. `vksurfaceprobe` with `RADV_DEBUG=nodma`;
-  2. `vksurfaceprobe` without it;
-  3. `m6_tear`, with the compositor on, while the person watches.
-- **The load:** one small window for about six seconds, about 200 presents of a clear and a
-  copy each.
+
+### 4.2 On the card
+
+RX 9060 XT (1002:7590), nightly hrev60072+2416, 2026-12-14. The driver, module and libdrm
+installed for M4. RADV from `build-radv` and both probes were copied to a test folder, with
+checksums checked; nothing was installed. RADV was chosen per command with `VK_DRIVER_FILES`,
+with the M5 test libdrm first on `LIBRARY_PATH`. lavapipe is the installed one. Outputs and
+syslogs are in `captures/2026-12-14-m6/card/` (untracked).
+
+- **`vksurfaceprobe`, compositor on:**
+  - RADV with `RADV_DEBUG=nodma`: the first run failed 10 of 34, every screen read 000000. The
+    screen saver was running (the person). Run again with it off: 34 of 34.
+  - RADV without it (the SDMA copy): 34 of 34.
+  - lavapipe: 34 of 34.
+  - The syslog had only the gpu module's "client of team … freed" for each program.
+- **`m6_tear`, compositor on:** every frame presented in each run, at 60 a second, longest gap
+  16.7 to 18.0 ms:
+  - RADV, 10 s: 601 of 601. The person was not watching.
+  - RADV, 20 s: 1201 of 1201. The person saw the bars move right a little, then stay still.
+  - lavapipe, 20 s, twice: 1201 of 1201 each. The second time, the person saw an all-white
+    window.
+- **`m6_tear 20`, compositor off** (set in Appearance, then a reboot):
+  - RADV: 1191 of 1191 in 20.01 s, one gap of 176.9 ms, right after the desktop came up. The
+    person saw the window flash white, then the bars move left to right.
+  - lavapipe: 1201 of 1201, longest gap 16.7 ms. The person saw the bars broken (tearing).
+  - RADV again: 1201 of 1201, longest gap 20.7 ms; the long gap did not come back. The person
+    saw it smooth.
+- **The load:** one 960×540 window for 3 to 20 s at a time, with pauses. The card read 37 to
+  43 °C edge, 38 to 45 °C junction, 57 to 62 °C memory, 8 to 24 W, the fan at 0 RPM
+  (`/dev/power/amdgpu_thermal`). Nothing set clocks, power or fans.
+
+### 4.3 What the card runs show
+
+- **RADV presents:** its frames reach the screen, with and without the SDMA copy, when
+  app_server shows the window's bitmap (compositor off).
+- **The compositor shows a stale page.** With it on, both drivers' windows were wrong on the
+  screen (frozen, or the view's white background), while every frame was presented. So the
+  fault is after the back end hands the bitmap to app_server. Filed against plan step A1.
+- **Why `vksurfaceprobe` passed with the compositor on:** `BScreen::GetBitmap` has the
+  compositor composite the damage, then reads `FrontBuffer()` (`ServerApp.cpp:3647-3652`),
+  which with page flipping is the page being written, `fWritePage`
+  (`AccelerantHWInterface.cpp:1500-1505`). That is not always the page on the screen. So the
+  probe's screen reads check app_server's page, not the monitor; a person has to watch.
+- **Tearing with the compositor off is expected** (§2): nothing waits for the retrace. Both
+  back ends pace FIFO by a timer at the refresh interval, so where the copy falls in the scan
+  can stay the same for a whole run. One run each tore or not; that does not tell the drivers
+  apart.
+- **The white flash** when the window opens is the view's background before the first frame.
 
 ## 5. Not verified
 
-- Nothing here has run on the card.
-- Whether RADV's SDMA copy and its semaphore between queues work on this kernel. M4 tested
-  SDMA and sync objects separately, through libdrm, not through RADV's WSI.
+- That the runs without `RADV_DEBUG=nodma` used the SDMA queue. RADV's code says it does on
+  GFX9 and later (`radv_wsi.c:41-91`); no trace of the submissions was taken.
+- Why the compositor shows a stale page. §4.3 is read from the source, not traced; step A1
+  finds it.
+- The gate's vsync half: no tear-free run yet, as that needs the compositor (A1).
+- Resize, minimize and restore on RADV were checked only by `vksurfaceprobe`'s screen reads,
+  which (§4.3) read app_server's page, with the compositor on.
 - How fast the CPU copy into the bitmap is at large window sizes. Not measured.
 - R6 §2.5's present counter, and zero-copy (Z1, R6 §3.2), are later steps.
