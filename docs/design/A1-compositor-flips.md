@@ -304,8 +304,16 @@ app_server. `m6_tear 20` each time, 15 s apart; the person watching.
   install, check: twelve paths, and the installed files match the sums.
 - **`vulkaninfo --summary` with the normal environment:** GPU0 the RX 9060 XT (RADV), GPU1
   llvmpipe, as before.
-- **Not run yet with the installed copy:** a window program. §8.6's runs used the same code
-  unstripped, loaded through a test manifest.
+- **`m6_tear 20` after a reboot onto the A4 app_server,** with no test settings, so RADV was
+  picked by itself. Two runs:
+  - first: 1192 of 1192 frames in 20.02 s, 59.6 per second, longest gap 161.0 ms;
+  - second: 1201 of 1201 frames in 20.00 s, 60.0 per second, longest gap 16.7 ms.
+
+  The gap counts the first frame (`m6_tear.cpp:358-369`), so the 161 ms is start-up work
+  done once after the install. Building shaders for a cold cache is the likely cause, but
+  this was not checked; step E's install showed a 144 ms gap at the start too. The person
+  saw the first run scroll smoothly. The syslog shows no errors. The card was at
+  34/35/55 °C, 9–14 W, the fan at 0 RPM.
 - **lavapipe is not replaced.** The system package `mesa_lavapipe` (26.3.1-5) provides it, in
   `/boot/system/add-ons/vulkan/icd.d`. A non-packaged copy would be a second manifest for the
   same driver. Whether the loader would then list llvmpipe twice was not checked. lavapipe
