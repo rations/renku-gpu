@@ -21,6 +21,8 @@ is tested, and what is not verified. Facts are cited as in the research notes
   waits for the frame's copy and reads it from cached memory, and RADV offers the surface.
 - [M10](M10-opengl.md): OpenGL on the GPU: RenkuOS's EGL driver creates radeonsi on amdgpu's
   render node through libdrm; no LLVM or libelf; installed like RADV.
+- [A1](A1-compositor-flips.md): the compositor's page flips on amdgpu: non-blocking, one
+  framebuffer per page, paced by DRM's flip and vblank events.
 - [A4](A4-direct-windows.md): app_server refuses direct mode when the screen's buffer can't be
   shared, so `BDirectWindow` programs draw through it instead of being killed.
 - [GPU temperatures](gpu-temperatures.md): amdgpu's sensors as read-only
