@@ -30,6 +30,7 @@ docs/SETUP.md        what a RenkuOS machine for this work needs
 docs/research/       one note per research question, with its sources
 tools/fetch-refs.sh  clones the reference sources at their pins
 tools/graphics-pkgs.sh  checks or installs the graphics packages on a RenkuOS machine
+tools/userland-install.sh  installs userland GPU files (libdrm, RADV) on a test machine, non-packaged
 tools/check.sh       finds machine-specific details in tracked files (run by the pre-commit hook)
 tools/local.conf.example  this machine's settings (copy to tools/local.conf, not tracked)
 ```
