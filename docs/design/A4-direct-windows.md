@@ -152,13 +152,28 @@ Not changed:
     REG_WAIT);
   - the person: GLTeapot opened, spun and closed with Close; an OpenGL saver and IFS each
     started from Test and woke to the desktop. "It all worked as intended";
-  - the syslog after those runs: no new line at all. With the system app_server, the same
-    runs had each logged a refused `set_area_protection` on the "gpu device memory" area and
-    "killed for a problem in DirectConnected(): Operation timed out". Now app_server refuses
-    before it asks the kernel to change anything;
+  - the syslog after those runs: one line for each direct window opened, the kernel's KDEBUG
+    note on `CanShare()`'s unchanged call ("team … tried to set protection 0x33 on kernel
+    area … (gpu device memory)", the noise §4 expects). No 0x133 line, which would be
+    `SetState()`'s, and no "killed for a problem in DirectConnected()". With the system
+    app_server the same runs had logged the 0x133 refusal and "killed … Operation timed out".
+    The other new lines, "Cannot open file …/Screen Savers/<name>", are the saver runner
+    trying each add-on folder in turn (`src/kits/screensaver/ScreenSaverRunner.cpp:107-124`);
+  - this was first read wrongly as "no new line": the syslog had rotated (`syslog.1`) between
+    the two readings, and the second read started past the end of the new file;
   - card 40 / 42 / 60 °C (edge, junction, memory), 22 W, fan 0 RPM afterwards
-    (`captures/2026-12-14-a4/card-run.txt`, untracked). PASS.
-- **Not run:** the VM regression check (§5, GLTeapot keeps direct mode where the front
-  buffer is shareable). `a4_area`'s clone case covers the check's logic for such a buffer,
-  but app_server itself has not run on the VM. Needed before a pull request.
+    (`captures/2026-12-14-a4/card-run.txt` and `card-run-syslog.txt`, untracked). PASS.
+- **`a4_direct`** (`probes/a4-area`, built on the VM, `d9538736…`), which asks app_server
+  for direct mode and waits 3 s for `B_DIRECT_START`:
+  - VM, system app_server: granted (the baseline);
+  - VM, A4's app_server from a launch settings file, compositor off, after a reboot: granted,
+    twice; `SupportsWindowMode()` yes. The regression check of §5 passes
+    (`captures/2026-12-14-a4/vm-direct.txt`);
+  - card, A4's app_server: refused, `SupportsWindowMode()` no, one KDEBUG line as above,
+    card 40 / 43 / 60 °C (`card-direct.txt`). PASS.
+- **The VM with GLTeapot,** A4's app_server, the person watching: opened, spun and closed
+  normally; the boot's syslog has no kill, no protection line and no debugger call.
+- **Kept:** at the person's choice, the card and the VM both keep running A4's app_server from
+  their launch settings file until the change is merged (way back: delete
+  `~/config/settings/launch/a4-app_server` and reboot).
 
