@@ -50,9 +50,16 @@ Sources: RenkuOS at `c661e7e8` (`renkuos-source`), libglvnd 1.7.0 (`libglvnd-1.7
 1. **`_EnableDirectWindowMode` refuses with `B_UNSUPPORTED`** when there is no compositor and
    the front buffer can't be shared. Beside the existing two refusals.
 2. **How "can't be shared" is known:** the kernel is asked, and nothing is changed. app_server
-   cannot see `B_KERNEL_AREA`, because `get_area_info` strips it for programs
-   (`vm.cpp:5808-5831`; `B_USER_AREA_FLAGS`, `headers/private/system/vm_defs.h:30-31`). So
-   app_server sets the area's own protection, as `get_area_info` returns it, back unchanged:
+   cannot rely on seeing `B_KERNEL_AREA`. `get_area_info` strips it for a program that
+   isn't root (`vm.cpp:5808-5831`; `B_USER_AREA_FLAGS`,
+   `headers/private/system/vm_defs.h:30-31`). So app_server sets the area's own user flags
+   back unchanged:
+   - A program may pass only `B_USER_PROTECTION | B_CLONEABLE_AREA` (`vm.cpp:5871-5872`), so
+     the check masks the value to those flags. The kernel adds back the kernel flags and the
+     other area flags before it compares (`:3226-3228`, `fix_protection` at `:4622-4627`).
+     *Found by the probe (§5):* passed unmasked, as root gets it, the value was refused with
+     `B_BAD_VALUE` for every area, which would have turned direct mode off for every
+     driver.
    - `vm_set_area_protection` refuses a kernel area, or another team's area, before it looks
      at the value (`vm.cpp:3198-3225`). An unchanged protection then returns at
      `:3229-3230`.
@@ -89,6 +96,13 @@ Not changed:
 ## 5. Tests
 
 - **Build:** app_server, with the RenkuOS tree's jam, on the VM.
+- **The probe `probes/a4-area`** runs the same check as `CanShare()` on three kinds of area.
+  For each it prints the answer, and the protection before and after. For a kernel area it
+  also makes `SetState()`'s call:
+  - an area the program made;
+  - a clone of it, as app_server's mapping of a frame buffer is;
+  - with an amdgpu render node, a CPU mapping of a GPU buffer, a team mapping of the gpu
+    module, like the KMS front buffer.
 - **The VM** (QEMU, its framebuffer can be shared): GLTeapot still gets direct mode. This is
   the regression check: nothing changes for drivers whose front buffer is shareable.
 - **The card, the person watching, compositor off:**
@@ -97,16 +111,38 @@ Not changed:
   - the syslog has no "killed for a problem in DirectConnected()" line.
 
   Load: one small window or the screen saver, about a minute each.
-- **Installing app_server on the card:** launch_daemon starts it from
-  `/system/servers/app_server` (`data/launch/user:1-4`). That path is in the system package,
-  so the test build goes in as a test system package, noting the pkgman rollback state first.
-  The person's standing exception covers kernel parts. This needs their OK first.
+- **Installing app_server on the card, without the system package:** launch_daemon starts it
+  from `/system/servers/app_server` (`data/launch/user:1-4`). In user mode it reads
+  `~/config/settings/launch` last (`src/servers/launch/LaunchDaemon.cpp:535-537`). A job of
+  the same name there amends the existing one, and its `launch` replaces the path
+  (`:1694-1728`; `FindStrings` empties the list first, `src/kits/app/Message.cpp:3030`).
+  - So a file there, `service x-vnd.Haiku-app_server { launch <test path> }`, starts the
+    test build at the next boot. Nothing in the system package changes.
+  - The way back is to delete the file and reboot. ssh doesn't depend on app_server.
+  - The person approved a test system package for this (2026-12-14). This lighter way was
+    found afterwards.
 
 ## 6. Not verified, or open
 
-- How launch_daemon could start an app_server from somewhere else, which would avoid a test
-  system package. Its code isn't read yet (`src/servers/launch` is not in the sparse
-  checkout).
+- Whether "Disable user add-ons" also skips `~/config/settings/launch`. Not read. The way
+  back over ssh doesn't need it.
 - Whether other `BDirectWindow` programs outside RenkuOS's tree (HaikuPorts) need direct
   mode to draw at all. A program that draws only in `DirectConnected` would show nothing
   without the compositor. RenkuOS's own ones are listed in §2.
+
+## 7. Results
+
+- **The change:** RenkuOS dev branch `a4-direct-windows`, `3462e303`, on `c661e7e8`. Three
+  files, 56 lines added and 7 removed.
+- **Built on the VM** (hrev60072+2416, the tree's gcc 13 toolchain, `jam app_server`): no
+  warning in the changed files. app_server is `af2c5339…` (`captures/2026-12-14-a4/build`,
+  untracked). The VM tree's three files were checked against the branch.
+- **`a4_area` on the VM,** as root, no GPU: own area and clone shareable, protection
+  unchanged (0x33, 0x2033). PASS. Its first version passed the protection unmasked and
+  failed both, which is how §3's masking was found.
+- **`a4_area` on the card** (RX 9060 XT, hrev60072+2416): own area and clone shareable; the
+  GPU buffer's mapping (0x6033, a kernel area) not shareable, protection unchanged, and
+  `SetState()`'s call refused with `B_NOT_ALLOWED`. PASS. The kernel logged one line for
+  each refused call (§4).
+- **Not run yet:** app_server itself on the card (§5).
+
