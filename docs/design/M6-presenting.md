@@ -149,7 +149,8 @@ syslogs are in `captures/2026-12-14-m6/card/` (untracked).
 - **What was installed** as non-packaged files:
   - the libraries: libdrm and libdrm_amdgpu from the RenkuOSPorts recipe's branch, built with
     the non-packaged prefix, with `amdgpu.ids`;
-  - RADV with its manifest;
+  - RADV with its manifest. That copy still had the VM's build folders as its RPATH. M10
+    §4.3 removed it and reinstalled RADV (6bb012ae, the same code);
   - the Vulkan loader, with RenkuOS added to the platforms that sort physical devices
     (`loader/CMakeLists.txt:103-106`; loader dev tree `f14b06e`).
 - **Without the sorting fix,** vulkaninfo listed the card second, after llvmpipe. With it,

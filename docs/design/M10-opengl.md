@@ -178,7 +178,7 @@ No kernel code changes, so no new kernel interface and no new threat (R9).
 
 RX 9060 XT (1002:7590), hrev60072+2416, 2026-12-14, the compositor off. The new library was
 copied to a test folder and chosen per command with `__EGL_VENDOR_LIBRARY_FILENAMES`. The
-libdrm installed in step E was used. Nothing new was installed. Outputs are in
+libdrm installed in step E was used. Nothing new was installed then (§4.3 installs it). Outputs are in
 `captures/2026-12-14-m10/card` (untracked).
 
 - **`m10_gl`:**
@@ -204,6 +204,32 @@ libdrm installed in step E was used. Nothing new was installed. Outputs are in
   nothing). The syslog says "application/x-vnd.Haiku-GLTeapot killed for a problem in
   DirectConnected(): Operation timed out". This is not the GL path. It is §5's
   direct-window conflict.
+
+### 4.3 Installed
+
+RX 9060 XT (1002:7590), hrev60072+2416, 2026-12-14. Outputs are in
+`captures/2026-12-14-m10/card-installed` (untracked). The stage is
+`captures/2026-12-14-m10/install`: step E's stage, plus the EGL library and its JSON in
+`add-ons/opengl/egl_vendor.d`, beside each other (`"library_path" : "./libEGL_mesa.so.0"`).
+
+- **The build's RPATH is gone,** from this library and from RADV's. Both had been linked with
+  the VM's build folders as their RPATH, including two in the home folder
+  (`.../libdrm-2.4.134-renku/build`). That folder doesn't exist on the card. But a `libdrm.so.2`
+  put there would have been loaded by every Vulkan program, and now by every GL program.
+  It was removed with meson's own depfixer (`mesonbuild.scripts.depfixer.fix_rpath`), the
+  step `meson install` takes and the copy from the build folder had skipped. Neither library
+  has an RPATH or RUNPATH now. They find libdrm in `non-packaged/lib` through the normal
+  search path. RADV's copy changed from b6082fcc to 6bb012ae, and the EGL library is 81e40b2b.
+- **Installed:** `userland-install.sh` remove, copy, install, check. Twelve paths, and the
+  installed files match the sums. No reboot.
+- **Checked with the normal environment,** no `__EGL_VENDOR_LIBRARY_FILENAMES`, no
+  `VK_DRIVER_FILES`:
+  - `m10_gl`: radeonsi on the RX 9060 XT, chosen by glvnd from the non-packaged folder. Then
+    with `RENKU_RADEONSI=0`: llvmpipe from the same library. Compared: MATCH, the same
+    numbers as §4.2. A second radeonsi run matched too.
+  - `vulkaninfo --summary`: GPU0 the RX 9060 XT (RADV), GPU1 llvmpipe, as in step E.
+  - The card: 35–37/37–40/56–58 °C, 21 W, the fan at 0 RPM.
+- **Not checked yet:** a window program watched by the person (GLInfo); safe mode.
 
 ## 5. Not verified, or open
 
