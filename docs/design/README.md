@@ -15,5 +15,7 @@ is tested, and what is not verified. Facts are cited as in the research notes
   pinned while mapped, and the limits on pinned memory.
 - [M4](M4-submission.md): submission, sync objects and recovery: descriptors for GPU
   objects from the gpu module, a dead program's queue, counts on kernel objects.
+- [M5](M5-radv.md): RADV on amdgpu through RenkuOS's libdrm: Mesa's own Linux path, three
+  small Mesa changes, vulkaninfo and an offscreen render probe.
 - [GPU temperatures](gpu-temperatures.md): amdgpu's sensors as read-only
   `/dev/power/amdgpu_thermal` nodes for ActivityMonitor.

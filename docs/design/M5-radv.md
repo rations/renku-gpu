@@ -1,0 +1,136 @@
+# M5. RADV on amdgpu
+
+Plan step D (ARCHITECTURE §10.2, M5): Mesa's Vulkan driver for AMD, RADV, runs on RenkuOS's
+amdgpu through RenkuOS's libdrm, as it does on Linux. Gate: `vulkaninfo` lists the card with
+`timelineSemaphore`, and an offscreen render matches lavapipe's.
+
+Sources: `mesa-26.3.1`, `libdrm-2.4.134`, `linux-7.3`, `Vulkan-Tools-1.4.369`, `idumych-mesa-renku`, `renkuosports`
+at `e4b0339`, and `renkuos-source` at `c661e7e8` (SOURCES.md). Line numbers are theirs.
+
+**The person chose, 2026-12-14:** OpenGL on AMD is radeonsi on amdgpu, as on Linux (§5). The
+Mesa base is their RenkuOSPorts recipe, 26.3.1.
+
+## 0. In short
+
+- **RADV uses Mesa's own Linux path,** `ac_linux_drm.c` over libdrm_amdgpu, unchanged. The
+  kernel side is M2 to M4's.
+- **Three small Mesa changes and one in libdrm** (§2). No kernel change, so no threat note of
+  its own (§6).
+- **Built, not yet run on the card.** On the RenkuOS VM, which has no AMD card, the loader
+  loads RADV, and RADV lists no device and exits cleanly.
+
+## 1. The base
+
+- **RenkuOSPorts' Mesa recipe** (`sys-libs/mesa/mesa-26.3.1.recipe`) is the person's: the
+  EGL fixes, then `VK_RENKU_surface` (`f976447`).
+  - Since 2026-12-05 it also has Ian Dumych's radeonsi on radeon_hd (`35e8938b6`,
+    `ddcdb0f22`, PR #46).
+  - On x86_64, `-Damdgpu-haiku=true` replaces `ac_linux_drm.c` and libdrm for the whole build,
+    with a back end for the radeon_hd render node and libdrm declarations of its own
+    (patchset `0009`–`0011`).
+- **The dev branch** `renku-26.3.1-amdgpu` is that patchset, 11 patches, with three commits
+  on top. It is built with `amdgpu-haiku` off.
+- **How it joins Ian's path is asked of him** (forum, 2026-12-14). There are two ways:
+  - both transports in one build, as Mesa carries virtio beside amdgpu (`ac_drm_device`'s
+    `is_virtio`, `src/amd/common/ac_linux_drm.c:21-31`);
+  - or amdgpu later also takes Stoney, as Linux's does
+    (`drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c:2023`), and the RenkuOS back end retires.
+
+  No code for either until he answers.
+- **26.3.1, not 26.3.2:** 26.3.2 is out, but the recipe is 26.3.1, and the work should stay
+  mergeable into it.
+
+## 2. What changes
+
+**Mesa** (the dev branch):
+
+1. **`meson: Use libdrm for amdgpu on RenkuOS.`**
+   - Mesa looks for libdrm only on systems in `system_has_kms_drm` (`meson.build:160`,
+     `:803-823`). Without it, `HAVE_LIBDRM` is unset, `util/libdrm.h` gives a no-op libdrm
+     (`:26-33`), and `util_sync_provider_drm` returns NULL (`util/u_sync_provider.h:40-47`).
+     RADV then refuses the device: "syncobj support is missing" (`ac_gpu_info.c:1514-1517`).
+   - So on Haiku, libdrm is required when an amdgpu driver is built and `amdgpu-haiku` is not.
+     `system_has_kms_drm` stays false, which leaves out the display WSI
+     (`src/vulkan/wsi/meson.build:41`), KMS and GBM.
+   - That compiles `u_sync_provider.c`, `vk_drm_syncobj.c` and `wsi_common_drm.c`
+     (`src/util/meson.build:319-322`, `src/vulkan/runtime/meson.build:58-61`,
+     `src/vulkan/wsi/meson.build:8-10`).
+   - It also builds Mesa with `B_USE_POSITIVE_POSIX_ERRORS` and links `libposix_error_mapper`,
+     as libdrm is built (M2 §7). RADV compares libdrm's returns with `-ENOMEM`,
+     `-ECANCELED`, `-ENODATA` and `-ETIME` (`radv_amdgpu_cs.c:1869-1887`), and reads
+     `errno == ETIME` (`vk_drm_syncobj.c:232`, `:356`).
+2. **`radv: Don't offer VK_EXT_physical_device_drm on Haiku.`** RenkuOS has no `major()` or
+   `minor()`, and a node's `st_rdev` is devfs's own id. RADV already leaves the extension
+   out on Windows for the same reason (`radv_physical_device.c:899-901`, `:2479`).
+3. **`util/os_drm: Include unistd.h for ioctl().`** RenkuOS declares `ioctl()` in
+   `unistd.h` (`headers/posix/unistd.h:382`), not in `sys/ioctl.h`.
+
+**libdrm:** `libsync.h` takes `_IOWR` from `sys/ioccom.h` on RenkuOS, as `drm.h` does. Its
+three-argument `ioctl()` is enough: the layer takes the size from the request number
+(`layer/src/linux/fd.c:171-181`, `drmnode.c:272-295`).
+
+**What needed nothing:**
+- RADV finds devices through libdrm's `drmGetDevices2` (`vk_instance.c:413-442`), which lists
+  render nodes (M2 §7).
+- It reads the nodes with `stat` only (`radv_physical_device.c:2871-2890`).
+- Everything else compiled: 769 of 772 files on the first try.
+
+## 3. Tools for the gate
+
+- **`vulkaninfo`:** RenkuOS has no package of it, and RenkuOSPorts has no Vulkan-Tools
+  recipe. Vulkan-Tools 1.4.369, the version of RenkuOSPorts' Vulkan headers, builds unchanged
+  on RenkuOS, with no window-system platform (`vulkaninfo/CMakeLists.txt`).
+- **`probes/m5-render`:** an offscreen render compared with lavapipe's (its README). On the
+  VM, lavapipe draws the expected 20,864 pixels, the same in two runs.
+
+## 4. The test on the card
+
+Nothing is installed in the system or as an add-on:
+- the driver, the libdrm it was linked with, `vulkaninfo` and the probe go in one folder;
+- the loader is pointed at RADV for one command at a time, with `VK_DRIVER_FILES`;
+- other programs never see RADV.
+
+The loader would also find a manifest in any add-ons folder, non-packaged ones included
+(`media-libs/vulkan-loader/patches/vulkan_loader-1.4.369.patchset:164`), but that is for a
+later step.
+
+The run:
+1. `vulkaninfo --summary`, and `m5_render list`: the card, with `timelineSemaphore`.
+2. `m5_render render` once with RADV, then compared with lavapipe's picture from the same
+   machine.
+
+The load is one draw and one copy, under a second. A hang is reset by the queue reset tested
+in M4.
+
+## 5. OpenGL on AMD: radeonsi
+
+Linux uses radeonsi for every AMD card under amdgpu:
+- Mesa's loader maps 0x1002 to radeonsi when the kernel driver is amdgpu
+  (`src/loader/pci_id_driver_map.h:63`, `loader.c:127-136`);
+- it uses Zink only for NVIDIA Turing and newer (`loader.c:149-190`).
+
+So step F, for AMD, becomes radeonsi on amdgpu, presented as Ian's EGL code presents it for
+radeon_hd. radeonsi needs libelf when compute is built (`meson.build:2154-2155`), which RADV
+doesn't. Ian's patch avoids that with its own stand-in (`ac_rtld_nolibelf.c`). Which way is
+right here is for step F.
+
+## 6. Security
+
+- **No kernel change.** RADV is a program like check-submit. It reaches the card only
+  through the render node, and every check of M2 to M4 applies to it: sizes, pointers,
+  handles, another team's objects, counts and the reset of a bad submission.
+- **Error numbers:** `B_USE_POSITIVE_POSIX_ERRORS` changes how errors are spelled inside
+  Mesa's own libraries, not what the kernel allows.
+
+## 7. Not verified
+
+- Anything on the card yet (§4).
+- Whether all of Mesa can be built with positive POSIX errors in the RenkuOSPorts recipe,
+  where lavapipe and the EGL driver share the build. In the dev build only RADV was built.
+  Ian's back end turns RenkuOS's negative errors around itself
+  (`idumych-mesa-renku/src/amd/common/haiku/ac_haiku_drm.c:42-52`), so his path and this switch don't mix as they are. That is part
+  of the question to him.
+- `amdgpu.ids`: libdrm looks for it under `/boot/system/non-packaged/data/libdrm/`, so the
+  card's marketing name is unknown until a libdrm recipe installs it (M3 §8).
+- RADV's video queues: the kernel starts no VCN or JPEG (M1 §1), so they should be absent.
+  What RADV makes of that is seen on the card.
