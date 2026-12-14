@@ -195,6 +195,11 @@ libdrm installed in step E was used. Nothing new was installed. Outputs are in
     (`src/apps/glteapot/ObjectView.cpp:142`), and makes it wait for the retrace after each
     frame (`:129-130`).
   - The card: 44/47/63 °C, 23 W, the fan at 0 RPM.
+- **GLTeapot again, uncapped:** the person unticked "Limit FPS to refresh rate". It ran 25 s
+  and was ended from ssh.
+  - About 5,000 presents a second (4,946 to 5,016 per 120 frames), each about 17 µs (copy 14,
+    `SetBitmap` 3).
+  - The card: 44/47/63 °C, 22 then 29 W, the fan at 0 RPM.
 - **GLTeapot could not be closed** (the person: it stayed in the Deskbar, and Close did
   nothing). The syslog says "application/x-vnd.Haiku-GLTeapot killed for a problem in
   DirectConnected(): Operation timed out". This is not the GL path. It is §5's
@@ -216,8 +221,10 @@ libdrm installed in step E was used. Nothing new was installed. Outputs are in
     syslog).
   - **The compositor avoids it:** with it on, a direct window gets its own window buffer
     (`ServerWindow.cpp:4544-4557`).
-  - **The choice is the person's:** making the scanout buffer cloneable would weaken M0's
-    protection (AGENTS.md §9). Plan step A.
+  - **The person chose, 2026-12-14:** app_server stops offering direct mode when the front
+    buffer can't be shared, and such programs draw through app_server as usual. The
+    compositor (A1) comes later, on top of that. The scanout buffer stays private. This is to
+    be researched in app_server first (plan step A).
 - **`os_same_file_description` can't answer on RenkuOS.** radeonsi printed "couldn't determine
   if two DRM fds reference the same file description".
   - Linux answers with `F_DUPFD_QUERY` or `kcmp` (`src/util/os_file.c:246-259`). RenkuOS has
