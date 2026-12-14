@@ -293,3 +293,22 @@ app_server. `m6_tear 20` each time, 15 s apart; the person watching.
 - A program that keeps needing between half and a whole interval waits by the clock only,
   so its grid is not locked again until it is faster for a frame. The clock's interval
   comes from the mode's timing and drifts slowly against the real retrace.
+
+### 8.8 Installed (RX 9060 XT, hrev60072+2416, 2026-12-14)
+
+- **RADV** from `7f4283c`, prepared as in the M10 note §4.3: debug-stripped (`strip
+  --strip-debug`), then the build's RPATH removed with meson's depfixer. The RPATH named the
+  build machine's libdrm build folders. The installed file is `983650fe`, and has no RPATH or
+  RUNPATH.
+- **The stage** is the M10 stage with only RADV replaced. `userland-install.sh` remove, copy,
+  install, check: twelve paths, and the installed files match the sums.
+- **`vulkaninfo --summary` with the normal environment:** GPU0 the RX 9060 XT (RADV), GPU1
+  llvmpipe, as before.
+- **Not run yet with the installed copy:** a window program. §8.6's runs used the same code
+  unstripped, loaded through a test manifest.
+- **lavapipe is not replaced.** The system package `mesa_lavapipe` (26.3.1-5) provides it, in
+  `/boot/system/add-ons/vulkan/icd.d`. A non-packaged copy would be a second manifest for the
+  same driver. Whether the loader would then list llvmpipe twice was not checked. lavapipe
+  gets the new pacing with the Mesa package, when the recipe is updated.
+- **app_server:** the launch file points at the A4 build again, which has no trace. It takes
+  effect at the next boot. The trace stays on its own branch, for later measurements.
