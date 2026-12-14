@@ -144,7 +144,13 @@ kernel code changes, so no new kernel interface and no new threat (R9).
     the RADV one). Before the change they jumped.
   - Temperatures 34, 35 and 54 °C (edge, junction, memory), 8 to 14 W, the fan at 0 RPM.
   - Load: one 960×540 window, 60 frames a second, 20 s each, 15 s apart.
-- **Not run yet:** dragging a window, a mode change in Screen preferences and back.
+- **Dragging a window and a mode change, same boot, the person at the screen:** "dragging
+  wasn't glitchy like before", and Screen preferences changed the resolution (another aspect
+  ratio) and back. The syslog: "flipping between two pages" again after each mode set, no
+  failed flip in 406 trace lines, no accelerant error. Twice at that time app_server logged
+  "Application for user 0 does not support the current server protocol (0)"
+  (`src/servers/app/AppServer.cpp:119-123`): some program asked for a desktop without a
+  protocol version. Which one is not traced; it has nothing to do with the flips.
 - **Installing over a running accelerant crashes app_server.** The first install copied the
   new file over the one app_server had loaded; the loaded code changed under it and
   app_server died in `kms_accelerant_retrace_semaphore`. A test accelerant is installed by
