@@ -102,6 +102,50 @@ The run:
 The load is one draw and one copy, under a second. A hang is reset by the queue reset tested
 in M4.
 
+### 4.1 On the card, 2026-12-14
+
+On the RX 9060 XT (1002:7590), RenkuOS hrev60072+2416, with the M4 driver. Each command was
+run once, over ssh. The outputs, the syslog and both crash reports are kept with the run's
+captures.
+
+**First run: a crash when the device closed.** `vulkaninfo` loaded RADV, opened the card and
+created a device on it. It then stopped in `radv_destroy_device`, at libroot's check that a
+mutex is set up (`mutex->owner == -1`).
+- `radv_device_finish_rgp` always tears down the tracing state (`radv_device.c:584-589`), but
+  `radv_device_init_rgp` sets it up only for RGP tracing (`:552`).
+- Haiku has no futex in Mesa (`futex.h:28-40`), so `simple_mtx` is a once-flag plus a
+  `mtx_t` (`simple_mtx.h:148-203`).
+- RenkuOS's once-flag starts at -1 (`pthread.h:45`), and a zeroed one reads as "wait on
+  semaphore 0" (`pthread_once.cpp:15-23`). So the mutex was never set up. On Linux, zero is a
+  valid start for both, which hides the bug there.
+- Fix: tear tracing down only when it was set up (Mesa commit "radv: Only finish RGP tracing
+  when it was set up.").
+
+**Second run: a crash at the first pipeline.**
+- `vulkaninfo --summary` passed and exited 0: one device, "AMD Radeon Graphics (RADV
+  GFX1200)", 1002:7590, Vulkan 1.4.363, Mesa 26.3.1.
+- `m5_render list` showed lavapipe and RADV, both with `timelineSemaphore`.
+- lavapipe's picture was rendered on the machine.
+- The RADV render stopped in `radv_alloc_shader_memory`, under `vkCreateGraphicsPipelines`,
+  before any work reached the GPU. In the crash report, the hole taken from the free list
+  and the new block from the block pool are the same object.
+  - `radv_create_shader_arena` puts the arena's first block on the free list, then maps the
+    arena. When the map fails, it gives the block back to the pool and leaves it on the free
+    list (`radv_shader.c:1199-1226`). That is an upstream bug: a failed map becomes a crash
+    rather than an error.
+  - The map failed because RADV maps with `mmap()` on the device descriptor
+    (`winsys/amdgpu/radv_amdgpu_bo.c:747`), and a RenkuOS device has no `mmap()`. RenkuOS's
+    libdrm maps through the node, at an address the node chooses (`drmRenkuOSMmap`, used by
+    M3's gate).
+  - Fixes: the block goes on the free list only once the arena is complete; RADV maps and
+    unmaps through RenkuOS's libdrm (only when built with it, so the `amdgpu-haiku` build is
+    unchanged); and `VK_EXT_map_memory_placed` isn't offered on Haiku, since a placed map
+    can't be honoured.
+
+After the second run the card was idle: edge 37 °C, junction 38 °C, memory 57 °C, 7.0 W,
+fan 0 RPM. Both times the kernel freed the program's GPU client ("gpu: client of team …
+freed").
+
 ## 5. OpenGL on AMD: radeonsi
 
 Linux uses radeonsi for every AMD card under amdgpu:
@@ -124,7 +168,12 @@ right here is for step F.
 
 ## 7. Not verified
 
-- Anything on the card yet (§4).
+- The RADV render on the card with the fixes in §4.1.
+- Whether upstream Mesa has already fixed the shader arena's failure path: only 26.3.1 was
+  read.
+- Host-pointer buffers (`VK_EXT_external_memory_host`): RADV makes them with amdgpu's
+  `GEM_USERPTR`, which RenkuOS's amdgpu refuses (M3 §3.5). Whether RADV still offers the
+  extension, and fails cleanly, is not checked.
 - Whether all of Mesa can be built with positive POSIX errors in the RenkuOSPorts recipe,
   where lavapipe and the EGL driver share the build. In the dev build only RADV was built.
   Ian's back end turns RenkuOS's negative errors around itself
