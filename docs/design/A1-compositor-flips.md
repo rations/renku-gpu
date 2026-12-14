@@ -172,8 +172,124 @@ kernel code changes, so no new kernel interface and no new threat (R9).
 - app_server holding its lock through `PresentRegion` stays as it is. With a flip that
   returns at once, the lock is held only for the copy.
 
-## 8. Next in A1: FIFO pacing from the vblank
+## 8. A1 part 2: FIFO paced by the retrace
 
-The RenkuOS Vulkan back end paces FIFO by a timer at the refresh interval
-(`wsi_common_renku.cpp:510-517`), not by the vblank (M6 note §2). Its own note follows
-when this part works.
+### 8.1 Seen, and why
+
+The RenkuOS Vulkan back end paced FIFO by a timer at the refresh interval, computed from the
+mode's timing (`wsi_common_renku.cpp:510-517` at the M6 commit `82616fd`, in
+`mesa-renku-dev`). A timer is not locked to the retrace. Its phase drifts against it, so now
+and then two presents fall into one refresh interval: the compositor shows only the second,
+and the first is never seen. In another interval none falls, and the frame before repeats.
+
+### 8.2 What RenkuOS offers a program (`renkuos-source`, `c661e7e8`)
+
+- `BScreen::WaitForRetrace(timeout)` (`headers/os/interface/Screen.h:36-37`). It asks
+  app_server once for the retrace semaphore (`src/kits/interface/PrivateScreen.cpp:754-767`,
+  `AS_GET_RETRACE_SEMAPHORE`, `src/servers/app/ServerApp.cpp:3468-3480`), then waits on it
+  (`PrivateScreen.cpp:268-286`).
+- app_server hands out the accelerant's semaphore, or `B_UNSUPPORTED` where the accelerant
+  has none (`AccelerantHWInterface.cpp:1104-1120`). The compositor waits on the same one
+  (`:1124-1131`).
+- The amdgpu accelerant wakes every thread already waiting at each vblank, or once a pending
+  flip has landed (driver tree `c683d16`, `accelerant/kms.cpp:776-816`). So a wait ends at the next
+  retrace, never at an old one.
+- A program may wait on app_server's semaphore. The kernel refuses userland calls only on
+  the kernel team's semaphores (`src/system/kernel/sem.cpp:370-375`, `:764-770`).
+- A wait with a zero relative timeout returns `B_WOULD_BLOCK` when nothing is released
+  (`sem.cpp:773-776`).
+- The main screen's `BPrivateScreen` is kept for the program's life
+  (`PrivateScreen.cpp:155-169`), so holding a `BScreen` per swapchain costs nothing per frame.
+
+### 8.3 The change (Mesa dev tree, `6963930`, then `7f4283c`)
+
+The first version (`6963930`) waited for the retrace and handed the frame over at once. On
+the card that froze the window (§8.6). The compositor builds a frame as soon as damage wakes
+it, then waits for the retrace and flips (`src/servers/app/Compositor.cpp:296-308`). So it
+takes in new damage right after each retrace, the very moment the program woke. Its window
+was in an update in every frame, and the compositor held its old pixels
+(`Compositor.cpp:524-547`).
+
+The second version (`7f4283c`) hands frames over **half a refresh after the retrace**, the
+furthest point from where the compositor takes them in, on a grid locked to the retrace:
+
+- At swapchain creation, for FIFO only: a `BScreen` for the main screen, and one wait with
+  timeout 0. `B_OK`, `B_WOULD_BLOCK` or `B_TIMED_OUT` means the driver has a retrace; any
+  other result means the timer paces, as before.
+- Each FIFO present, before the bitmap goes to app_server:
+  - the next slot is one refresh interval after the last;
+  - when the retrace before that slot is still to come, wait for it (at most two
+    intervals), and the slot is half an interval after it. That locks the grid again;
+  - when that retrace has passed already, wait for the slot by the clock, so a program that
+    needs most of an interval keeps the full rate;
+  - when the slot has passed (a slow program), hand the frame over at once.
+  - A wait that fails (app_server restarted, the semaphore is gone) switches the swapchain
+    to the timer. A wait that times out (no retrace, the screen off) goes on.
+- MAILBOX and IMMEDIATE are unchanged.
+- No app_server, accelerant or kernel change.
+
+### 8.4 Security
+
+A program waits on a semaphore app_server already gives to any client that asks
+(`BScreen::WaitForRetrace` is public API). Nothing new is shared and no protection changes.
+
+### 8.5 How it is measured
+
+The trace app_server (`a1-trace` branch, `307afedd`) counts, for each composed frame, how
+many window updates ended since the frame before. With one program drawing at the refresh
+rate, 2 or more means one of its frames was never shown.
+
+### 8.6 Tests on the card
+
+RX 9060 XT, hrev60072+2416, 2026-12-14, the accelerant from §3, compositor on, the trace
+app_server. `m6_tear 20` each time, 15 s apart; the person watching.
+
+- **The trace disturbed what it measured.** Its first form printed with `debug_printf` from
+  the compositor's thread once a second. Userland debug output is written to the serial
+  port with interrupts off, under the kernel's debug spinlock
+  (`src/system/kernel/debug/debug.cpp:1741-1745`, `:1588-1603`), and serial output is on by
+  default (`:1804`): about 20 ms a line at 115200 baud. Every run then showed one disturbed
+  frame a second. The trace now logs from its own thread through `syslog()` (`a1-trace`
+  `04b7f0d2`). syslog_daemon folds identical lines into "Last message repeated", so the
+  totals below count those too.
+- **Timer against the first retrace version** (busy seconds only):
+
+  | Run | frames | updates | no update | 2+ updates | held | seen by the person |
+  |---|---|---|---|---|---|---|
+  | RADV, timer (installed) | 1260 | 1260 | 0 | 0 | 0 | scrolled smoothly |
+  | RADV, retrace at once | 1317 | 1311 | 17 | 8 | 1267, up to 60 a second, the whole window | moved a little, then stood still |
+  | lavapipe, timer (installed) | 1184 | 1186 | 2 | 2 | 1 | scrolled smoothly |
+  | lavapipe, retrace at once | 1182 | 1183 | 2 | 1 | 723, up to 40 a second, the whole window | scrolled, jittering |
+
+  So waking on the retrace is wrong here, and the timer was right in these runs only
+  because its phase happened to sit away from the retrace. It drifts, and crosses it now
+  and then.
+- **Half a refresh after the retrace (`7f4283c`)**, the new RADV and lavapipe from a test
+  folder, chosen with `VK_DRIVER_FILES`; no reboot. Run twice each; the person watched the
+  second pair (they were not on the card's screen for the first):
+
+  | Run | presented | longest gap | frames | updates | no update | 2+ updates | held | seen |
+  |---|---|---|---|---|---|---|---|---|
+  | RADV, 1st | 1201 of 1201 | 16.8 ms | 1307 | 1309 | 1 | 1 | 0 | not watched |
+  | lavapipe, 1st | 1201 of 1201 | 25.4 ms | 1187 | 1183 | 5 | 0 | 0 | not watched |
+  | RADV, 2nd | 1201 of 1201 | 16.7 ms | 1306 | 1307 | 2 | 1 | 0 | scrolled smoothly |
+  | lavapipe, 2nd | 1201 of 1201 | 17.1 ms | 1195 | 1194 | 3 | 1 | 0 | scrolled smoothly |
+
+  In the first pair, read second by second, every full second had 60 frames and 60 updates
+  with no frame held, skipped or repeated. The odd frames all fall in the part seconds when
+  the window opens and closes. The timer's RADV runs had a longest gap of about 170 ms at
+  the start; this has none. Temperatures 34, 35 and 54 °C, about 8 to 14 W.
+
+### 8.7 Open
+
+- **app_server can freeze a window that draws in step with the retrace.** Any program that
+  draws right after `BScreen::WaitForRetrace` ends each update just as the compositor takes
+  in damage, and the compositor holds its old pixels frame after frame
+  (`Compositor.cpp:524-547`); the 100 ms limit (`Window.cpp:65`) is per update, so it never
+  ends the hold. A view bitmap is replaced whole, so holding it is not needed. To raise
+  with app_server once A1 is done.
+- After a mode change to another refresh rate, a swapchain keeps the interval it was made
+  with. It sets the half-interval offset, the "slot has passed" test and the wait limit.
+- A program that keeps needing between half and a whole interval waits by the clock only,
+  so its grid is not locked again until it is faster for a frame. The clock's interval
+  comes from the mode's timing and drifts slowly against the real retrace.
