@@ -20,6 +20,9 @@ Sources: `mesa-26.3.1`, `libglvnd-1.7.0`, `libdrm-2.4.134`, `renkuosports` at `e
 - **No kernel change.** radeonsi uses the same node, ioctls and mappings as RADV (§2).
 - **No LLVM and no libelf.** radeonsi compiles every shader with ACO, as the recipe already
   builds it (§1.3).
+- **On the card, radeonsi renders** (§4.2): the probe's picture matches llvmpipe's, and
+  GLTeapot draws at its default 60 fps. Closing GLTeapot showed a separate problem, direct
+  windows without the compositor (§5).
 - **Installed like RADV, as non-packaged files.** glvnd tries the non-packaged EGL library
   first, so every OpenGL program picks the card. Removing the files gives back the system's
   software Mesa (§4).
@@ -150,7 +153,78 @@ No kernel code changes, so no new kernel interface and no new threat (R9).
   - the temperatures are read.
   - Load: one small window, under a minute.
 
+### 4.1 Built, and on the VM
+
+- **The Mesa dev branch:**
+  - `835afaf`: radeonsi on Haiku without the radeon winsys or libelf (§1.3, item 2);
+  - `3035fa8`: the EGL driver on amdgpu's render node (§1.3, item 1).
+- **The build on the VM** (`build-gl`, the options above, against libdrm's non-packaged
+  build):
+  - configure found libglvnd 1.7.0, libdrm and libdrm_amdgpu 2.4.134, LLVM 21.1.8 for
+    llvmpipe, and no libelf. That gives the one expected warning.
+  - It built 1370 of 1370 steps, with 3 compiler warnings, all in upstream files
+    (`lp_bld_passmgr.c:190`, `hgl.c:269`, `eglapi.c:1421`).
+  - `libEGL_mesa.so.0` needs `libdrm.so.2` and `libdrm_amdgpu.so.1`. Its debug-stripped copy
+    is in `captures/2026-12-14-m10/build`, with SHA256SUMS (untracked).
+- **`m10_gl` on the VM,** which has no AMD GPU:
+  - the system Mesa (llvmpipe) twice: 20,864 pixels each, identical;
+  - the new library, through `__EGL_VENDOR_LIBRARY_FILENAMES`: llvmpipe, chosen without a
+    message, and identical to the system's picture. So the fallback works.
+- **The first version of the probe crashed:** it had no `BApplication`, and Haiku's software
+  winsys makes `BBitmap`s, which need app_server (`BBitmap::_InitObject` →
+  `AppServerLink`). The probe now makes one, as every `BGLView` program has.
+
+### 4.2 On the card
+
+RX 9060 XT (1002:7590), hrev60072+2416, 2026-12-14, the compositor off. The new library was
+copied to a test folder and chosen per command with `__EGL_VENDOR_LIBRARY_FILENAMES`. The
+libdrm installed in step E was used. Nothing new was installed. Outputs are in
+`captures/2026-12-14-m10/card` (untracked).
+
+- **`m10_gl`:**
+  - **On radeonsi:** `GL_RENDERER` "AMD Radeon RX 9060 XT (radeonsi, gfx1200, ACO, DRM 3.64,
+    R1~beta6+development)", OpenGL 4.6 compatibility profile.
+  - **Then with `RENKU_RADEONSI=0`:** llvmpipe.
+  - **Compared:** 20,864 pixels each; 1,132 differ, by at most 1 in a channel. MATCH.
+  - **The card:** 43/46/62 °C, 21 W, the fan at 0 RPM.
+- **GLTeapot on radeonsi, 20 s, watched by the person:**
+  - It drew. The person saw 60 fps.
+  - The present path, through `RENKU_PRESENT_STATS=1`: 60.0 presents a second, each taking
+    about 22 µs (map 1, copy 18, `SetBitmap` 3).
+  - The 60 is GLTeapot's own "Limit FPS to refresh rate". That option is on by default
+    (`src/apps/glteapot/ObjectView.cpp:142`), and makes it wait for the retrace after each
+    frame (`:129-130`).
+  - The card: 44/47/63 °C, 23 W, the fan at 0 RPM.
+- **GLTeapot could not be closed** (the person: it stayed in the Deskbar, and Close did
+  nothing). The syslog says "application/x-vnd.Haiku-GLTeapot killed for a problem in
+  DirectConnected(): Operation timed out". This is not the GL path. It is §5's
+  direct-window conflict.
+
 ## 5. Not verified, or open
+
+- **Direct windows can't reach the screen through the KMS accelerant.** This was found with
+  GLTeapot, which is a `BDirectWindow`. Without the compositor:
+  - **app_server's side:** it hands a direct window the front buffer's area, after making it
+    cloneable (`src/servers/app/DirectWindowInfo.cpp:107-113`). The KMS accelerant's
+    framebuffer is a kernel-owned area that can't be cloned (M0's team mapping), so the kernel
+    refuses. The syslog has "tried to set protection 0x133 on kernel area … (gpu device
+    memory)" (`src/system/kernel/vm/vm.cpp:3203`).
+  - **The client's side:** `BDirectWindow`'s daemon then can't clone the area. It returns
+    without releasing the acknowledgement (`src/kits/game/DirectWindow.cpp:497-503`), and
+    app_server kills the program on the timeout (`ServerWindow.cpp:4574-4585`).
+  - **Who it hits:** the screen saver was killed the same way earlier that day (the same
+    syslog).
+  - **The compositor avoids it:** with it on, a direct window gets its own window buffer
+    (`ServerWindow.cpp:4544-4557`).
+  - **The choice is the person's:** making the scanout buffer cloneable would weaken M0's
+    protection (AGENTS.md §9). Plan step A.
+- **`os_same_file_description` can't answer on RenkuOS.** radeonsi printed "couldn't determine
+  if two DRM fds reference the same file description".
+  - Linux answers with `F_DUPFD_QUERY` or `kcmp` (`src/util/os_file.c:246-259`). RenkuOS has
+    neither.
+  - The winsys then treats the two descriptors as different, and keeps a table of handles
+    (`amdgpu_winsys.c:358-378`, `:482-489`). That table matters only for handles exported to
+    another program, which nothing here does. A RenkuOS answer is open.
 
 - **How this joins Ian's path** is still asked of him (M5 §1). Each build has one back end,
   chosen by `amdgpu-haiku`. Nothing switches between them at run time.
