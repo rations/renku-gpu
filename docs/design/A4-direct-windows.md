@@ -1,0 +1,112 @@
+# A4: app_server refuses direct mode when the screen's buffer can't be shared
+
+Copyright 2026, rations.
+
+The person's choice (2026-12-14, M10 §5): app_server stops offering direct mode when the front
+buffer can't be shared, and such programs draw through app_server. The scanout buffer stays
+private (M0). The compositor (A1) comes later, on top of this.
+
+Sources: RenkuOS at `c661e7e8` (`renkuos-source`), libglvnd 1.7.0 (`libglvnd-1.7.0`).
+
+## 1. What happens today
+
+- A `BDirectWindow` asks for direct mode when it is made: `_InitData` sends
+  `AS_DIRECT_WINDOW_GET_SYNC_DATA` (`src/kits/game/DirectWindow.cpp:590`). app_server answers
+  with `_EnableDirectWindowMode()` (`src/servers/app/ServerWindow.cpp:1113-1126`).
+- Without the compositor, each connection hands the window the front buffer
+  (`ServerWindow.cpp:4569-4572`). `DirectWindowInfo::SetState` takes the buffer's area and
+  makes it cloneable (`src/servers/app/DirectWindowInfo.cpp:107-113`). It ignores the result
+  of `set_area_protection`.
+- The KMS accelerant's front buffer is M0's team mapping, an area marked `B_KERNEL_AREA`. The
+  kernel refuses a program's change to such an area with `B_NOT_ALLOWED`
+  (`src/system/kernel/vm/vm.cpp:3198-3206`).
+- The client's daemon then can't clone it. It returns without releasing the acknowledgement
+  (`DirectWindow.cpp:497-503`), and app_server kills the program on the timeout
+  (`ServerWindow.cpp:4574-4585`).
+
+## 2. Who uses direct mode, and what refusing it costs
+
+- **OpenGL programs gain nothing from it on RenkuOS.** glvnd's `BGLView::DirectConnected` and
+  `EnableDirectMode` are empty (`libglvnd-1.7.0/src/HGL/GLView.cpp:452-460`). GLTeapot
+  (`src/apps/glteapot/TeapotWindow.cpp:219-229`) and the OpenGL screen savers (Gravity,
+  Flurry, GLife: `src/add-ons/screen_savers/*/`) only forward to them. Gravity draws through
+  GL from `Draw()` either way (`gravity/Gravity.cpp:93-96`).
+- **The screen saver window** is a `BDirectWindow` (`src/bin/screen_blanker/ScreenSaverWindow.cpp:88`).
+  The runner calls `DirectDraw` and then `Draw` for every frame
+  (`src/kits/screensaver/ScreenSaverRunner.cpp:223-227`). IFS, the one saver here that
+  writes to the screen itself, draws through its view while it has no bits
+  (`ifs/IFSSaver.cpp:199-226`).
+- **The client handles a refusal already.** When the reply isn't `B_OK`, `_InitData` returns
+  before it clones anything or starts the daemon (`DirectWindow.cpp:590-595`). Its cleanup
+  only undoes what was started (`:636-660`, with `DW_NEEDS_LOCKING` 0 at `:33`). app_server
+  already refuses this way when there is no front buffer, and when the screen is turned
+  without the compositor (`ServerWindow.cpp:4714-4730`).
+- **Full-screen direct mode** is already not offered. `SupportsWindowMode` asks for
+  `B_PARALLEL_ACCESS` in the mode (`DirectWindow.cpp:442-450`), and the KMS accelerant's
+  modes have only `B_DPMS` (driver tree `accelerant/kms.cpp:320`).
+
+## 3. The change (RenkuOS/Source, app_server only)
+
+1. **`_EnableDirectWindowMode` refuses with `B_UNSUPPORTED`** when there is no compositor and
+   the front buffer can't be shared. Beside the existing two refusals.
+2. **How "can't be shared" is known:** the kernel is asked, and nothing is changed. app_server
+   cannot see `B_KERNEL_AREA`, because `get_area_info` strips it for programs
+   (`vm.cpp:5808-5831`; `B_USER_AREA_FLAGS`, `headers/private/system/vm_defs.h:30-31`). So
+   app_server sets the area's own protection, as `get_area_info` returns it, back unchanged:
+   - `vm_set_area_protection` refuses a kernel area, or another team's area, before it looks
+     at the value (`vm.cpp:3198-3225`). An unchanged protection then returns at
+     `:3229-3230`.
+   - So a refusal means `SetState`'s own call would fail, and success changes nothing.
+   - A front buffer at a kernel address (the old case `SetState` keeps,
+     `DirectWindowInfo.cpp:114-117`) is left as it is now.
+   - The check sits in `DirectWindowInfo`, so `SetState` and app_server use the same rule.
+3. **`SetState` checks `set_area_protection`'s result** in both branches. If it fails, it
+   returns that error instead of telling the client to clone an area it can't. app_server's
+   existing failure path follows (`ServerWindow.cpp:4574-4585`). With item 1 this is not
+   reached on the KMS accelerant. It guards a front buffer that changes after a window
+   connects, such as after a mode set.
+
+Not changed:
+- **The client daemon,** which doesn't acknowledge when the clone fails
+  (`DirectWindow.cpp:497-503`). It is libbe's bug. With item 1 it isn't reached here, and
+  fixing it is a separate change.
+- **The compositor's path** (`ServerWindow.cpp:4544-4557`), which shares the window's own
+  buffer and is not affected.
+
+## 4. Security
+
+- **No protection is weakened.** The scanout buffer stays a kernel area that no program can
+  clone or remap (M0, R9). A program can no longer reach the screen's memory through direct
+  mode on this driver, and it never could.
+- **The check changes no area.** It sets an area's own protection back as it is, in
+  app_server's own team, the only team that may change it (`vm.cpp:3220-3225`).
+- **A program gains nothing new.** It can ask for direct mode as before. The answer is now an
+  error the client already handles, where before it was a kill after a timeout.
+- **Noise:** a KDEBUG kernel logs each refused attempt (`vm.cpp:3198-3206`), so each direct
+  window opened on the KMS accelerant adds one syslog line. This is a choice: no cache, which
+  would need locking across window threads, for a few lines.
+
+## 5. Tests
+
+- **Build:** app_server, with the RenkuOS tree's jam, on the VM.
+- **The VM** (QEMU, its framebuffer can be shared): GLTeapot still gets direct mode. This is
+  the regression check: nothing changes for drivers whose front buffer is shareable.
+- **The card, the person watching, compositor off:**
+  - GLTeapot opens, spins, and closes with Close;
+  - the screen saver, one OpenGL saver and IFS, starts and wakes to the desktop;
+  - the syslog has no "killed for a problem in DirectConnected()" line.
+
+  Load: one small window or the screen saver, about a minute each.
+- **Installing app_server on the card:** launch_daemon starts it from
+  `/system/servers/app_server` (`data/launch/user:1-4`). That path is in the system package,
+  so the test build goes in as a test system package, noting the pkgman rollback state first.
+  The person's standing exception covers kernel parts. This needs their OK first.
+
+## 6. Not verified, or open
+
+- How launch_daemon could start an app_server from somewhere else, which would avoid a test
+  system package. Its code isn't read yet (`src/servers/launch` is not in the sparse
+  checkout).
+- Whether other `BDirectWindow` programs outside RenkuOS's tree (HaikuPorts) need direct
+  mode to draw at all. A program that draws only in `DirectConnected` would show nothing
+  without the compositor. RenkuOS's own ones are listed in §2.
