@@ -29,6 +29,7 @@ nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
 libdrm            libdrm-2.4.134               https://gitlab.freedesktop.org/mesa/drm.git             libdrm-2.4.134                            tags:^libdrm-[0-9.]+$                    -
 mesa              mesa-26.3.1                  https://gitlab.freedesktop.org/mesa/mesa.git            mesa-26.3.1                               tags:^mesa-[0-9]+\.[0-9]+\.[0-9]+$       -
+libglvnd          libglvnd-1.7.0               https://gitlab.freedesktop.org/glvnd/libglvnd.git       v1.7.0                                    tags:^v[0-9]+\.[0-9]+\.[0-9]+$          -
 freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebsd-src                  release/15.1.0                            tags:^release/[0-9]+\.[0-9]+\.0$         sys/compat/linuxkpi,sys/dev/pci,sys/vm
 drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
 freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod,graphics/drm-612-kmod,graphics/gpu-firmware-amd-kmod
@@ -66,6 +67,9 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
 - **Vulkan-Tools 1.4.369:** for `vulkaninfo`, which RenkuOS has no package of (M5). Pinned
   to the version of RenkuOSPorts' Vulkan headers and loader (1.4.369), since vulkaninfo is
   generated against its headers' version; 1.4.371 was the newest on 2026-12-14.
+- **libglvnd 1.7.0:** the version RenkuOSPorts' recipe builds (`sys-libs/libglvnd`), with its
+  two patches; 1.7.1 is out (2026-12-14). Added 2026-12-14 for how BGLView reaches EGL and how
+  EGL vendors are found on RenkuOS (M10).
 - **mesa 26.3.1:** the newest release, and the version RenkuOSPorts' Mesa recipe builds. If
   RDNA 4 or NVK needs something newer, add a `mesa-main` entry pinned to a commit, with the
   reason.

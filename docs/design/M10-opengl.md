@@ -1,0 +1,162 @@
+# M10. OpenGL on the GPU
+
+Plan step F (ARCHITECTURE §10.2, M10): an OpenGL program renders on the card. On AMD that is
+Mesa's radeonsi on amdgpu, as on Linux; Zink stays the plan for NVIDIA (M5 note, the person's
+choice of 2026-12-14). Gate: an OpenGL program renders on the RX 9060 XT, and an offscreen
+render matches llvmpipe's.
+
+Sources: `mesa-26.3.1`, `libglvnd-1.7.0`, `libdrm-2.4.134`, `renkuosports` at `e4b0339`
+(SOURCES.md). Line numbers are theirs. Patch numbers are those of RenkuOSPorts'
+`sys-libs/mesa/patches/mesa-26.3.1.patchset`. In the Mesa dev branch
+`renku-26.3.1-amdgpu`, Ian Dumych's patches 9 to 11 are `9701920`, `fc2b99a` and `378d38d`.
+
+## 0. In short
+
+- **The OpenGL path exists already. Only the device it opens changes.**
+  - Ian's patch 11 makes RenkuOS's EGL driver create a radeonsi screen, and copies each frame
+    into the window.
+  - It opens radeon_hd's node, and is built only with `amdgpu-haiku`.
+  - This step opens amdgpu's render node through libdrm instead, as RADV does (§1).
+- **No kernel change.** radeonsi uses the same node, ioctls and mappings as RADV (§2).
+- **No LLVM and no libelf.** radeonsi compiles every shader with ACO, as the recipe already
+  builds it (§1.3).
+- **Installed like RADV, as non-packaged files.** glvnd tries the non-packaged EGL library
+  first, so every OpenGL program picks the card. Removing the files gives back the system's
+  software Mesa (§4).
+
+## 1. What changes
+
+### 1.1 How a RenkuOS OpenGL program reaches Mesa
+
+- `BGLView` is in glvnd's HGL library. It calls `eglGetDisplay(EGL_DEFAULT_DISPLAY)`,
+  `eglCreateWindowSurface` on the view's bitmap hook, and `eglSwapBuffers`
+  (`libglvnd-1.7.0/src/HGL/GLView.cpp:173`, `:248`, `:280`).
+- glvnd reads vendor files from four folders:
+  - the order is `~/config/non-packaged`, `~/config`, `/boot/system/non-packaged`, then
+    `/boot/system`, each `add-ons/opengl/egl_vendor.d` (`src/EGL/meson.build:33-40`);
+  - within a folder it reads the files in name order (`src/EGL/libeglvendor.c:104`);
+  - the first vendor that returns a display is used (`src/EGL/libegl.c:321-327`).
+- The system's vendor is Mesa's `libEGL_mesa.so.0`, from the recipe (`mesa-26.3.1.recipe`,
+  INSTALL). Its Haiku driver is `src/egl/drivers/haiku/egl_haiku.cpp`. Before patch 11 it
+  always made a software screen.
+
+### 1.2 What patch 11 does, kept as it is
+
+- **The screen:** at `eglInitialize`, `haiku_radeonsi_screen_create()` opens
+  `/dev/gpu/radeon_hd/0` and calls `radeonsi_screen_create(fd, …)`.
+  - It falls back to the software screen without the node, if the screen fails, or with
+    `RENKU_RADEONSI=0`.
+  - It is compiled only under `HAVE_AMDGPU_HAIKU`.
+- **Presenting:** radeonsi has no `flush_frontbuffer`, so at each swap:
+  - the back buffer is copied into one of two linear staging textures, in the frame's own
+    submission;
+  - the previous frame is mapped and copied into a `BBitmap`, which goes to the view through
+    `SetBitmap`.
+  - That is one frame of latency, and no wait on the GPU per frame. A frame after a pause is
+    shown at once.
+- **The staging textures** are `PIPE_USAGE_STAGING`. radeonsi puts those in GTT without
+  write-combining (`src/gallium/drivers/radeonsi/si_buffer.c:44-48`; STREAM is the one made
+  WC, `:40-42`). So the CPU reads them from cached memory, which is what M6 had to arrange
+  for Vulkan (M6 note §1, `82616fd`). Nothing to change.
+  - Write-combining suits the other direction, the CPU writing and the GPU reading, which is
+    why radeonsi uses it for STREAM uploads. A CPU read from WC memory isn't cached.
+  - While RenkuOS's amdgpu runs with `X86_PAT` off, amdgpu drops the WC request and every GTT
+    buffer is cached (`amdgpu_bo_support_uswc`, `amdgpu_object.c:585-605`, M3 note). The
+    choice matters once PAT is on.
+  - Removing the copy altogether (zero-copy, R6 §3.2) is plan step G.
+
+### 1.3 The changes (Mesa dev branch)
+
+1. **egl/haiku: radeonsi on amdgpu's render node through libdrm.**
+   - **Where:** `haiku_radeonsi.c`, under `HAVE_LIBDRM` (the libdrm build, M5 `d3cab7a`).
+   - **Finding the card:** it walks `drmGetDevices2`, as Mesa's surfaceless EGL platform walks
+     its device list (`src/egl/drivers/dri2/platform_surfaceless.c:224-246`).
+     - It takes each device with a render node.
+     - It opens the node `O_RDWR | O_CLOEXEC` and keeps it only if `drmGetVersion` says
+       `amdgpu`.
+     - It creates the screen. The first that works is used.
+   - **The descriptor:** closed after the screen is made, since the winsys keeps its own
+     duplicate (`src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c:571`).
+   - **Unchanged:** the radeon_hd branch, under `HAVE_AMDGPU_HAIKU`, and `RENKU_RADEONSI=0`.
+   - **meson** compiles the file, and links radeonsi into EGL, when radeonsi is built on Haiku
+     with either back end.
+   - **The rest of `egl_haiku.cpp`** tests one new define, `HAVE_HAIKU_RADEONSI`, in place of
+     `HAVE_AMDGPU_HAIKU`.
+   - **Several cards** (a choice of this design, not verified): the first amdgpu card in
+     libdrm's order. RenkuOS has no way yet to name the one a program wants, as `DRI_PRIME`
+     does on Linux. Patch 11 has the same TODO.
+2. **meson: radeonsi on Haiku without the radeon winsys or libelf.**
+   - **The radeon winsys:** `radeonsi_screen_create` takes the radeon winsys for DRM major 2,
+     which is Linux's `radeon.ko` (`src/gallium/drivers/radeonsi/si_pipe.c:331-334`). RenkuOS
+     has no such driver. Ian's patch 10 leaves the winsys out for `amdgpu-haiku`. This leaves
+     it out on Haiku whichever back end is used.
+   - **libelf:** Mesa refuses to build radeonsi without libelf (`meson.build:2148-2155`).
+     - It is needed only for ELF shader binaries, which come from LLVM and native compute
+       (`si_shader_binary.c:80`, `:321-324`).
+     - Without LLVM, radeonsi always uses ACO (`gfx/si_gfx_screen.c:908-913`), and ACO's
+       binaries are raw.
+     - Ian's `ac_rtld_nolibelf.c` (patch 10) fails each ELF entry point cleanly. It is used
+       for any Haiku radeonsi build that has neither LLVM nor libelf.
+     - HaikuPorts has a `libelf` 0.8.13, which the recipe doesn't use. Whether Mesa's
+       `ac_rtld` works with it is not checked.
+3. **Nothing else.**
+   - CPU maps go through libdrm_amdgpu's `amdgpu_bo_cpu_map` (`ac_linux_drm.c:971-978`), which
+     maps through the node with RenkuOS's `drm_mmap` (libdrm dev tree, `libdrm_macros.h:57-61`;
+     `amdgpu/amdgpu_bo.c:464`).
+   - So RADV's mapping change (M5 `69f78e1`) has no radeonsi counterpart.
+   - Mesa is already built with positive POSIX errors when libdrm is used on Haiku (M5
+     `d3cab7a`).
+
+## 2. What needs no change, and why
+
+- **The kernel:** radeonsi asks amdgpu for the same things RADV does: GEM, VA, CS, sync
+  objects and CPU maps, through libdrm_amdgpu (M3, M4, M5).
+- **libdrm:** the installed one from step E.
+- **app_server:** the frame reaches the window as a bitmap, as with software rendering. The
+  A1 compositor bug applies here as it does to Vulkan (M6 §4.3).
+
+## 3. Security
+
+No kernel code changes, so no new kernel interface and no new threat (R9).
+
+- **The node:** the EGL driver opens the render node, as any program can today with RADV or
+  libdrm. Its objects belong to the program, and are freed when it exits (M3, M4).
+- **`RENKU_RADEONSI`** can only turn the GPU off for one program.
+- **A failed screen or a lost device** falls back to software, or is reported to the program,
+  as in patch 11. Nothing fakes success.
+
+## 4. Build, install and tests
+
+- **Build:** on the VM, from the dev branch, with
+  `-Dplatforms=haiku -Degl=enabled -Dglvnd=enabled -Dglx=disabled
+  -Dgallium-drivers=llvmpipe,radeonsi -Damd-use-llvm=false -Dvulkan-drivers=
+  -Dgallium-rusticl=false`. That is the recipe's own set for x86_64, without lavapipe. llvmpipe
+  is kept, so the same library still falls back to software.
+- **Install:** `libEGL_mesa.so.0` and `50_mesa.json` are added to the userland stage, under
+  `add-ons/opengl/egl_vendor.d`, and installed with `tools/userland-install.sh`.
+  - glvnd reads the non-packaged folder first (§1.1), so programs use it.
+  - `remove` gives back the system's library.
+  - In safe mode the non-packaged libdrm isn't loaded, so this library can't load either, and
+    glvnd goes on to the system's. That is read from the source, the same way as for RADV (M6
+    §5), and not tried.
+- **A probe, `probes/m10-gl`:**
+  - It renders a fixed scene offscreen through EGL (a pbuffer, a GLSL shader, so ACO
+    compiles), prints `GL_RENDERER` and reads the pixels back.
+  - Run once on radeonsi and once with `RENKU_RADEONSI=0` (llvmpipe), its output is compared,
+    as M5 compared RADV with lavapipe.
+- **On the card, the person watching:**
+  - GLInfo shows the renderer;
+  - GLTeapot spins, and its frame rate is noted;
+  - the temperatures are read.
+  - Load: one small window, under a minute.
+
+## 5. Not verified, or open
+
+- **How this joins Ian's path** is still asked of him (M5 §1). Each build has one back end,
+  chosen by `amdgpu-haiku`. Nothing switches between them at run time.
+- **Two `libEGL_mesa.so.0` files at once:** whether RenkuOS's runtime_loader hands glvnd the
+  already loaded image when the second, with the same name, is opened. glvnd skips a vendor
+  whose handle it has seen (`libeglvendor.c:528`), so either way the first one found is used.
+  Not tried.
+- **Several AMD cards:** §1.3, item 1.
+- **The positive-errno question** for the whole Mesa recipe (plan step D) applies here too.

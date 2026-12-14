@@ -19,5 +19,7 @@ is tested, and what is not verified. Facts are cited as in the research notes
   small Mesa changes, vulkaninfo and an offscreen render probe.
 - [M6](M6-presenting.md): presenting on the GPU through `VK_RENKU_surface`: the back end
   waits for the frame's copy and reads it from cached memory, and RADV offers the surface.
+- [M10](M10-opengl.md): OpenGL on the GPU: RenkuOS's EGL driver creates radeonsi on amdgpu's
+  render node through libdrm; no LLVM or libelf; installed like RADV.
 - [GPU temperatures](gpu-temperatures.md): amdgpu's sensors as read-only
   `/dev/power/amdgpu_thermal` nodes for ActivityMonitor.
