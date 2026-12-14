@@ -127,17 +127,37 @@ kernel code changes, so no new kernel interface and no new threat (R9).
 - **The trace** (`a1-trace` branch, RenkuOS dev tree, test build only): app_server with
   counters, one syslog line a second while the compositor draws. §1's numbers come from it.
   On the VM, with the compositor and the timer, it showed 60 frames and 60 updates a second.
-- **Next, on the card, the person watching, compositor on:**
-  - `m6_tear` with RADV, then lavapipe, 20 s each: bars moving smoothly, not jumping;
-  - the trace: about 60 flips a second, each well under a refresh, the window held only now
-    and then;
-  - dragging a window, and the desktop idle;
-  - a mode change in Screen preferences, and back;
-  - the syslog.
-
-  Load: one 960×540 window, 60 frames a second, 20 s at a time.
+- **The new accelerant on the card** (driver tree `c683d16`, the traced app_server, compositor
+  on, RX 9060 XT, hrev60072+2416, 2026-12-14, one boot):
+  - The syslog: "amdgpu_kms: flips non-blocking, a framebuffer for each page", then "flipping
+    between two pages" and "compositor paced by the vertical retrace". No crash, no failed
+    flip.
+  - Idle: 8 or 9 frames a second as before (§7), each flip now 17 to 117 µs, where it was
+    about 16.7 ms.
+  - `m6_tear 20`, RADV: 1191 of 1191 frames, 59.5 a second, the longest gap 169.3 ms (the
+    run before the change had 170.3 ms; probably the first frames, not checked). The trace,
+    once the window was up: 59 to 61 frames, flips and window updates a second, each flip
+    25 to 63 µs, **no frame held**. Before the change: 30 frames, 29 of them held.
+  - `m6_tear 20`, lavapipe: 1201 of 1201 frames, 60.0 a second, the longest gap 20.9 ms; the
+    trace the same, flips 26 to 36 µs, no frame held.
+  - The person watching: "the lines scrolled smoothly" (said during the lavapipe run, after
+    the RADV one). Before the change they jumped.
+  - Temperatures 34, 35 and 54 °C (edge, junction, memory), 8 to 14 W, the fan at 0 RPM.
+  - Load: one 960×540 window, 60 frames a second, 20 s each, 15 s apart.
+- **Not run yet:** dragging a window, a mode change in Screen preferences and back.
+- **Installing over a running accelerant crashes app_server.** The first install copied the
+  new file over the one app_server had loaded; the loaded code changed under it and
+  app_server died in `kms_accelerant_retrace_semaphore`. A test accelerant is installed by
+  copying it under another name in the same folder and renaming it into place, then
+  rebooting.
 
 ## 7. Not verified, or open
+
+- **app_server can't set the display up again after it restarts** without a reboot. After
+  the crash above, launch_daemon started it again; it found the connector, then every
+  framebuffer failed with "Permission denied" (EACCES), "Failed to set mode", and the screen
+  had no signal. Not known yet: which call refuses (likely DRM master, not checked), and
+  whether the old accelerant does the same. The syslog is kept with the captures.
 
 - **The desktop composites about 8 frames a second while idle** (the trace, no program
   running). What damages the screen that often is not known yet.
