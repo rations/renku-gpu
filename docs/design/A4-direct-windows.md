@@ -144,5 +144,21 @@ Not changed:
   GPU buffer's mapping (0x6033, a kernel area) not shareable, protection unchanged, and
   `SetState()`'s call refused with `B_NOT_ALLOWED`. PASS. The kernel logged one line for
   each refused call (§4).
-- **Not run yet:** app_server itself on the card (§5).
+- **app_server on the card** (RX 9060 XT, hrev60072+2416, amdgpu KMS, compositor off),
+  started from a launch settings file (§5), one boot, the person at the screen
+  (2026-12-14):
+  - ssh: the running app_server is the test build; the boot's syslog has only the
+    warnings every earlier boot has (sshd's pid file, the PS/2 probe, `optc401_disable_crtc`'s
+    REG_WAIT);
+  - the person: GLTeapot opened, spun and closed with Close; an OpenGL saver and IFS each
+    started from Test and woke to the desktop. "It all worked as intended";
+  - the syslog after those runs: no new line at all. With the system app_server, the same
+    runs had each logged a refused `set_area_protection` on the "gpu device memory" area and
+    "killed for a problem in DirectConnected(): Operation timed out". Now app_server refuses
+    before it asks the kernel to change anything;
+  - card 40 / 42 / 60 °C (edge, junction, memory), 22 W, fan 0 RPM afterwards
+    (`captures/2026-12-14-a4/card-run.txt`, untracked). PASS.
+- **Not run:** the VM regression check (§5, GLTeapot keeps direct mode where the front
+  buffer is shareable). `a4_area`'s clone case covers the check's logic for such a buffer,
+  but app_server itself has not run on the VM. Needed before a pull request.
 
