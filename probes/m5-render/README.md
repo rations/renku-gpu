@@ -28,6 +28,11 @@ than 1.
 
 `m5_render list` prints every device the loader finds.
 
+Every command prints the driver's own warnings and errors on stderr, as `vulkan warning:` or
+`vulkan error:` lines, through a `VK_EXT_debug_utils` messenger when the loader offers that
+extension. Mesa's drivers say where an error came from only that way; the call itself returns
+just a `VkResult`, and RADV turns any failure while submitting into `VK_ERROR_DEVICE_LOST`.
+
 ## The load
 
 One draw of 9 vertices, and one copy of 256 KiB. Shaders are compiled once. The program runs

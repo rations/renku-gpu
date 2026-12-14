@@ -14,10 +14,11 @@ Mesa base is their RenkuOSPorts recipe, 26.3.1.
 
 - **RADV uses Mesa's own Linux path,** `ac_linux_drm.c` over libdrm_amdgpu, unchanged. The
   kernel side is M2 to M4's.
-- **Three small Mesa changes and one in libdrm** (§2). No kernel change, so no threat note of
-  its own (§6).
-- **Built, not yet run on the card.** On the RenkuOS VM, which has no AMD card, the loader
-  loads RADV, and RADV lists no device and exits cleanly.
+- **Small Mesa changes and two in libdrm** (§2, §4.1). No kernel change, so no threat note
+  of its own (§6).
+- **The gate passed on the card, 2026-12-14** (§4.1): `vulkaninfo` lists the RX 9060 XT
+  with `timelineSemaphore`, and RADV's render on the GPU matches lavapipe's. Three runs
+  before that stopped, each on a RenkuOS difference that Linux hides; each is fixed.
 
 ## 1. The base
 
@@ -65,9 +66,20 @@ Mesa base is their RenkuOSPorts recipe, 26.3.1.
 3. **`util/os_drm: Include unistd.h for ioctl().`** RenkuOS declares `ioctl()` in
    `unistd.h` (`headers/posix/unistd.h:382`), not in `sys/ioctl.h`.
 
-**libdrm:** `libsync.h` takes `_IOWR` from `sys/ioccom.h` on RenkuOS, as `drm.h` does. Its
-three-argument `ioctl()` is enough: the layer takes the size from the request number
-(`layer/src/linux/fd.c:171-181`, `drmnode.c:272-295`).
+Found on the card (§4.1):
+
+4. **`radv: Only finish RGP tracing when it was set up.`**
+5. **`radv: Don't leave a failed shader arena's block on the free list.`** An upstream bug in
+   a failure path.
+6. **`radv/amdgpu: Map buffers through the node on RenkuOS.`** With RenkuOS's libdrm only;
+   `VK_EXT_map_memory_placed` isn't offered on Haiku.
+
+**libdrm:**
+- `libsync.h` takes `_IOWR` from `sys/ioccom.h` on RenkuOS, as `drm.h` does. Its
+  three-argument `ioctl()` is enough: the layer takes the size from the request number
+  (`layer/src/linux/fd.c:171-181`, `drmnode.c:272-295`).
+- Found on the card: `drm_mmap` and `drm_munmap` take any length and map whole pages, as
+  `mmap()` does (§4.1).
 
 **What needed nothing:**
 - RADV finds devices through libdrm's `drmGetDevices2` (`vk_instance.c:413-442`), which lists
@@ -146,6 +158,38 @@ After the second run the card was idle: edge 37 °C, junction 38 °C, memory 57 
 fan 0 RPM. Both times the kernel freed the program's GPU client ("gpu: client of team …
 freed").
 
+**Third run: the first submission refused.** With both fixes, `vulkaninfo` and
+`m5_render list` passed again, and the pipeline was built. `vkQueueSubmit` returned
+`VK_ERROR_DEVICE_LOST`, with nothing in the syslog.
+- RADV turns any failure while submitting into "device lost" (`radv_queue.c:1922-1932`),
+  and reports the cause only to a debug-utils messenger (`vk_log.c:113-133`). So the probe
+  now registers one, which prints the driver's warnings and errors. It showed
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY` from the queue's preamble (`radv_queue.c:1192`).
+- RenkuOS's `strace` showed which call failed: the node's `GPU_DRM_MAP` refused two maps
+  with `B_BAD_VALUE`. The node maps whole pages only (`gpu_drm.h`; the layer's
+  `renku_drm_map` refuses other sizes), and RADV maps a buffer with the size it asked for,
+  under a page for the preamble's descriptors.
+- `mmap()` takes any length and maps whole pages (`linux-7.3` `mm/mmap.c:372`, `munmap()`
+  at `mm/vma.c:1720`). So libdrm's `drm_mmap` and `drm_munmap` now round up the same way.
+  amdgpu makes every buffer whole pages (`amdgpu_object.c:657-659`), and DRM refuses a range
+  past its buffer (`drm_gem.c:1381-1382`), so nothing past the buffer is mapped. The
+  kernel's check is unchanged.
+
+**Fourth run: the gate passes.** RADV with the three Mesa fixes, and libdrm with the
+rounding, once each:
+- `m5_render render RADV`: the draw and the copy ran on the GPU, the timeline semaphore
+  reached 1, and the picture was written.
+- `m5_render compare` with lavapipe's picture from the same machine: 20,864 pixels drawn in
+  each, 1,132 differing by 1 in a channel (the interpolated triangle), none by more: a match.
+- The syslog after the run held only the programs' clients being freed: no amdgpu error, no
+  ring timeout, no reset.
+- The card after the run: edge 37 °C, junction 38 °C, memory 57 °C, 8.0 W, fan 0 RPM.
+
+The agent compared the pictures over ssh and looked at the GPU's one; the run drew offscreen,
+so nothing showed on the machine's screen.
+
+Not run yet: anything beyond this one draw; RADV installed where other programs find it.
+
 ## 5. OpenGL on AMD: radeonsi
 
 Linux uses radeonsi for every AMD card under amdgpu:
@@ -168,7 +212,6 @@ right here is for step F.
 
 ## 7. Not verified
 
-- The RADV render on the card with the fixes in §4.1.
 - Whether upstream Mesa has already fixed the shader arena's failure path: only 26.3.1 was
   read.
 - Host-pointer buffers (`VK_EXT_external_memory_host`): RADV makes them with amdgpu's

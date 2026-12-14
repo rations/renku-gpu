@@ -10,6 +10,11 @@
  *   m5_render render <device name part> <out.ppm>
  *   m5_render compare <a.ppm> <b.ppm>
  *
+ * Every command prints the driver's warnings and errors to stderr, through a
+ * VK_EXT_debug_utils messenger, when the instance offers that extension:
+ * Mesa's drivers report where an error came from that way, and return only a
+ * VkResult otherwise.
+ *
  * render prints the device, whether it offers timelineSemaphore, then draws
  * m5.vert's square and triangle into a 256x256 R8G8B8A8_UNORM image, copies
  * it to a host-visible buffer, and waits for the copy on a timeline
@@ -70,6 +75,37 @@ contains(const char *haystack, const char *needle)
 	return 0;
 }
 
+static VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL
+print_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+	VkDebugUtilsMessageTypeFlagsEXT types,
+	const VkDebugUtilsMessengerCallbackDataEXT *data, void *user)
+{
+	(void)types;
+	(void)user;
+	fprintf(stderr, "vulkan %s: %s\n",
+		severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT
+			? "error" : "warning",
+		data->pMessage != NULL ? data->pMessage : "(no message)");
+	return VK_FALSE;
+}
+
+static int
+has_debug_utils(void)
+{
+	VkExtensionProperties exts[64];
+	uint32_t n = 64;
+	VkResult r = vkEnumerateInstanceExtensionProperties(NULL, &n, exts);
+	if (r != VK_SUCCESS && r != VK_INCOMPLETE)
+		return 0;
+	for (uint32_t i = 0; i < n; i++)
+		if (strcmp(exts[i].extensionName,
+				VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0)
+			return 1;
+	return 0;
+}
+
 static VkInstance
 make_instance(void)
 {
@@ -78,9 +114,25 @@ make_instance(void)
 		.pApplicationName = "m5_render",
 		.apiVersion = VK_API_VERSION_1_2,
 	};
+	const char *ext = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+	/* Chained into the instance's creation, it also reports what happens
+	 * while the instance is made and destroyed. */
+	VkDebugUtilsMessengerCreateInfoEXT messages = {
+		.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+		.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT
+			| VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+		.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT
+			| VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
+			| VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+		.pfnUserCallback = print_message,
+	};
+	int debug = has_debug_utils();
 	VkInstanceCreateInfo info = {
 		.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+		.pNext = debug ? &messages : NULL,
 		.pApplicationInfo = &app,
+		.enabledExtensionCount = debug ? 1 : 0,
+		.ppEnabledExtensionNames = debug ? &ext : NULL,
 	};
 	VkInstance instance = VK_NULL_HANDLE;
 	VkResult r = vkCreateInstance(&info, NULL, &instance);
@@ -88,7 +140,31 @@ make_instance(void)
 		fprintf(stderr, "vkCreateInstance: %d\n", (int)r);
 		return VK_NULL_HANDLE;
 	}
+	if (debug) {
+		PFN_vkCreateDebugUtilsMessengerEXT create
+			= (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
+				instance, "vkCreateDebugUtilsMessengerEXT");
+		if (create == NULL
+			|| create(instance, &messages, NULL, &messenger) != VK_SUCCESS) {
+			fprintf(stderr, "no debug messenger: driver messages not shown\n");
+			messenger = VK_NULL_HANDLE;
+		}
+	}
 	return instance;
+}
+
+static void
+destroy_instance(VkInstance instance)
+{
+	if (messenger != VK_NULL_HANDLE) {
+		PFN_vkDestroyDebugUtilsMessengerEXT destroy
+			= (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
+				instance, "vkDestroyDebugUtilsMessengerEXT");
+		if (destroy != NULL)
+			destroy(instance, messenger, NULL);
+		messenger = VK_NULL_HANDLE;
+	}
+	vkDestroyInstance(instance, NULL);
 }
 
 /* Prints one device; returns whether it offers timelineSemaphore. */
@@ -133,13 +209,13 @@ list(void)
 	VkResult r = vkEnumeratePhysicalDevices(instance, &n, pds);
 	if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
 		fprintf(stderr, "vkEnumeratePhysicalDevices: %d\n", (int)r);
-		vkDestroyInstance(instance, NULL);
+		destroy_instance(instance);
 		return 1;
 	}
 	printf("%u device(s)\n", n);
 	for (uint32_t i = 0; i < n; i++)
 		describe(pds[i]);
-	vkDestroyInstance(instance, NULL);
+	destroy_instance(instance);
 	return 0;
 }
 
@@ -559,7 +635,7 @@ out:
 		vkFreeMemory(dev, image_mem, NULL);
 		vkDestroyDevice(dev, NULL);
 	}
-	vkDestroyInstance(instance, NULL);
+	destroy_instance(instance);
 	return failed;
 }
 
