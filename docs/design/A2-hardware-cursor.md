@@ -227,6 +227,33 @@ All cursor state is under the accelerant's lock, as the rest of its state is.
   - "a move": refused, Permission denied;
   - PASS.
 
+### 5.2 On the screen (RX 9060 XT, hrev60072+2416, 2026-12-15)
+
+Installed as §3 says, the accelerant by a rename in its folder, and app_server `85201697`
+started at boot. Run once, after one reboot. The person at the screen saw every result
+below. The load was a desktop and the mouse.
+
+- **The syslog at app_server's start:** "amdgpu_kms: cursor plane, up to 64x64", and no cursor
+  errors. The only warning is A3's known `optc401_disable_crtc` timeout.
+- **The pointer:**
+  - Its default shape is RenkuOS's hand (`CursorManager.cpp:52`, `:67`).
+  - It moves normally over the desktop and windows.
+  - It reaches every corner and edge, with no flicker or trail.
+- **The shape changes:** StyledEdit's text area gives the I-beam (`TextView.cpp:5003-5015`),
+  and the hand comes back outside it. The resize arrows were not looked for on their own.
+- **A drag in Tracker:** the icon follows the pointer, and the pointer is normal after the drop.
+- **A resolution change in Screen preferences, and back:** the pointer looks and moves normally
+  at each mode. The syslog shows both mode sets ("flipping between two pages"), with no
+  cursor errors.
+  - Between them, app_server logged "Application for user 0 does not support the current
+    server protocol (0)" eight times (`AppServer.cpp:115-123`). That means some program sent
+    app_server messages of code 0 (`AS_GET_DESKTOP`, `ServerProtocol.h:36`) without the
+    version that `AppMisc.cpp:220-223` always adds.
+  - Neither A2 nor A4 changes that path. Which program sent them is not known. The message is
+    not in the two earlier logs on the card.
+- **Not run:** the screen saver's blank and wake.
+- **Readings after the tests:** 33 °C edge, 34 °C junction, 54 °C memory, 7 W, fan at 0 RPM.
+
 ## 6. Open
 
 - The joined drag image on the hardware cursor (§3.2).
