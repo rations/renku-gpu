@@ -18,6 +18,9 @@ back end is the person's (RenkuOSPorts' Mesa recipe, `f976447`); in the Mesa dev
   queue (M4), timeline sync objects (M5), and a refusal of PRIME that Mesa falls back from.
 - **On the card, RADV presents correctly** (§4.2). `vksurfaceprobe` passes with and without
   `RADV_DEBUG=nodma`, and the person saw RADV's moving bars with the compositor off.
+- **Installed, RADV is the default.** With libdrm, RADV and a Vulkan loader that sorts devices
+  installed as non-packaged files, programs pick the card by themselves, and both probes pass
+  after a reboot (§4.2).
 - **With the compositor on, the window shown is wrong for RADV and lavapipe alike.** That is
   app_server's compositor (plan step A1), not this step (§4.3). The gate's vsync half waits
   for it.
@@ -142,6 +145,29 @@ syslogs are in `captures/2026-12-14-m6/card/` (untracked).
   43 °C edge, 38 to 45 °C junction, 57 to 62 °C memory, 8 to 24 W, the fan at 0 RPM
   (`/dev/power/amdgpu_thermal`). Nothing set clocks, power or fans.
 
+**Installed** (`tools/userland-install.sh`), compositor off, after a reboot:
+- **What was installed** as non-packaged files:
+  - the libraries: libdrm and libdrm_amdgpu from the RenkuOSPorts recipe's branch, built with
+    the non-packaged prefix, with `amdgpu.ids`;
+  - RADV with its manifest;
+  - the Vulkan loader, with RenkuOS added to the platforms that sort physical devices
+    (`loader/CMakeLists.txt:103-106`; loader dev tree `f14b06e`).
+- **Without the sorting fix,** vulkaninfo listed the card second, after llvmpipe. With it,
+  the card comes first.
+- **No test settings were used:** the normal `LIBRARY_PATH`, and no `VK_DRIVER_FILES`.
+- **`m6_tear 20`:**
+  - RADV was picked by itself.
+  - 1193 of 1193 frames presented in 20.01 s, with one gap of 144.2 ms at the start.
+  - The person saw the bars move smoothly.
+- **`vksurfaceprobe`:**
+  - 0 failures, on RADV.
+  - The person saw it as described: green over red, then blue and larger after the resize.
+- **The card:** 38/41/58 °C, 22 W, the fan at 0 RPM.
+- **The syslog:**
+  - amdgpu's two `optc401_disable_crtc` REG_WAIT warnings at boot. Linux prints them too on
+    this card.
+  - The gpu module's client-freed lines.
+
 ### 4.3 What the card runs show
 
 - **RADV presents:** its frames reach the screen, with and without the SDMA copy, when
@@ -167,7 +193,11 @@ syslogs are in `captures/2026-12-14-m6/card/` (untracked).
 - Why the compositor shows a stale page. §4.3 is read from the source, not traced; step A1
   finds it.
 - The gate's vsync half: no tear-free run yet, as that needs the compositor (A1).
-- Resize, minimize and restore on RADV were checked only by `vksurfaceprobe`'s screen reads,
-  which (§4.3) read app_server's page, with the compositor on.
+- Minimize and restore on RADV were checked only by `vksurfaceprobe`'s screen reads. The
+  person watched the installed run (§4.2): it drew, resized and closed as expected.
+- With the files installed:
+  - a lavapipe-only program, chosen with `VK_DRIVER_FILES`, was not run;
+  - booting with "Disable user add-ons" was not tried. Read from the source: the
+    non-packaged libraries are then not loaded, so lavapipe is used.
 - How fast the CPU copy into the bitmap is at large window sizes. Not measured.
 - R6 §2.5's present counter, and zero-copy (Z1, R6 §3.2), are later steps.
