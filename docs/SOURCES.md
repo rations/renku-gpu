@@ -35,11 +35,12 @@ freebsd-ports     freebsd-ports                https://github.com/freebsd/freebs
 openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm,sys/kern,sys/sys
 renkuos           renkuos-source               https://github.com/RenkuOS/Source                       c661e7e8e8b1a602ba4afbd4a833be080a239155  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/kits/interface,src/kits/app,src/tests/add-ons,build/jam,docs,src/kits/game,build/config_headers,src/libs/compat,src/bin/listdev,src/apps/activitymonitor,src/libs/posix_error_mapper
 renkuos-gov       renkuos-planandgovernance    https://github.com/RenkuOS/PlanAndGovernance            9ed3893ac76274e3c1b63c8a9909dfd96ebb84e9  branch:main                              -
-renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 c26460486f23602b6725afa0105cfe7ec2fc958d  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
+renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 e4b0339ed49a09023f5eead313c8417311f51ac8  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
 idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       f19d32dac7f264baf7d54984a16b63d6b7af9297  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
 idumych-mesa      idumych-mesa-renku           https://github.com/idumych/mesa-renku                   c94b1047824e494fc665f688f46d3fffa2824d3e  branch:renku/haiku-amdgpu                -
 atomozero-pvr     atomozero-powervr            https://github.com/atomozero/Source                     1d19807f8df1dc5e30ff5fb009f2a6b81755c018  branch:gpu/powervr-render                src/add-ons/kernel/drivers/gpu,headers/private/drivers,src/tests/add-ons/kernel/drivers
 atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Source                     cfc30217122ed90734231559186a26921ecc003a  branch:pr/recipe-mesa-gl-direct          3rdparty/haikuports
+vulkan-tools      Vulkan-Tools-1.4.369         https://github.com/KhronosGroup/Vulkan-Tools            v1.4.369                                  tags:^v[0-9]+\.[0-9]+\.[0-9]+$          -
 dxvk              dxvk-v3.2                    https://github.com/doitsujin/dxvk                       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-Work/vkd3d-proton       v3.1                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 ```
@@ -62,6 +63,9 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   (their licence texts, for R2 and R3) are checked out.
   Narrow them further once the files a card needs are known.
 - **libdrm 2.4.134:** the newest release.
+- **Vulkan-Tools 1.4.369:** for `vulkaninfo`, which RenkuOS has no package of (M5). Pinned
+  to the version of RenkuOSPorts' Vulkan headers and loader (1.4.369), since vulkaninfo is
+  generated against its headers' version; 1.4.371 was the newest on 2026-12-14.
 - **mesa 26.3.1:** the newest release, and the version RenkuOSPorts' Mesa recipe builds. If
   RDNA 4 or NVK needs something newer, add a `mesa-main` entry pinned to a commit, with the
   reason.
@@ -144,6 +148,8 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   `sys/kern` and `sys/sys` were added to the sparse checkout on 2026-12-04, for
   `pledge("drm")` (R9 §3).
 - **RenkuOS/Source and RenkuOSPorts:** `main` at the date checked.
+  RenkuOSPorts was moved on 2026-12-14 from `c26460486` to `e4b0339` (`main` that day), for
+  its Mesa recipe as it is now: VK_RENKU_surface and radeonsi on radeon_hd (M5 note).
   RenkuOS/Source's `src/kits/interface` and `src/kits/app` were added to the sparse checkout
   on 2026-12-04, for `BBitmap` and app_server's client memory (R6). `src/kits/game` was
   added the same day, for `BWindowScreen`'s use of the accelerant (R8).
