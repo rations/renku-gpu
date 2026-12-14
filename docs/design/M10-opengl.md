@@ -229,7 +229,12 @@ RX 9060 XT (1002:7590), hrev60072+2416, 2026-12-14. Outputs are in
     numbers as §4.2. A second radeonsi run matched too.
   - `vulkaninfo --summary`: GPU0 the RX 9060 XT (RADV), GPU1 llvmpipe, as in step E.
   - The card: 35–37/37–40/56–58 °C, 21 W, the fan at 0 RPM.
-- **Not checked yet:** a window program watched by the person (GLInfo); safe mode.
+- **GLInfo, opened by the person** from Tracker (`/boot/system/apps/GLInfo`; the Deskbar's
+  Applications menu doesn't list it). Its window, screenshot over ssh, shows "AMD Radeon RX
+  9060 XT (radeonsi, gfx1200, ACO, DRM 3.64, R1~beta6+development)", AMD, "4.6
+  (Compatibility Profile) Mesa 26.3.1". The syslog shows its GPU client freed after the
+  query, and nothing else.
+- **Not checked yet:** safe mode.
 
 ## 5. Not verified, or open
 
