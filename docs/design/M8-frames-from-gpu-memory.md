@@ -475,4 +475,5 @@ was at the screen.
    app_server's maintainers accept a second channel per client; that is part of G2's
    proposal.
 3. **G2 and G3 as app_server proposals:** whether to draft them for the RenkuOS team once
-   G1 works, or to wait until H is done. Not answered yet; not needed before G1.
+   G1 works, or to wait until H is done. **Answered 2026-12-15:** after H, once everything
+   works and the person has tested it.
