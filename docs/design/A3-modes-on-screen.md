@@ -109,4 +109,52 @@ seconds, and an idle desktop.
 - The syslog after the run, and the temperatures.
 - **Not tested:** the screen saver with a scaled mode.
 
+### 5.1 On the screen (RX 9060 XT, hrev60072+2416, 2026-12-15)
+
+The person at the screen saw and answered every mode, once.
+- **The probe:** `a3_modes` from `989506a`, built on the build VM, with the card's driver,
+  accelerant and app_server from A2.
+- **The list:** 39 modes. Modes 1-35 come from EDID:
+  - 3840×2160 and 4096×2160 at 60 to 24 Hz;
+  - 1920×1080 at 60 to 24 Hz;
+  - 1280×1024, 1440×900, 1280×720, 1024×768, 800×600, 720×576, 720×480 and 640×480.
+
+  Modes 36-39 are scaled: 1280×800, 1680×1050, 1600×1200 and 1920×1200.
+- **Key check first:** one step on the current mode (1920×1080, 60 Hz). Space was answered as
+  "right", and the mode was put back.
+- **All 39 were set, and each was the screen's mode afterwards.**
+  - Each set took 180-455 ms when the monitor's timing changed.
+  - The scaled modes took 20-25 ms, since the monitor's timing stays the same.
+  - The original mode was back at the end.
+- **24 right:**
+  - 3840×2160 at every rate;
+  - 1920×1080 at every rate;
+  - 1280×1024, 1024×768, 800×600 and 640×480 (both rates);
+  - the four scaled modes, centred.
+- **15 wrong, all in one way: the picture a little too big.** The green line on the
+  outermost pixels was past the screen's edge, and half or more of each red corner showed.
+  - The modes: 4096×2160 at every rate, 1440×900, 1280×720 at every rate, 720×576, and
+    720×480 at both rates.
+  - Every one was set and confirmed as the screen's mode, and the probe draws on the
+    outermost pixels. So the card sends the whole picture, and the monitor enlarges it
+    (overscan).
+  - amdgpu's AVI InfoFrame asks every sink for underscan and IT content, whatever the mode
+    (`dc/core/dc_resource.c:4940-4943`, `:4996-5016`). This is Linux's code, unchanged.
+  - Most of these are video formats (1280×720, 720×576, 720×480). 4096×2160 is wider
+    than the 3840-pixel panel, so the monitor has to crop or shrink it anyway. 1440×900 does
+    not fit either pattern.
+  - **Decision:** no change, recommended to the person, who asked whether a fix is needed. The modes come from
+    the monitor's EDID and Linux lists them too. Hiding them would be a guess.
+  - **Not verified:** whether this monitor overscans the same modes under Linux, and
+    whether it is on HDMI or DisplayPort.
+- **The syslog:**
+  - every mode set is logged ("flipping between two pages"), with no driver errors;
+  - each mode set also logs app_server's "server protocol (0)" line (A2 note 5.2). So the
+    sender is something that reacts to a mode change; it is not identified.
+- **Readings after the run:** 34 °C edge, 35 °C junction, 55 °C memory, 8 W, fan at 0 RPM.
+- Logs: `captures/2026-12-15-a3/` (untracked).
+
 ## 6. Open
+
+- The sender of the "server protocol (0)" messages at each mode change.
+- Whether a Linux newer than 7.3 changes the `optc401_disable_crtc` wait (section 1).
