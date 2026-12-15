@@ -57,7 +57,7 @@ Sources:
 ### 2.1 What changes
 
 1. **Patch 0002 stops turning VCN off.** It keeps UVD and VCE off, which this card doesn't
-   have, and JPEG, until §7.2 is decided.
+   have, and JPEG (§7.2).
 2. **`install-driver.sh` adds `vcn_5_0_0.bin`** to its list of pinned files, with its
    SHA-256.
 3. **Nothing else is planned.** Every symbol VCN calls already links. What is not known is
@@ -168,17 +168,19 @@ Read in `vcn_v5_0_0.c` and `amdgpu_jpeg.c`.
    `-Dvideo-codecs=all`, or a list naming them. Mesa leaves them out by default for
    patent reasons (§4). The card supports both, and most video is H.264 or H.265.
    Whether RenkuOS ships them is a licensing question for the person and the RenkuOS
-   team. It is not a technical question. Until it is answered, H builds the default: AV1,
-   VP9, and MPEG-2, which this card's table doesn't list.
+   team. It is not a technical question. **Answered 2026-12-15:** every codec in the
+   test builds on the card (`-Dvideo-codecs=all`). What the RenkuOSPorts recipe ships is
+   decided before its pull request.
 2. **JPEG 5.0.0: on or off.** Nothing on RenkuOS would use it (§4).
    - On is Linux's behaviour.
    - Off means one less engine that programs can reach. The kernel's check (§3) would
      guard it if it were on.
    - Recommended: off until a user exists, such as a VA-API port. It is one line in patch
      0002 either way.
+   - **Answered 2026-12-15:** off for now.
 3. **The media kit:** its FFmpeg plugin builds against FFmpeg 6.1 today
    (`build/jam/repositories/HaikuPorts/x86_64:68`). GPU decoding there needs the plugin
    moved to FFmpeg 9 (API changes not yet read), plus a Vulkan device with the software
    decoder as the fallback, as the plugin's `h264_wave511` hook does
    (`AVCodecDecoder.cpp:361-371`, `:398-421`). Recommended: after the FFmpeg tests pass on
-   the card, as its own note.
+   the card, as its own note. **Answered 2026-12-15:** after the FFmpeg tests pass.
