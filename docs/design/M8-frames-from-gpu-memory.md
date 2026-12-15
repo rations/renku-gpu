@@ -81,6 +81,33 @@ Sources:
 - **The import's size and alignment:** whole pages. RADV asks for 4096 (R6 §3.2), and the
   kernel takes whole pages (§2.2).
 
+#### 2.1.1 What Mesa's own path needed (found while writing it, 2026-12-15)
+
+Upstream uses `alloc_shm` only for software drivers (`wsi_common_x11.c:3228-3232`; Wayland
+the same). With a GPU driver's buffer blit the path is never run, and on reading it has
+three faults. They are fixed in Mesa's common code, in the dev tree:
+
+- **The wrong object is declared external.** `wsi_configure_cpu_image` puts
+  `HOST_ALLOCATION` on the image the application renders to (`wsi_common.c:3637-3641`). RADV
+  then turns off DCC for it (`radv_image.c:233-234`). The imported buffer is created with no
+  handle types (`:3601`), although the import is bound to it, which
+  `VUID-vkBindBufferMemory-memory-02985` forbids (`Vulkan-Headers` `registry/validusage.json`).
+  Fixed: the image gets none, the buffer gets `HOST_ALLOCATION`.
+- **The size is not aligned.** The buffer's size is a row pitch times the height, rounded to
+  1 (`:3645-3648`), and the import uses it as `allocationSize`. It must be a multiple of
+  `minImportedHostPointerAlignment` (`VUID-VkMemoryAllocateInfo-allocationSize-01745`).
+  RADV passes it to the kernel unchanged (`radv_device_memory.c:131-132`,
+  `radv_amdgpu_bo.c:857`), and amdgpu's ioctl refuses a size that isn't whole pages
+  (`amdgpu_gem.c:534`). Fixed: `wsi_device_init` reads the alignment, and the
+  buffer's size and the import are rounded to it.
+- **An import could turn into an export.** Without `alloc_shm`'s memory, a non-zero handle
+  type asked for an export, and a host allocation can't be exported. Fixed: only other
+  handle types are exported.
+
+The memory type needs nothing: RADV takes a host pointer only into its first cached GTT
+type (`radv_device.c`, `radv_GetMemoryHostPointerPropertiesEXT`), which is the type the
+RenkuOS back end already picks first (M6; `radv_physical_device.c:557-563`).
+
 ### 2.2 The kernel: user pointers held by a clone
 
 **What Linux does:**
@@ -336,7 +363,13 @@ is the capability. NVIDIA's display path passes surfaces the same way
   why they pass only by explicit `SCM_RIGHTS` (S5). app_server takes buffers only from the
   team its socket's peer credentials name. Designed in full with G2.
 - **Nothing weakens an existing protection.** The program's area keeps its protection. The
-  kernel clone is the driver's own. No area becomes cloneable that wasn't already.
+  kernel clone is the driver's own. The kernel makes no area cloneable.
+- **The swapchain's areas are cloneable,** which app_server's clone for the bitmap needs
+  (`BitmapManager.cpp:195-237`). A frame was as exposed before: the bitmaps it was copied
+  into are app_server's areas, which are cloneable too (`ClientMemoryAllocator.cpp:271-272`).
+  So any program that finds the area's id can read or write the window's frames, as it could
+  the bitmap's. That is RenkuOS's model for every bitmap, not this design's; recorded here
+  so it isn't forgotten.
 - **One side effect, RenkuOS's own:** cloning marks the program's area `B_SHARED_AREA`
   (`vm.cpp:2520`), as every clone does, atomozero's import included. So if the program
   forks after an import, its child shares that area instead of getting a copy. The child is
@@ -350,7 +383,8 @@ is the capability. NVIDIA's display path passes surfaces the same way
 
 ## 6. Tests (G1)
 
-- **Host:** the area checks, each refused:
+- **On RenkuOS, the layer test** (tests/renkuos, test 10), from a program's real areas;
+  this is where the area checks are tested, because they need RenkuOS. Each refused:
   - heap memory;
   - read-only memory;
   - a `B_KERNEL_AREA`;
@@ -360,8 +394,11 @@ is the capability. NVIDIA's display path passes surfaces the same way
   - a size that overflows;
   - past the limits.
 
-  Plus the clone surviving the program's `delete_area`. Planted bugs for these checks only
-  (lighter testing).
+  Plus the clone surviving the program's `delete_area`; amdgpu's path through the
+  notifier, `hmm_range_fault` and `hmm_pfn_to_page`, with a test limit of two pages; and a
+  program that exits with a hold, which leaves no clone behind. The same checks are not
+  repeated by planted bugs (lighter testing): the host tests' planted bugs cover the layer's
+  side.
 - **Host, the layer's pages:** a held block is refused by `__free_pages` and by a team
   mapping; a page held twice is refused; a hold with a DMA mapping outlives its remove
   and is released at the last unmap; adjacent held pages aren't merged.
