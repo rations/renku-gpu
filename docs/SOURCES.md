@@ -42,6 +42,7 @@ idumych-mesa      idumych-mesa-renku           https://github.com/idumych/mesa-r
 atomozero-pvr     atomozero-powervr            https://github.com/atomozero/Source                     1d19807f8df1dc5e30ff5fb009f2a6b81755c018  branch:gpu/powervr-render                src/add-ons/kernel/drivers/gpu,headers/private/drivers,src/tests/add-ons/kernel/drivers
 atomozero-mesa    atomozero-mesa-recipes       https://github.com/atomozero/Source                     cfc30217122ed90734231559186a26921ecc003a  branch:pr/recipe-mesa-gl-direct          3rdparty/haikuports
 vulkan-tools      Vulkan-Tools-1.4.369         https://github.com/KhronosGroup/Vulkan-Tools            v1.4.369                                  tags:^v[0-9]+\.[0-9]+\.[0-9]+$          -
+vulkan-docs       Vulkan-Docs-1.4.369          https://github.com/KhronosGroup/Vulkan-Docs             v1.4.369                                  tags:^v[0-9]+\.[0-9]+\.[0-9]+$          chapters,appendices
 dxvk              dxvk-v3.2                    https://github.com/doitsujin/dxvk                       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-Work/vkd3d-proton       v3.1                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 ```
@@ -67,6 +68,10 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
 - **Vulkan-Tools 1.4.369:** for `vulkaninfo`, which RenkuOS has no package of (M5). Pinned
   to the version of RenkuOSPorts' Vulkan headers and loader (1.4.369), since vulkaninfo is
   generated against its headers' version; 1.4.371 was the newest on 2026-12-14.
+- **Vulkan-Docs 1.4.369:** the specification's text, for the rules a driver and the WSI must
+  keep (G: host memory import). Pinned to the version of RenkuOSPorts' Vulkan headers and
+  loader (1.4.369), like Vulkan-Tools. Only `chapters` and `appendices` are checked out
+  (sparse paths are folders; the top-level licence files come with any checkout). Added 2026-12-15.
 - **libglvnd 1.7.0:** the version RenkuOSPorts' recipe builds (`sys-libs/libglvnd`), with its
   two patches; 1.7.1 is out (2026-12-14). Added 2026-12-14 for how BGLView reaches EGL and how
   EGL vendors are found on RenkuOS (M10).

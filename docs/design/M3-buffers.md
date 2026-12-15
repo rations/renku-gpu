@@ -154,8 +154,10 @@ others need. Choices of this design, recorded with the pull request:
 
 ### 3.5 What stays closed
 
-- **User pointers** (`GEM_USERPTR`): `DRM_AMDGPU_USERPTR` is off, as in Linux's build
-  (`port-config.tsv`); amdgpu refuses them.
+- **User pointers** (`GEM_USERPTR`): `DRM_AMDGPU_USERPTR` is off (`port-config.tsv`), so
+  amdgpu refuses them. *Corrected 2026-12-15:* this said "as in Linux's build". P1's build
+  had it on (R3 §8.1); M1 turned it off, to be designed later. It needs HMM and MMU notifiers
+  (`amdgpu/Kconfig:75-79`), and RenkuOS has neither.
 - **Buffer sharing by descriptor** (PRIME, sync files): the layer has no descriptors for
   DRM (M2 §3.4). Sharing between programs comes with Decision 8b's descriptor passing.
 - **User-mode queues** (`AMDGPU_USERQ*`): they need doorbell pages mapped into the program,
