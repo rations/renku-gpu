@@ -36,7 +36,7 @@ freebsd-ports     freebsd-ports                https://github.com/freebsd/freebs
 openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm,sys/kern,sys/sys
 renkuos           renkuos-source               https://github.com/RenkuOS/Source                       c661e7e8e8b1a602ba4afbd4a833be080a239155  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/kits/interface,src/kits/app,src/tests/add-ons,build/jam,docs,src/kits/game,build/config_headers,src/libs/compat,src/bin/listdev,src/apps/activitymonitor,src/libs/posix_error_mapper,src/apps/glteapot,src/kits/screensaver,src/bin/screen_blanker,src/preferences/screensaver,src/servers/launch
 renkuos-gov       renkuos-planandgovernance    https://github.com/RenkuOS/PlanAndGovernance            9ed3893ac76274e3c1b63c8a9909dfd96ebb84e9  branch:main                              -
-renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 e4b0339ed49a09023f5eead313c8417311f51ac8  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos
+renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 e4b0339ed49a09023f5eead313c8417311f51ac8  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos,media-video/ffmpeg,media-video/mpv,media-libs/libplacebo
 idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       f19d32dac7f264baf7d54984a16b63d6b7af9297  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
 idumych-mesa      idumych-mesa-renku           https://github.com/idumych/mesa-renku                   c94b1047824e494fc665f688f46d3fffa2824d3e  branch:renku/haiku-amdgpu                -
 atomozero-pvr     atomozero-powervr            https://github.com/atomozero/Source                     1d19807f8df1dc5e30ff5fb009f2a6b81755c018  branch:gpu/powervr-render                src/add-ons/kernel/drivers/gpu,headers/private/drivers,src/tests/add-ons/kernel/drivers
@@ -45,6 +45,9 @@ vulkan-tools      Vulkan-Tools-1.4.369         https://github.com/KhronosGroup/V
 vulkan-docs       Vulkan-Docs-1.4.369          https://github.com/KhronosGroup/Vulkan-Docs             v1.4.369                                  tags:^v[0-9]+\.[0-9]+\.[0-9]+$          chapters,appendices
 dxvk              dxvk-v3.2                    https://github.com/doitsujin/dxvk                       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-Work/vkd3d-proton       v3.1                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
+ffmpeg            FFmpeg-9.1                   https://github.com/FFmpeg/FFmpeg                        n9.1                                      tags:^n[0-9]+\.[0-9]+(\.[0-9]+)?$        libavcodec,libavutil,libavformat,libavfilter,fftools,doc
+ffmpeg-8          FFmpeg-8.1.3                 https://github.com/FFmpeg/FFmpeg                        n8.1.3                                    tags:^n8\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
+ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg                        n6.1.6                                    tags:^n6\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
 ```
 <!-- sources:end -->
 
@@ -200,6 +203,11 @@ vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-W
   research plan's goal runs on, so what they require of a Vulkan driver (R5: timeline
   semaphores) is read from them. DXVK's clone is `dxvk-v3.2` because `dxvk-3.2` in the
   reference directory is an unpacked release tarball used by other work, not a clone.
+- **FFmpeg 9.1, 8.1.3 and 6.1.6** (H, video, 2026-12-15): 9.1 is the newest release. The
+  other two are what RenkuOS builds against: the media kit's FFmpeg plugin uses `ffmpeg6`
+  (RenkuOSPorts `ffmpeg6-6.1.6.recipe`), and mpv uses `ffmpeg8`
+  (`ffmpeg8-8.1.3.recipe`, `mpv-0.41.0.recipe`). Their Vulkan decode and encode paths are
+  read at each version. Each `follow` stays on its own series.
 
 ## Downloads
 
