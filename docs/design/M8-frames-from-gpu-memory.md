@@ -10,7 +10,8 @@ cross the CPU twice. This note plans how they stop doing that, in three steps:
   RenkuOS team.
 
 G1 can be built in this project's own trees. G2 and G3 change app_server, so they are
-proposals that need its maintainers. This note is the design; nothing is built yet.
+proposals that need its maintainers. This note is the design. G1 is built and was run on
+the card on 2026-12-15 (§6.1); G2 and G3 are not built.
 
 Sources:
 - RenkuOS at `c661e7e8` (`renkuos-source`);
@@ -411,6 +412,48 @@ is the capability. NVIDIA's display path passes surfaces the same way
 
   The load is light: a short window test.
 - **Not tested until G2:** PRIME.
+
+### 6.1 Results on the card (2026-12-15)
+
+On an RX 9060 XT (1002:7590), RenkuOS hrev60072+2416. The driver and RADV were installed as
+non-packaged files. Each probe ran once, except `m6_tear`, which ran three times. The person
+was at the screen.
+
+- **The layer test**, with amdgpu installed but not started: 74 checks, 0 failed.
+  - Test 10's four steps all passed: the cases (19 checks), kept (3), after its area was
+    deleted (2), and through the notifier (15).
+  - Its five refusals of bad requests passed, and nothing was left behind.
+  - The syslog had all three log lines, and the pinned firmware loaded. The only error line
+    was the expected "no hold kept".
+  - The first run failed those five refusal checks. The cause was in the probe, not the
+    layer: it compared the layer's Linux error numbers with RenkuOS's `EINVAL` and
+    `EFAULT`, which are other values (`headers/os/support/Errors.h:206`, `:212`). The
+    probe was fixed, and the layer was not changed.
+- **`g1_import`**, on the new driver: 11 checks, 0 failed.
+  - All 16,384 words of the GPU's fill were read back through the area.
+  - After `delete_area`, the GPU still wrote the held pages, with no crash and no hang.
+  - Heap memory, a read-only area, a lazy-lock area and a second import of the same area
+    were refused with `VK_ERROR_INVALID_EXTERNAL_HANDLE`.
+- **`vksurfaceprobe`**: 34 passed, 0 failures, the same as M6. Its screen reads check the
+  frame's colours on the screen, so the copy-free path draws the right pixels. The person
+  saw the probe's windows.
+- **`m6_tear`**: 601 of 601 frames in 10 s (60.1 a second), and twice 301 of 301 in 5 s.
+  - The longest gaps were 16.8, 19.2 and 23.5 ms. M6's run with the same RADV install, but
+    copying, had 1,193 of 1,193 frames in 20 s and a longest gap of 144.2 ms. One run each
+    way doesn't show where M6's gap came from.
+  - The person saw the bars scroll smoothly.
+  - While it ran, its team held three "vulkan swapchain image" areas, each 0x1fb000 bytes
+    and committed. Those exist only on the import path (§2.1.1), so the frames went
+    straight into the window's bitmaps.
+- **Temperatures**: the edge sensor read 32 to 33 °C, the junction 33 to 34 °C and the
+  memory 54 °C, from 7 W idle to 13 W during `m6_tear`. The fan stayed off.
+- **The syslog**: no panic, page fault or hang.
+  - One Linux warning, printed once per boot: work queued on a deprecated workqueue. It is
+    `pr_warn_once` in `__queue_work` (`kernel/workqueue.c:2333-2336`), so Linux prints the
+    same for the same code. The work function is not named, because `%ps` prints a hidden
+    pointer here. It has not been looked into.
+- **Not measured**: CPU time per frame, with or without the copy. `m6_tear` reports only the
+  rate and the longest gap.
 
 ## 7. The person's decisions
 
