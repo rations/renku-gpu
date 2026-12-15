@@ -23,7 +23,11 @@ is tested, and what is not verified. Facts are cited as in the research notes
   render node through libdrm; no LLVM or libelf; installed like RADV.
 - [M8](M8-frames-from-gpu-memory.md): frames from GPU memory: the GPU writes into the
   window's bitmap (user pointers held by a kernel clone), then full-screen scanout through
-  PRIME descriptors (Decision 8b), then a GPU compositor proposal. Design only.
+  PRIME descriptors (Decision 8b), then a GPU compositor proposal. G1 built and run on the
+  card.
+- [M12](M12-video.md): video decode and encode: VCN 5.0.0 on (patch 0002 narrowed), RADV's
+  Vulkan Video, FFmpeg 9.1 built with Vulkan as the test tool, then the media kit. Design
+  only.
 - [A1](A1-compositor-flips.md): the compositor's page flips on amdgpu: non-blocking, one
   framebuffer per page, paced by DRM's flip and vblank events.
 - [A3](A3-modes-on-screen.md): every mode on the screen, and why the boot's REG_WAIT warning

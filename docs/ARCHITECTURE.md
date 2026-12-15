@@ -585,6 +585,7 @@ AMD first: its test machine is ready.
 | **M9** | NVIDIA: the RM package with NVKMS, and NVK's back end, M0–M8 on the RTX 4060 | the same probes, with NVK | the same gates |
 | **M10** | Zink through kopper | an OpenGL program | it renders on each card |
 | **M11** | Wine, DXVK and vkd3d-proton | their probes, as on lavapipe | they pass on each card |
+| **M12** | Video decode and encode: VCN 5.0.0, RADV's Vulkan Video, FFmpeg. Design: [M12 note](design/M12-video.md) | FFmpeg with Vulkan: test clips of each codec; an encode; a damaged clip | each decode matches FFmpeg's software decoder frame for frame; each encode reads back above a set PSNR; the damaged clip hangs nothing; the engine gates again when idle |
 
 **Until M2 works,** the machine is reached over ssh, and the screen may stay black (AGENTS.md
 §6). P5 says whether the firmware's picture lasts that long.
