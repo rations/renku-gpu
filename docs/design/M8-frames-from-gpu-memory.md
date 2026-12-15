@@ -146,8 +146,9 @@ So holding the pages, and refusing memory that can't be held, are both within th
   - Anything else is refused. The ioctl then fails, and RADV's import gives
     `VK_ERROR_INVALID_EXTERNAL_HANDLE`, as the specification allows.
 - **`hmm_range_fault`** fills the page numbers from the clone, for the range asked only.
-  `vma_lookup` answers from the team's areas. `vm_file` is never set, since only anonymous
-  areas pass.
+  `vma_lookup` answers from the holds, not the team's areas: the pages are the hold's
+  whatever the team did since (§2.2.1). `vm_file` is never set, since only anonymous areas
+  pass.
 - **The sequence never moves.** The pages can't change under the clone, so
   `mmu_interval_read_retry` is always false, and nothing calls the invalidate callback.
 - **`mmu_interval_notifier_remove`,** when amdgpu frees the buffer, unwires the range and
@@ -162,6 +163,85 @@ So holding the pages, and refusing memory that can't be held, are both within th
     memory is touched.
 - **Later, Linux-like:** the RenkuOS VM project in M3 §3.6 adds notifiers. Then the layer
   calls them, and nothing stays wired. The interface to amdgpu doesn't change.
+
+### 2.2.1 How the layer holds the pages (added 2026-12-15, before the code)
+
+**Linux on the import path, Linux v7.3:**
+- amdgpu turns each page number back into a `struct page` (`hmm_pfn_to_page`,
+  `amdgpu_ttm.c:807-813`). It builds a scatter list from the pages
+  (`sg_alloc_table_from_pages`, `:830-834`) and maps it for DMA (`dma_map_sgtable`, `:838`).
+- The buffer's `ttm_tt` is marked `TTM_TT_FLAG_EXTERNAL` (`:1348-1349`), so TTM never
+  allocates or frees its pages.
+- **Freeing comes in this order:** `amdgpu_gem_object_free` removes the notifier first
+  (`amdgpu_gem.c:159-165`), then `ttm_bo_fini`. TTM unmaps the pages for DMA
+  (`amdgpu_ttm_tt_unpin_userptr`, `amdgpu_ttm.c:859-875`) only when it destroys the buffer's
+  `ttm_tt`, after the buffer's fences have signalled.
+- **So the notifier is removed while the GPU may still be writing the pages.** A hold
+  released at `mmu_interval_notifier_remove` would let the GPU write pages that RenkuOS had
+  handed to someone else.
+
+**The layer's pages** (`layer/src/linux/page.c`): each block of pages is physically
+contiguous, aligned to its size, and found by kernel address and by physical address. Each
+counts its vmaps, DMA mappings and team mappings.
+- **A held page is a block of one page.** Its address is the page's in the kernel's clone;
+  its physical address is the page's own. So `page_to_phys`, `page_address`, `vmap` and the
+  DMA counts work on it unchanged.
+- **One allocation per hold** carries all its blocks.
+- **A held block is never freed by `__free_pages`** and never mapped into a team: the
+  node's mapping refuses it (M3 T4, "system pages must be the layer's own allocations").
+  amdgpu refuses to map a user-pointer buffer anyway (`amdgpu_gem.c:375`, `:622`).
+- **A physical page already in any block is refused.** That covers the same memory imported
+  twice, so each physical page has one block, and the lookup by physical address stays
+  unique.
+- **`hmm_pfn_to_page`** finds the held block by physical address, and nothing else.
+- **Merging:** Linux merges physically adjacent pages into one scatter entry
+  (`lib/scatterlist.c:419-426`). The layer's DMA map takes a range only inside one block
+  (`dma.c`, `dma_map_page_attrs`). The layer already keeps a merged entry inside one block:
+  `zone_device_pages_have_same_pgmap` answers "same block" (`layer/include/linux/mmzone.h`).
+  So two held pages, each its own block, are never merged; they give more entries.
+
+**When a hold ends:**
+- `mmu_interval_notifier_remove` marks the hold removed.
+- The hold is released once it is removed **and** none of its pages has a vmap or a DMA
+  mapping. That is checked under the block lock, at the remove or at the last unmap.
+- Release unwires the clone's range, deletes the clone, and returns the team's charge.
+  It may block, so it runs on a work item; `mmu_notifier_synchronize` waits for those
+  (`amdgpu_drv.c:3234`, at unload).
+- **Left over:** a `ttm_tt` can keep page pointers after its hold is released, if the
+  buffer was never mapped for DMA. amdgpu doesn't bind a buffer after removing its
+  notifier: the next command submission's `amdgpu_ttm_tt_get_user_pages` fails first,
+  because `bo->notifier.mm` is NULL (`amdgpu_ttm.c:764-768`, `amdgpu_hmm.c:160-166`). A
+  stale pointer read anyway is refused by the block table (`block_of`), as a freed layer
+  page is.
+
+**`mm` and the locks:**
+- `mmget_not_zero` is true while the program's leader isn't gone (`task.c`, the "teams"
+  listener). amdgpu holds the leader with `get_task_struct` (`amdgpu_ttm.c:1357-1358`).
+- `mmap_read_lock` is one layer read-write lock over all holds; a release takes it for
+  writing. So the VMA that `vma_lookup` gives stays valid until `mmap_read_unlock`.
+- **The VMA** spans the hold's range, `vm_file` NULL.
+
+**The checks at insert**, in order:
+1. `mm` is the caller's, and the caller is a program, not a kernel thread.
+2. The range is page-aligned, not empty, doesn't wrap, and is a user range (`IS_USER_ADDRESS`).
+3. `area_for` the start in the caller's team. `get_area_info`: the team's own, `B_FULL_LOCK`,
+   `B_WRITE_AREA`, not `B_KERNEL_AREA`, and the range wholly inside it.
+4. The limits, charged before anything is held.
+5. `clone_area` into the kernel. `get_area_info` on the clone: the same checks again, and
+   all pages present (`ram_size`), as atomozero's (`driver.cpp:382-388`).
+6. `lock_memory_etc` on the clone's range, writable (`B_READ_DEVICE`). Then
+   `get_memory_map_etc` for the physical pages (`vm.cpp:5439`).
+7. The blocks, refused if a page is in one already.
+
+Any failure undoes the steps before it.
+
+**Limits** (M3 §3.4's, extended; choices of this design):
+- **Per team:** a hold counts against the team's pin budget, shared with its mappings
+  (`driver/node.cpp`, `team_pins`), for every client, the master included.
+- **All teams:** holds together at most the GTT less one eighth, M3's GTT reserve. Every
+  held page is a GTT page to the GPU.
+- The driver registers the two checks with the layer. Without them, as in the layer test,
+  every hold is refused.
 
 ### 2.3 What G1 leaves
 
@@ -257,6 +337,16 @@ is the capability. NVIDIA's display path passes surfaces the same way
   team its socket's peer credentials name. Designed in full with G2.
 - **Nothing weakens an existing protection.** The program's area keeps its protection. The
   kernel clone is the driver's own. No area becomes cloneable that wasn't already.
+- **One side effect, RenkuOS's own:** cloning marks the program's area `B_SHARED_AREA`
+  (`vm.cpp:2520`), as every clone does, atomozero's import included. So if the program
+  forks after an import, its child shares that area instead of getting a copy. The child is
+  the program's own and had a copy of it already; nothing reaches another program. Linux
+  has the matching problem the other way: a fork's copy-on-write moves the parent's pages
+  away from the GPU.
+- **Pages the GPU may still write are never released** (§2.2.1): a hold ends only when its
+  notifier is removed and no page of it is mapped for DMA or by vmap.
+- **No page is in two blocks.** An import of memory already held is refused, so the counts
+  that keep pages alive can't be split between two holds.
 
 ## 6. Tests (G1)
 
@@ -272,6 +362,9 @@ is the capability. NVIDIA's display path passes surfaces the same way
 
   Plus the clone surviving the program's `delete_area`. Planted bugs for these checks only
   (lighter testing).
+- **Host, the layer's pages:** a held block is refused by `__free_pages` and by a team
+  mapping; a page held twice is refused; a hold with a DMA mapping outlives its remove
+  and is released at the last unmap; adjacent held pages aren't merged.
 - **On the card:**
   - an import probe: allocate a `B_FULL_LOCK` area, import it, have the GPU write it, and
     read the result on the CPU;
