@@ -35,12 +35,12 @@ Sources:
     RenkuOS form: the kernel holds a clone of the program's area while the GPU buffer lives.
     The pages are wired, and counted against M3's limits. amdgpu's own code is unchanged.
 - **G2 removes the other two** for a full-screen window (§3):
-  - It needs Decision 8b, how a GPU buffer reaches app_server. The recommendation: PRIME
+  - It needs Decision 8b, how a GPU buffer reaches app_server. Chosen: PRIME
     descriptors, the gpu module's descriptor kind from M4, passed over a Unix socket beside
     app_server's port link.
   - app_server, as master, flips the buffer onto the primary plane.
 - **G3** is a proposal only (§4).
-- **The person's decisions, before G1 code:** §7.
+- **The person's decisions:** §7. The clone and the Unix socket were chosen on 2026-12-15.
 
 ## 1. Where a frame goes today
 
@@ -284,10 +284,22 @@ is the capability. NVIDIA's display path passes surfaces the same way
 
 ## 7. The person's decisions
 
-1. **G1's kernel design** (§2.2): user pointers held by a kernel clone, wired, counted
-   against M3's limits, only for `B_FULL_LOCK` areas. Recommended. The other way is the
-   Linux-like VM project (M3 §3.6) first.
-2. **Decision 8b** (§3): (a), PRIME descriptors over a Unix socket beside the port link.
-   Recommended. Needed before G2, not before G1.
+1. **G1's kernel design** (§2.2): **chosen 2026-12-15**, user pointers held by a kernel
+   clone, wired, counted against M3's limits, only for `B_FULL_LOCK` areas.
+   - Why not the Linux-like VM project first: G1's memory is a `B_FULL_LOCK` area, wired
+     anyway, so notifiers gain G1 nothing. And amdgpu's notifier callback waits for the
+     GPU with no time limit (`amdgpu_hmm.c:64-85`, `dma_resv_wait_timeout(...,
+     MAX_SCHEDULE_TIMEOUT)`), so every VM path that changes a mapping (unmap, delete,
+     resize, protection, fork's copy-on-write, page stealing) would have to be able to
+     block on a GPU job. RenkuOS's VM runs those paths with its locks held and has no
+     drop-and-retry pattern (M3 §3.6).
+   - The Linux-like VM project stays the end state: heap memory, nothing wired. It is done
+     later together with M3 §3.6, which changes the same VM paths, and tested on a patched
+     kernel before any pull request. It replaces the clone behind the same layer
+     functions; amdgpu and Mesa don't change.
+2. **Decision 8b** (§3): **chosen 2026-12-15**, (a), PRIME descriptors over a Unix socket
+   beside the port link. Needed before G2, not before G1. Not known yet: whether
+   app_server's maintainers accept a second channel per client; that is part of G2's
+   proposal.
 3. **G2 and G3 as app_server proposals:** whether to draft them for the RenkuOS team once
-   G1 works, or to wait until H is done.
+   G1 works, or to wait until H is done. Not answered yet; not needed before G1.
