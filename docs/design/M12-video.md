@@ -144,17 +144,33 @@ Read in `vcn_v5_0_0.c` and `amdgpu_jpeg.c`.
 - each codec RADV offers decodes the test clips on the card frame for frame as FFmpeg's
   software decoder does (`-f framemd5`, the same checksums);
 - each encoder makes a file that FFmpeg's software decoder reads, with a PSNR against the
-  source above a set level (picked from a run on lavapipe or the CPU before the card run);
+  source of at least 35 dB average, at a 4 Mbit/s target. FFmpeg's CPU encoders give
+  42-45 dB on the same source (`testsrc2`, 1080p, 30 frames per second, 2 s) at their
+  defaults, and x264 38.9 dB at about 2.5 Mbit/s (FFmpeg 7.1.6, 2026-12-16). A broken
+  encoder gives well under 20 dB. The frames are paired by index, not by time: Matroska's
+  1 ms timestamps don't divide 1/30 s, and pairing by time mismatched every other frame
+  even for a lossless file;
 - the engine gates again when idle: power back to idle within a few seconds after the job.
 
 **Steps:**
 1. **The driver,** with VCN on: the syslog shows `vcn_v5_0_0` started, its firmware
    loaded with the pinned SHA-256, and the ring tests passing.
 2. **`vulkaninfo`** lists the video extensions and the video queue.
-3. **Decode:** short clips of each codec, a few seconds each. 1080p first, then one 4K
-   clip. The clips are made on the VM by FFmpeg's software encoders, so no outside file is
-   needed.
-4. **Encode:** AV1 first, then H.264 and H.265 if Mesa has them.
+3. **Decode:** 2 s clips, 1080p, of H.264 High, HEVC Main and Main 10, VP9 profiles 0
+   and 2, and AV1 main at 8 and 10 bits, then a 1 s HEVC clip at 3840x2160. Those are the
+   profiles Mesa's VCN decoder offers on VCN 5.0.0 (`src/amd/common/ac_video.c:288-346`).
+   `tools/video-clips.sh` makes them from FFmpeg's generated pattern, so no outside file
+   is needed. RenkuOSPorts' FFmpeg has no H.264, HEVC or AV1 software encoder (only
+   libvpx), so they are made on another system's FFmpeg and copied over, with their
+   SHA-256.
+   - The Vulkan run asks for Vulkan frames and downloads them. FFmpeg falls back to
+     software decoding without a word when no hardware format matches (FFmpeg 9.1
+     `fftools/ffmpeg_dec.c:1376`). hwdownload takes only hardware frames
+     (`libavfilter/vf_hwdownload.c:44`, `:61`), so a fallback fails the run instead of
+     passing it. Checked on the VM, whose lavapipe has no video queue: every Vulkan step
+     failed, and every software half decoded all its frames.
+4. **Encode:** `h264_vulkan`, `hevc_vulkan` and `av1_vulkan`, from `testsrc2` uploaded to
+   the GPU. `tools/video-test.sh` runs steps 3 to 6 on the card.
 5. **A damaged clip:** a decode clip with bytes overwritten. It may decode wrongly or fail,
    but the machine must not hang, and later decodes must still be right.
 6. **The load:** a few seconds of decoding at a time, with pauses between, and
