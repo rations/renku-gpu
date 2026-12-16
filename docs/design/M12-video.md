@@ -4,8 +4,8 @@ Copyright 2026, rations.
 
 The RX 9060 XT has a video engine, VCN 5.0.0, and a JPEG decoder, JPEG 5.0.0. Both are off
 in the port today (patch 0002, M1 §4.5). This note plans turning them on, and the userland
-that uses them: RADV's Vulkan Video, FFmpeg 9.1 over it, then the media kit. It is the
-design; nothing is built yet.
+that uses them: RADV's Vulkan Video, FFmpeg 9.1 over it, then the media kit. Steps 1 to 6
+are built and pass on the card (§6.1); the media kit (§7.3) is not started.
 
 Sources:
 - RenkuOS at `c661e7e8` (`renkuos-source`);
@@ -19,8 +19,8 @@ Sources:
 ## 0. In short
 
 - **The kernel side is built already.** Every VCN and JPEG file is in the add-on's object
-  list (`objects.tsv`), compiled and linked. Only patch 0002 keeps the blocks off. H drops
-  VCN from that patch and adds one firmware file.
+  list (`objects.tsv`), compiled and linked. Only patch 0002 kept the blocks off. H drops
+  VCN and JPEG from that patch (§7.2) and adds one firmware file.
 - **Mesa needs no code.** RADV turns Vulkan Video on by itself once the kernel reports the
   decode queue (`radv_video.c:105-108`). Which codecs it is built with is the person's
   choice (§7.1).
@@ -56,8 +56,8 @@ Sources:
 
 ### 2.1 What changes
 
-1. **Patch 0002 stops turning VCN off.** It keeps UVD and VCE off, which this card doesn't
-   have, and JPEG (§7.2).
+1. **Patch 0002 stops turning VCN and JPEG off.** It keeps UVD and VCE off, which this
+   card doesn't have. JPEG must be on for VCN to be powered (§7.2).
 2. **`install-driver.sh` adds `vcn_5_0_0.bin`** to its list of pinned files, with its
    SHA-256.
 3. **Nothing else is planned.** Every symbol VCN calls already links. What is not known is
@@ -178,6 +178,22 @@ Read in `vcn_v5_0_0.c` and `amdgpu_jpeg.c`.
 
 **Not tested here:** the media kit's path (§7.3), and JPEG decoding (no user, §4).
 
+### 6.1 Result on the card
+
+Run 2026-12-16, once, on the RX 9060 XT (1002:7590), RenkuOS hrev60072+2416, amdgpu
+started by hand from a boot that did not start it:
+- The PSP took the VCN0_RAM list (status 0), the `vcn_unified_0` and `jpeg_dec` rings came
+  up, and amdgpu started.
+- RADV lists decode H.264, H.265, AV1 and VP9, and encode H.264, H.265 and AV1, on one
+  decode queue and one encode queue.
+- `video-test.sh all` with FFmpeg 9.1: 12 of 12 passed.
+  - Decode matched the software decoders on every frame of all 8 clips (2160p H.265,
+    10-bit AV1, H.265 and VP9 among them).
+  - Encode PSNR: H.264 41.8 dB, H.265 42.0 dB, AV1 42.3 dB.
+  - The damaged H.264 stream decoded, with no hang and no kernel message, and a good clip
+    still matched after it.
+- Edge and junction 31-33 °C, memory 54 °C (its idle reading), fan 0 RPM, 2-6 W.
+
 ## 7. The person's decisions
 
 1. **Patent codecs in Mesa:** H.264 and H.265 decode and encode need
@@ -194,6 +210,13 @@ Read in `vcn_v5_0_0.c` and `amdgpu_jpeg.c`.
    - Recommended: off until a user exists, such as a VA-API port. It is one line in patch
      0002 either way.
    - **Answered 2026-12-15:** off for now.
+   - **Changed 2026-12-16: on, as Linux runs it.** With JPEG off, VCN never started on the
+     card. `is_vcn_enabled()` is false when any VCN or JPEG block is invalid
+     (`drivers/gpu/drm/amd/pm/swsmu/amdgpu_smu.c:238-250` in `linux-7.3`), so
+     `smu_dpm_set_vcn_enable()` returns 0 without powering VCN (`:260-264`). The PSP then
+     refused the VCN0_RAM list (0xFFFF3024) and the ring test timed out. Linux on the same
+     card runs JPEG on. The person chose JPEG on over patching that check. JPEG 5.0.0 needs
+     no firmware file. The kernel's check (§3) guards its jobs.
 3. **The media kit:** its FFmpeg plugin builds against FFmpeg 6.1 today
    (`build/jam/repositories/HaikuPorts/x86_64:68`). GPU decoding there needs the plugin
    moved to FFmpeg 9 (API changes not yet read), plus a Vulkan device with the software
