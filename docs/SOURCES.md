@@ -45,7 +45,7 @@ vulkan-tools      Vulkan-Tools-1.4.369         https://github.com/KhronosGroup/V
 vulkan-docs       Vulkan-Docs-1.4.369          https://github.com/KhronosGroup/Vulkan-Docs             v1.4.369                                  tags:^v[0-9]+\.[0-9]+\.[0-9]+$          chapters,appendices
 dxvk              dxvk-v3.2                    https://github.com/doitsujin/dxvk                       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-Work/vkd3d-proton       v3.1                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
-ffmpeg            FFmpeg-9.1                   https://github.com/FFmpeg/FFmpeg                        n9.1                                      tags:^n[0-9]+\.[0-9]+(\.[0-9]+)?$        libavcodec,libavutil,libavformat,libavfilter,fftools,doc
+ffmpeg            FFmpeg-9.1                   https://github.com/FFmpeg/FFmpeg                        n9.1                                      tags:^n[0-9]+\.[0-9]+(\.[0-9]+)?$        libavcodec,libavutil,libavformat,libavfilter,libavdevice,libswscale,libswresample,fftools,doc
 ffmpeg-8          FFmpeg-8.1.3                 https://github.com/FFmpeg/FFmpeg                        n8.1.3                                    tags:^n8\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
 ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg                        n6.1.6                                    tags:^n6\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
 ```

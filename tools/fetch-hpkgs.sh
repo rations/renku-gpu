@@ -11,7 +11,7 @@
 #   tools/fetch-hpkgs.sh <host> <dir> <package> ...
 #
 # A <package> may also be a requirement as haikuporter names it, such as devel:libunibreak:
-# the package that provides it in the index is fetched.
+# the package that provides its highest version in the index is fetched.
 # <name>==<version> asks for that version.
 #
 # For each <package> that is not installed: its version, architecture and SHA-256 are read
@@ -38,10 +38,10 @@ mkdir -p "$dir"
 listing=$(mktemp)
 package_repo list -v "$index" > "$listing"
 
-# provided-name package, one line per provides entry (_source packages left out)
+# provided-name version package, one line per provides entry (_source packages left out)
 provides=$(awk '
 	/^\tname: / { n = $2 }
-	/^\tprovides: / && n !~ /_source$/ { print $2, n }
+	/^\tprovides: / && n !~ /_source$/ { print $2, ($3 == "=" ? $4 : "0"), n }
 ' "$listing")
 # name version architecture checksum exact-base, one line per package in the index
 entries=$(awk '
@@ -69,7 +69,9 @@ fetch() {
 		name=${name%%==*}
 	fi
 	if [[ $name == *:* ]]; then
-		line=$(echo "$provides" | awk -v p="$name" '$1 == p {print $2; exit}')
+		# the package providing the highest version of it
+		line=$(echo "$provides" | awk -v p="$name" '$1 == p {print $2, $3}' | sort -V \
+			| tail -1 | cut -d' ' -f2)
 		[ -n "$line" ] || { echo "nothing provides: $name"; return 1; }
 		echo "$name: $line"
 		name=$line
