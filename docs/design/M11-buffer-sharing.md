@@ -308,7 +308,44 @@ unnamed one polls again. Planted bugs cover it.
 - The gpu module's planted "hook without `begin_call`" was not run. It would need a broken
   module on the card.
 - `files.cpp` and `node.cpp` are RenkuOS-side and only built, not host-tested.
-- Nothing has run on the card yet.
+
+**On the card** (RX 9060 XT, 1002:7590, RenkuOS hrev60072+2416, 2026-12-20, one run each
+unless said; the desktop came up through amdgpu after each install; light load, the GPU at
+31-34 °C edge):
+- The gpu module's probe passed 117 of 117, the seek-hook checks included.
+- `check-prime`, run 1, failed every export with `EINVAL`, a missing handle included, and then
+  hung waiting for a child.
+  - The cause was the open flags. libdrm passes `DRM_CLOEXEC | DRM_RDWR`
+    (`amdgpu_bo.c:246-249`), and those are `O_CLOEXEC | O_RDWR` (`drm.h:912-913`).
+    `O_CLOEXEC` is 0x40 in RenkuOS (`headers/posix/fcntl.h:50`), but the driver is built
+    with Linux's value, `1 << 19` (`asm-generic/fcntl.h:66`). So `drm_prime.c:538-539`
+    refused the unknown bit before it looked up the handle.
+  - The node now copies export's argument once, as it does for CTX, and translates the flags
+    on that copy. It refuses any other bit with Linux's `EINVAL` rather than pass on a RenkuOS
+    bit. Linux's handler then runs on the copy with the table's `DRM_RENDER_ALLOW`
+    (`drm_ioctl.c:680`), and the program gets its own flags back.
+  - `node.cpp` checks the RenkuOS values against RenkuOS's `fcntl.h`. Host tests cover it,
+    with 4 planted bugs, all caught.
+  - The probe also got a watchdog, so it can no longer hang.
+- `check-prime`, run 2, passed 36 of 37. The full-table child failed in its own setup:
+  RenkuOS refuses `RLIMIT_NOFILE` with a hard limit other than its largest
+  (`vfs.cpp:5363-5366`). The probe now lowers only the soft limit.
+- `check-prime`, run 3, passed 37 of 37: export, seek, the same handle on re-import,
+  `poll`, the dma-buf ioctls, sync files, every refusal in §5, three child teams (after the
+  creator exited, and after the holder was killed), `EMFILE` with a full table, and GTT usage
+  back where it started.
+- `check-submit` passed 43 of 43.
+- Way of the Hunter 2, run 4: the failing allocation of §1.1 is gone. Wine no longer logs
+  `res -2`.
+  - The game's shared resources open in Wine. The two warnings after each open are the
+    optional keyed-mutex and sync opens (`win32u/d3dkmt.c:1599-1601`).
+  - The game made its 1920×1080 swapchain and ran for 167 s, then crashed with an access
+    violation in its own code (reading `0x0000001d00000027`; no symbols; no minidump written).
+    The screen was black with the cursor until then.
+  - Every memory field in the crash report is 0, as in run 1, so they say nothing.
+  - Not yet known: whether that crash comes from the GPU path.
+- Not seen yet: the export call itself in a trace of the game (§6). The game was run without
+  strace, so the trace would not slow it.
 
 ## Licences
 
