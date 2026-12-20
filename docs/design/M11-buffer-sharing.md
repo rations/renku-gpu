@@ -272,6 +272,44 @@ first):
   (`dlls/win32u/vulkan.c:1001-1008`). They use timeline semaphores and syncobj descriptors,
   which M4 gives. Seen when the game runs.
 
+## 7. As built (2026-12-20)
+
+**RenkuOS dev tree**, on the 2416 work branch:
+- the gpu module's seek hook (`gpu_file_hooks.seek`, NULL meaning `ESPIPE`, called inside
+  `begin_call`/`end_call`);
+- its test driver and probe: seek through the hook, the `EINVAL` refusals, `ESPIPE` for an
+  owner with no hook, and seek failing after the owner detaches.
+
+**Driver tree:**
+- the layer:
+  - it records dma-buf's mount and lets its files be installed (§3.2);
+  - `FMODE_LSEEK` is set and `vfs_llseek` added;
+  - the seek hook goes through `files.cpp`;
+  - select takes write, and wake-ups carry their events.
+- the node: both PRIME commands are open (§3.1).
+
+**libdrm tree:** `check-prime`, the probe in §5; `check-submit` no longer expects PRIME to be
+refused.
+
+**Found while building:** `dma_buf_poll` wakes its own waiter when the buffer is idle
+(`dma-buf.c:357-370`). The old bridge polled again on every wake-up, so a select on an idle
+dma-buf would have looped. Now each wake-up names its events (`EPOLLIN`/`EPOLLOUT`), and only an
+unnamed one polls again. Planted bugs cover it.
+
+**Run on the build machine:**
+- the layer's host suite passes in full (`test_fd` 298 checks, `test_commands` 24);
+- 20 planted-bug rows for `fd` and `vfs` are all caught;
+- the RenkuOS VM builds the gpu module, its test driver and probe, the driver, the accelerant
+  and both probes without errors.
+
+**Not done:**
+- The planted "missing offset check" in §5 does not apply. The offset rules are in dma-buf.c's
+  own `llseek`, which is Linux's code unchanged; the host test checks them through a fake.
+- The gpu module's planted "hook without `begin_call`" was not run. It would need a broken
+  module on the card.
+- `files.cpp` and `node.cpp` are RenkuOS-side and only built, not host-tested.
+- Nothing has run on the card yet.
+
 ## Licences
 
 `drm_prime.c` is MIT; `dma-buf.c` is GPL-2.0-only; `amdgpu_dma_buf.c` is MIT. All three are in
