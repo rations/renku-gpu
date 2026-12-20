@@ -30,8 +30,8 @@ is not pinned in SOURCES.md, because it is a dev tree, not a release.
   - `fget` finds them, so `dma_buf_get` can check them;
   - select learns the write event, which dma-buf's poll answers.
 - **New in the node:** the two PRIME ioctls are forwarded, not refused.
-- **Two choices for the person** (§3.6): imports from another device are refused for now,
-  and dma-buf's own ioctls are open as Linux has them.
+- **The person's choices** (§3.6, 2026-12-20): imports from another device are allowed, and
+  dma-buf's own ioctls are open, both as Linux has them.
 
 ## 1. What Linux does, and who needs it
 
@@ -193,18 +193,18 @@ ioctl right before the failure (§4).
 - **dma-buf heaps** (`/dev/dma_heap`), **udmabuf**, **DRM leases** (`file_clone_open`,
   `layer/src/linux/vfs.c:600-604`): not offered.
 
-### 3.6 Choices for the person
+### 3.6 The person's choices
 
-- **C1. Imports from another device. Recommended: refused for now.**
+- **C1. Imports from another device. The person chose (2026-12-20): allowed, as Linux
+  does.** (Recommended had been: refused for now.)
   - The case can't arise with one card. With two, amdgpu's dynamic attach can pin the
-    exporter's buffer in GTT (§1.2). That pin is charged to no team (M3 §3.4), and the path
-    has not been tested.
-  - How: a patch in the driver tree's series. `amdgpu_gem_prime_import` returns `-EOPNOTSUPP`
-    for a dma-buf that isn't this device's own, before it attaches.
-  - The refusal is a new failure, not a check made to succeed (AGENTS.md §9). It is lifted
-    with its own note when a second card is tested.
+    exporter's buffer in GTT (§1.2), as Linux does.
+  - **Accepted with it:** that pin is charged to no team (M3 §3.4), and the path is untested
+    until a second card is. Linux bounds it the same way, by the buffers the exporter made.
+  - No patch: amdgpu's import runs unchanged.
   - Not verified: whether the driver binds more than one card today.
-- **C2. dma-buf's own ioctls. Recommended: open as Linux has them.**
+- **C2. dma-buf's own ioctls. The person chose (2026-12-20): open as Linux has them**, as
+  recommended.
   - `SYNC`, `SET_NAME`, `EXPORT_SYNC_FILE` and `IMPORT_SYNC_FILE`, with Linux's checks
     (`dma-buf.c:540-592`).
   - The sync files they make or take are M4's.
@@ -221,10 +221,10 @@ ioctl right before the failure (§4).
 | Another kind of descriptor is passed to import (a socket, a sync file, a file) | `fget` gives `NULL` for anything that isn't the layer's, so `-EBADF`. A sync file gives `-EINVAL` from `dma_buf_get` (`dma-buf.c:841-847`). |
 | Bad flags, bad handle | `-EINVAL` (`drm_prime.c:538-539`) and `-ENOENT` (`:440-442`), from Linux's code. |
 | Kernel memory exhausted by exports or imports | One dma-buf per buffer, and one handle per dma-buf per file (§3.1). Descriptors are bounded by RenkuOS's table. A full table gives `-EMFILE` before anything is made, and a failed export gives the number back (`drm_prime.c:516-524`). |
-| Pinned memory exhausted through imported buffers | Mapping an imported buffer pins it against the mapping team's limit (`driver/node.cpp:518-544`). Imports from another device, which could pin uncharged, are refused (C1). |
+| Pinned memory exhausted through imported buffers | Mapping an imported buffer pins it against the mapping team's limit (`driver/node.cpp:518-544`). Imports from another device can pin in GTT uncharged, as on Linux; accepted (C1), and only possible with two cards. |
 | Driver code reached after unload | The owner's detach (M4 §3.3). The seek hook goes through `begin_call` like the others (§3.3). |
 | A seek used as an oracle or to move a position | `dma_buf_llseek` keeps no position. It returns only the size or 0 (`dma-buf.c:251-276`). |
-| A shim turning a failing check into success | None. The new paths call Linux's code, and its errors reach the program. C1 adds a failure. |
+| A shim turning a failing check into success | None. The new paths call Linux's code, and its errors reach the program. |
 
 ## 5. Tests
 
@@ -259,7 +259,7 @@ first):
 - After it passes: the game, with `strace -e ioctl` on its team for the first run, to see the
   export succeed where it was refused.
 
-**Not tested:** imports from another device (refused, C1); a second card.
+**Not tested:** imports from another device (C1), which need a second card.
 
 ## 6. Not verified
 
