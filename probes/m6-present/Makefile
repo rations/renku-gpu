@@ -8,10 +8,15 @@
 CXXFLAGS ?= -O1 -g
 CXXFLAGS += -Wall
 
+all: vksurfaceprobe presentmodeprobe
+
 vksurfaceprobe: vksurfaceprobe.cpp
 	$(CXX) $(CXXFLAGS) -o $@ vksurfaceprobe.cpp -lbe -lvulkan
 
-clean:
-	rm -f vksurfaceprobe
+presentmodeprobe: presentmodeprobe.cpp
+	$(CXX) $(CXXFLAGS) -o $@ presentmodeprobe.cpp -lbe -lvulkan
 
-.PHONY: clean
+clean:
+	rm -f vksurfaceprobe presentmodeprobe
+
+.PHONY: all clean

@@ -46,3 +46,21 @@ It takes the first device the loader lists. To run it on a driver that is not in
 the loader at that driver's manifest alone with `VK_DRIVER_FILES`. Over ssh, `LIBRARY_PATH`
 starts empty, so give it in full. Run it from a session on the machine's desktop, or over ssh
 while the desktop is up: the window opens on the machine's screen.
+
+## presentmodeprobe
+
+`presentmodeprobe.cpp` is this project's own (MIT). It checks that a swapchain changes its
+present mode at a present, with no new swapchain (`VK_KHR_swapchain_maintenance1`), which is
+what lets vkd3d-proton switch vsync on and off without remaking the swapchain
+(`libs/vkd3d/swapchain.c:2290-2299` in vkd3d-proton 3.2):
+
+- `VkSurfacePresentModeCompatibilityKHR` lists FIFO, IMMEDIATE and MAILBOX for each of them,
+  the queried mode first, also into a one-entry array;
+- a swapchain made with FIFO and allowed {FIFO, IMMEDIATE}: 60 FIFO presents are paced at the
+  screen's rate, 60 that ask for IMMEDIATE (`VkSwapchainPresentModeInfoKHR`) are not, 60 FIFO
+  ones after them are paced again, and the window shows each run's colour;
+- a swapchain made with IMMEDIATE and allowed {IMMEDIATE, FIFO}: unpaced, then paced once its
+  presents ask for FIFO.
+
+The load: one 200×200 window for about five seconds, about 300 presents of a cleared image,
+no shaders. It is built and run as vksurfaceprobe is (`make presentmodeprobe`).
