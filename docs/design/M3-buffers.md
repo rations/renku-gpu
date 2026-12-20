@@ -234,7 +234,8 @@ Built on the VM for hrev60072+2416; run on the card the same day (§8).
 - *Release order:* the team-map count of a system buffer's pages goes first, then the pin,
   the reference and the file.
 - *Per-client limits:* the gpu module's defaults, 16,384 mappings and 64 GiB, not set from
-  the card's sizes. The team limit (half of what render clients may pin together, about
+  the card's sizes. (Since 2026-12-20 per team, 65,530 mappings, M0 §6.4: a game reached
+  16,384.) The team limit (half of what render clients may pin together, about
   14 GiB on a 16 GiB card) is lower, so it is the one that binds.
 - *Past a limit:* the pin returns `-ENOMEM`, which reaches the program as `ENOMEM`
   (`B_NO_MEMORY`).

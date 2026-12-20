@@ -509,7 +509,7 @@ content do what only an add-on install could, at once and without a reboot.
 | T7 | A program uses memory after it is freed, through a leftover CPU mapping or `fork()` (A1) | Memory stays allocated while any CPU mapping of it exists, as Linux does (§1.5). RenkuOS gives no notice of copies on `fork()` (§4.2), so this needs a design and a test before M3 (C9) |
 | T8 | A program takes the display, or reads the screen (A1, A3) | The master is the first opener of the display node, app_server, which opens it at start-up. `SET_MASTER` only for the team that was master. `GETFB` handles only for the master (§1.4). Full-screen programs get a lease (S2) |
 | T9 | A program raises its GPU priority to starve others (A1) | High priority only for the master (S3) |
-| T10 | A job hangs the GPU, or one program exhausts VRAM (A1, A2) | The timeout and reset of §1.10, with guilty contexts refused afterwards. A per-open-file VRAM and GTT limit (radeon_hd already has `RADEON_GPU_GTT_MAX_BYTES`, `render_node.cpp:1367`) |
+| T10 | A job hangs the GPU, or one program exhausts VRAM (A1, A2) | The timeout and reset of §1.10, with guilty contexts refused afterwards. A per-open-file VRAM and GTT limit (radeon_hd already has `RADEON_GPU_GTT_MAX_BYTES`, `render_node.cpp:1367`). CPU mappings of GPU memory are limited per team, over all its open files: 65,530 by default, as Linux's `vm.max_map_count` (§8, C10) |
 | T11 | A team's death leaves GPU work or memory behind (A1) | The free hook waits for the client's work, then frees its address space and buffers. If it can't, it leaks rather than frees what the GPU may still use (as `render_node.cpp:2383-2400`) |
 | T12 | A hostile EDID or DisplayPort message (A4) | DRM's checks kept, with nothing stubbed out. EDID and DP code fuzzed in user space, since it is plain parsing (C11) |
 | T13 | Replaced or rolled-back firmware (A5) | Files only from the pinned linux-firmware or NVIDIA release, with checksums recorded (AGENTS.md §9). AMD's PSP and NVIDIA's boot ROM verify signatures (§1.9). `fw_load_type` fixed to PSP loading. Rollback: not verified (§1.9) |
@@ -608,6 +608,14 @@ items apply, and how each was met or tested.
   - A hung job is reset within the timeout.
   - A guilty context is refused afterwards.
   - Each open file has a memory limit.
+  - Each team has a limit on its CPU mappings of GPU memory, over all of its open files, so
+    opening the device again gives no more: by default 65,530 mappings, Linux's
+    `DEFAULT_MAX_MAP_COUNT` (`linux-7.3 include/linux/mm.h:208-209`, checked at
+    `mm/mmap.c:381`), and 64 GiB. The kernel driver settings file `gpu` may change them, read
+    at boot, up to 16 times the default. That file is in the user's settings, which every
+    program may write, as for every driver's settings; the cap is what still holds then. The
+    first refusal for a team is logged. (The person's choice, 2026-12-20, replacing the
+    per-client 16,384 from radeon_hd, after a game stopped there.)
   - Tested with a deliberately bad command buffer (M4).
 - **C11. Failure paths tested.**
   - Each ioctl is tested with bad sizes, bad pointers (including kernel addresses), bad

@@ -471,6 +471,12 @@ descriptors (S5), which come later.
   no per-team area limit that R4 found (R4 §12).
 - **The numbers are a choice made when the module is written.** radeon_hd allows 16,384
   mappings and 256 MiB of GTT per client (R5 §2, §3.3). They are recorded with the pull request.
+- **Changed 2026-12-20 (the person's choice): per team, 65,530, as Linux.** A game stopped at
+  16,384. The limits now cover all of a team's clients, as `vm.max_map_count` covers a Linux
+  process (`linux-7.3 include/linux/mm.h:208-209`, `mm/mmap.c:381`); the settings file `gpu`
+  (`max_mappings`, `max_mapped_bytes`) may change them at boot, up to 16 times the default;
+  the first refusal per team is logged. R9 C10 has the security side. Built in RenkuOS dev
+  tree commit `32236250` ("gpu: limit mappings per team"), tested by `99dee6aa`.
 
 ### 6.5 As built (part 3)
 
@@ -500,7 +506,8 @@ Settled while writing the module's third part, at `ba6f37a4`:
   - **Each mapping and unmapping still calls `set_mtrrs()`,** which rewrites the same MTRRs
     on every CPU, as every write-combined frame buffer mapping already does.
 - **Limits:**
-  - by default 16,384 mappings, radeon_hd's number (§6.4), and 64 GiB per client;
+  - by default 16,384 mappings, radeon_hd's number (§6.4), and 64 GiB per client (since
+    2026-12-20: per team, 65,530 mappings and 64 GiB, §6.4);
   - a driver sets its own in its open hook, from the card's memory sizes;
   - at a limit, mappings whose area is gone (after `exec()`) are forgotten first, so they
     don't count;
