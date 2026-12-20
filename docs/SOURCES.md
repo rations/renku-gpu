@@ -45,6 +45,7 @@ vulkan-tools      Vulkan-Tools-1.4.369         https://github.com/KhronosGroup/V
 vulkan-docs       Vulkan-Docs-1.4.369          https://github.com/KhronosGroup/Vulkan-Docs             v1.4.369                                  tags:^v[0-9]+\.[0-9]+\.[0-9]+$          chapters,appendices
 dxvk              dxvk-v3.2                    https://github.com/doitsujin/dxvk                       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-Work/vkd3d-proton       v3.1                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
+vkd3d-proton-3.2  vkd3d-proton-3.2             https://github.com/HansKristian-Work/vkd3d-proton       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 ffmpeg            FFmpeg-9.1                   https://github.com/FFmpeg/FFmpeg                        n9.1                                      tags:^n[0-9]+\.[0-9]+(\.[0-9]+)?$        libavcodec,libavutil,libavformat,libavfilter,libavdevice,libswscale,libswresample,fftools,doc
 ffmpeg-8          FFmpeg-8.1.3                 https://github.com/FFmpeg/FFmpeg                        n8.1.3                                    tags:^n8\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
 ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg                        n6.1.6                                    tags:^n6\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
@@ -203,6 +204,9 @@ ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg 
   research plan's goal runs on, so what they require of a Vulkan driver (R5: timeline
   semaphores) is read from them. DXVK's clone is `dxvk-v3.2` because `dxvk-3.2` in the
   reference directory is an unpacked release tarball used by other work, not a clone.
+- **vkd3d-proton v3.2** (2026-12-20): the newest release, and the version a game run on the
+  card loads (its log: "applicationVersion: 3.2.0"). Read for buffer sharing (M11 note).
+  The 3.1 clone is kept for the notes that cite it.
 - **FFmpeg 9.1, 8.1.3 and 6.1.6** (H, video, 2026-12-15): 9.1 is the newest release. The
   other two are what RenkuOS builds against: the media kit's FFmpeg plugin uses `ffmpeg6`
   (RenkuOSPorts `ffmpeg6-6.1.6.recipe`), and mpv uses `ffmpeg8`

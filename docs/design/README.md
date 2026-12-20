@@ -25,6 +25,9 @@ is tested, and what is not verified. Facts are cited as in the research notes
   window's bitmap (user pointers held by a kernel clone), then full-screen scanout through
   PRIME descriptors (Decision 8b), then a GPU compositor proposal. G1 built and run on the
   card.
+- [M11](M11-buffer-sharing.md): buffer sharing by descriptor (PRIME): dma-bufs as the gpu
+  module's descriptors, a seek hook, the node forwarding PRIME; what a Direct3D 12 game under
+  Wine needs at start. Design only.
 - [M12](M12-video.md): video decode and encode: VCN 5.0.0 on (patch 0002 narrowed), RADV's
   Vulkan Video, FFmpeg 9.1 built with Vulkan as the test tool, then the media kit. Design
   only.
