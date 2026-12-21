@@ -21,7 +21,7 @@ Linux (R3 §1.3–1.4).
 | 3 | NVIDIA | **NVIDIA's open RM in its own package, with a new NVK `nvkmd` back end** (K2 with U2). This was already the preferred option. | A GSP client of our own (K3) |
 | 4 | Shared kernel core | **A `generic/gpu` kernel module:** timeline sync objects, the device-node convention, firmware loading, mapping into teams, area import | Each driver keeps its own |
 | 5 | Sync objects | **Kernel timeline sync objects with Linux's `drm_syncobj` semantics, written fresh or from MIT and ISC sources** | Mesa's emulated timelines |
-| 6 | Presenting | **Mesa's buffer copy with R6's fixes first, then zero-copy into app_server (Z1); OpenGL through zink's Vulkan swapchain path** | Exporting the driver's own mappings to app_server (Z2) |
+| 6 | Presenting | **Mesa's buffer copy with R6's fixes first, then zero-copy into app_server (Z1); OpenGL through radeonsi on AMD (the person's choice of 2026-12-14, M5 note §5) and through zink's Vulkan swapchain path on NVIDIA** | Exporting the driver's own mappings to app_server (Z2) |
 | 7 | idumych's and atomozero's drivers | **radeon_hd keeps GFX8 and the older cards' display. pvr moves to the shared sync objects and area import, and gets the surface.** | Shape the new design to fit their current interfaces |
 | 8 | Display | **The GPU drivers drive the screen from the start: modes and refresh rates, several monitors with hotplug, vsync, frames scanned out from GPU memory. Corrected (R8 §10): implement the RenkuOS team's proposed accelerant head API (`renkuos-planandgovernance/multi-monitor-design.md`) in a KMS accelerant for amdgpu and an NVKMS accelerant for NVIDIA (8a), and propose the hooks GPU scanout needs as additions to it.** Chosen 2026-12-04. Several monitors are designed in but switched on only once RenkuOS has the head API. | app_server speaks KMS itself (R8's first recommendation); a display interface per driver |
 
@@ -38,7 +38,8 @@ These are not open. They come from the project's goal, or from the user's earlie
 directions, and the options below assume them.
 
 - **Mesa's own Vulkan drivers, changed as little as possible:** RADV for AMD, and NVK for
-  NVIDIA GPUs with a GSP. Zink provides OpenGL on top of them.
+  NVIDIA GPUs with a GSP. OpenGL is radeonsi on AMD, as on Linux, and Zink on NVK for
+  NVIDIA (corrected 2026-12-14, M5 note §5).
 - **Presenting through `VK_RENKU_surface`,** the swapchain lavapipe uses today. Wine's Vulkan,
   DXVK and vkd3d-proton then need no changes of their own.
 - **Display is part of the goal, not a later step** (the user's direction, 2026-12-04). The
@@ -372,8 +373,9 @@ From R6.
 - **Z2 is not recommended.** It would hand app_server the driver's own mapping, which needs a
   new kernel option and a change in every winsys. It also undoes radeon_hd's choice to keep
   team mappings private (R6 §3.3).
-- **OpenGL:** zink's Vulkan swapchain path (kopper) gets a RenkuOS case, so OpenGL and
-  Vulkan present the same way. atomozero's zink-specific EGL code would move there (R6 §4).
+- **OpenGL:** on NVIDIA, zink's Vulkan swapchain path (kopper) gets a RenkuOS case, so
+  OpenGL and Vulkan present the same way. On AMD, OpenGL is radeonsi, presented through
+  RenkuOS's EGL driver (corrected 2026-12-14; M10 note). atomozero's zink-specific EGL code would move there (R6 §4).
   *Not verified:* what the EGL driver needs for this.
 
 ## 7. Decision 7: idumych's and atomozero's work
@@ -583,7 +585,7 @@ AMD first: its test machine is ready.
 | **M7** | Several monitors and hotplug. **Waits for RenkuOS's head API** (Decision 8) | two monitors; unplug and replug one | each gets its own mode and refresh rate; windows move between them; after replugging, the screen comes back as it was |
 | **M8** | Frames from GPU memory | a full-screen Vulkan program; a windowed one (Z1, then planes) | the full-screen frame is scanned out without a copy; the windowed one has no CPU copy in the application; frame times measured against M6 |
 | **M9** | NVIDIA: the RM package with NVKMS, and NVK's back end, M0–M8 on the RTX 4060 | the same probes, with NVK | the same gates |
-| **M10** | Zink through kopper | an OpenGL program | it renders on each card |
+| **M10** | OpenGL: radeonsi on AMD ([M10 note](design/M10-opengl.md)), Zink through kopper on NVIDIA | an OpenGL program | it renders on each card |
 | **M11** | Wine, DXVK and vkd3d-proton | their probes, as on lavapipe | they pass on each card |
 | **M12** | Video decode and encode: VCN 5.0.0, RADV's Vulkan Video, FFmpeg. Design: [M12 note](design/M12-video.md) | FFmpeg with Vulkan: test clips of each codec; an encode; a damaged clip | each decode matches FFmpeg's software decoder frame for frame; each encode reads back above a set PSNR; the damaged clip hangs nothing; the engine gates again when idle |
 
@@ -624,7 +626,7 @@ and any condition, such as "K1, if P1 shows …".
 | 3 | NVIDIA | K2 with U2: NVIDIA's open RM in its own package, a new NVK `nvkmd` back end | 2026-12-04 | confirmed |
 | 4 | Shared kernel core | a `generic/gpu` kernel module | 2026-12-04 | |
 | 5 | Sync objects | kernel timeline sync objects with `drm_syncobj` semantics, fresh or from MIT and ISC sources | 2026-12-04 | |
-| 6 | Presenting | buffer copy with R6's fixes, then Z1; OpenGL through zink | 2026-12-04 | |
+| 6 | Presenting | buffer copy with R6's fixes, then Z1; OpenGL through zink | 2026-12-04 | 2026-12-14: on AMD, OpenGL through radeonsi instead (M5 note §5); Zink stays for NVIDIA |
 | 7 | idumych's and atomozero's drivers | radeon_hd keeps GFX8 and older cards' display; pvr moves to the shared core and gets the surface | 2026-12-04 | |
 | 8 | Display | R8 §10: the RenkuOS head API (`multi-monitor-design.md`), implemented in a KMS accelerant (amdgpu) and an NVKMS accelerant (NVIDIA); scanout hooks proposed as additions | 2026-12-04 | display is in the goal. Re-decided after R8 §10 (the first choice, app_server speaking KMS itself, was made before R8 had read the proposal). **Several monitors are designed in, and switched on when RenkuOS has the head API**; until then the version 1 hooks drive the primary head. |
 | 8a | NVIDIA's display path | N2: NVKMS's own ioctls, an NVIDIA-only display path in app_server | 2026-12-04 | R8 had recommended N1 (`nvidia-drm`) |

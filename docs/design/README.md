@@ -27,10 +27,10 @@ is tested, and what is not verified. Facts are cited as in the research notes
   card.
 - [M11](M11-buffer-sharing.md): buffer sharing by descriptor (PRIME): dma-bufs as the gpu
   module's descriptors, a seek hook, the node forwarding PRIME; what a Direct3D 12 game under
-  Wine needs at start. Design only.
+  Wine needs at start. Built and run on the card.
 - [M12](M12-video.md): video decode and encode: VCN 5.0.0 on (patch 0002 narrowed), RADV's
-  Vulkan Video, FFmpeg 9.1 built with Vulkan as the test tool, then the media kit. Design
-  only.
+  Vulkan Video, FFmpeg 9.1 built with Vulkan as the test tool, then the media kit. Built and
+  run on the card; the media kit is not done.
 - [A1](A1-compositor-flips.md): the compositor's page flips on amdgpu: non-blocking, one
   framebuffer per page, paced by DRM's flip and vblank events.
 - [A3](A3-modes-on-screen.md): every mode on the screen, and why the boot's REG_WAIT warning
