@@ -29,6 +29,7 @@ nvidia-ogkm-570   open-gpu-kernel-modules-570.144 https://github.com/NVIDIA/open
 linux-firmware    linux-firmware-20261124      https://gitlab.com/kernel-firmware/linux-firmware.git   20261124                                  tags:^[0-9]{8}$                          nvidia,amdgpu,LICENSES
 libdrm            libdrm-2.4.134               https://gitlab.freedesktop.org/mesa/drm.git             libdrm-2.4.134                            tags:^libdrm-[0-9.]+$                    -
 mesa              mesa-26.3.1                  https://gitlab.freedesktop.org/mesa/mesa.git            mesa-26.3.1                               tags:^mesa-[0-9]+\.[0-9]+\.[0-9]+$       -
+mesa-26.3.2       mesa-26.3.2                  https://gitlab.freedesktop.org/mesa/mesa.git            mesa-26.3.2                               tags:^mesa-[0-9]+\.[0-9]+\.[0-9]+$       -
 libglvnd          libglvnd-1.7.0               https://gitlab.freedesktop.org/glvnd/libglvnd.git       v1.7.0                                    tags:^v[0-9]+\.[0-9]+\.[0-9]+$          -
 freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebsd-src                  release/15.1.0                            tags:^release/[0-9]+\.[0-9]+\.0$         sys/compat/linuxkpi,sys/dev/pci,sys/vm
 drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
@@ -46,6 +47,7 @@ vulkan-docs       Vulkan-Docs-1.4.369          https://github.com/KhronosGroup/V
 dxvk              dxvk-v3.2                    https://github.com/doitsujin/dxvk                       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 vkd3d-proton      vkd3d-proton-3.1             https://github.com/HansKristian-Work/vkd3d-proton       v3.1                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
 vkd3d-proton-3.2  vkd3d-proton-3.2             https://github.com/HansKristian-Work/vkd3d-proton       v3.2                                      tags:^v[0-9]+\.[0-9]+(\.[0-9]+)?$       -
+dxil-spirv        dxil-spirv-7ce4a2d           https://github.com/HansKristian-Work/dxil-spirv         7ce4a2d2aae92fd4a078c10a59178bafa0668af0  -                                        -
 ffmpeg            FFmpeg-9.1                   https://github.com/FFmpeg/FFmpeg                        n9.1                                      tags:^n[0-9]+\.[0-9]+(\.[0-9]+)?$        libavcodec,libavutil,libavformat,libavfilter,libavdevice,libswscale,libswresample,fftools,doc
 ffmpeg-8          FFmpeg-8.1.3                 https://github.com/FFmpeg/FFmpeg                        n8.1.3                                    tags:^n8\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
 ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg                        n6.1.6                                    tags:^n6\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
@@ -207,6 +209,13 @@ ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg 
 - **vkd3d-proton v3.2** (2026-12-20): the newest release, and the version a game run on the
   card loads (its log: "applicationVersion: 3.2.0"). Read for buffer sharing (M11 note).
   The 3.1 clone is kept for the notes that cite it.
+- **Mesa 26.3.2** (2026-12-21): the newest release (`fetch-refs.sh --check mesa`). Read for
+  its fixes since 26.3.1, the version the graphics packages and the Mesa dev branch are on.
+  The 26.3.1 clone stays the main pin until the packages move.
+- **dxil-spirv 7ce4a2d** (2026-12-21): the commit vkd3d-proton v3.2 pins as its
+  `subprojects/dxil-spirv` submodule (`git ls-tree v3.2 subprojects/dxil-spirv`). It turns
+  the game's DXIL into SPIR-V, so its output is what RADV compiles. It has no releases, and it
+  follows vkd3d-proton's pin rather than a branch, so `follow` is `-`.
 - **FFmpeg 9.1, 8.1.3 and 6.1.6** (H, video, 2026-12-15): 9.1 is the newest release. The
   other two are what RenkuOS builds against: the media kit's FFmpeg plugin uses `ffmpeg6`
   (RenkuOSPorts `ffmpeg6-6.1.6.recipe`), and mpv uses `ffmpeg8`
