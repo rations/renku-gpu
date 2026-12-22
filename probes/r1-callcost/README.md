@@ -90,3 +90,33 @@ game doesn't remap memory while it plays.
 The last row is what differs in the game: on RenkuOS a window's frames are imported host memory,
 RADV lists it in every submission, and amdgpu looks up each of its pages every time
 (`amdgpu_cs.c:902-924`), each under one spinlock of the layer.
+
+### With the lookup gone, 2026-12-22
+
+The driver's patch 0007 looks a userptr's pages up once and again only when its notifier's sequence
+has moved. The same card and system, `callcost hostptr`, 2 runs:
+
+| imported host buffers of 8 MiB | before | after |
+|---|---|---|
+| 1 | 61 to 66 us | 18 to 19 us |
+| 2 | 115 us | 17 us |
+| 3 | 166 to 177 us | 17 to 21 us |
+| 4 | 227 to 250 us | 18 to 21 us |
+
+The other tests (`submit`, `lists`, `query`, `round`) are as they were. In the game, one run of about 9
+minutes, roughly the same place and the same settings (the place was judged by the person playing):
+
+| | before | after |
+|---|---|---|
+| frames per second | 26 | 27 to 30 |
+| queue thread, kernel time | 59 to 72% | 38% |
+| the same, for each frame | 23 to 26 ms | 13 ms |
+| queue thread running | 65% | 42% |
+| card's load and clock | 50 to 60%, 1.6 to 1.8 GHz | 55%, 1.9 GHz |
+
+The run ended with exit code 0, no fault, no amdgpu error; the hottest reading was 66 °C. The queue
+thread no longer limits the game: no thread sampled runs more than 42% of the time, and all of them mostly
+wait. wineserver runs 21% of the time. Under Wine 12.0~rc2 REVISION 5 every sleep and wake of
+`WaitOnAddress`, SRW locks and condition variables is a wineserver request on RenkuOS (Wine's futexes are
+for Linux and macOS), which is the next thing to change. The 13 ms that are left, against 3 ms on
+Linux, are not explained yet.
