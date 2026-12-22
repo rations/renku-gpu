@@ -54,6 +54,7 @@ main(int argc, char **argv)
 	double seconds = argc > 2 ? atof(argv[2]) : 3;
 	int lines = argc > 3 ? atoi(argv[3]) : 12;
 	team_id team = -1;
+	int32 most = 0;
 	team_info info;
 	int32 cookie = 0;
 
@@ -64,8 +65,12 @@ main(int argc, char **argv)
 	}
 	while (get_next_team_info(&cookie, &info) == B_OK) {
 		if (info.team != getpid() && (info.team == atoi(argv[1])
-				|| strstr(info.args, argv[1]) != NULL))
-			team = info.team;	/* the newest that matches */
+				|| strstr(info.args, argv[1]) != NULL)
+				&& info.thread_count > most) {
+			/* the one with the most threads, not a launcher's */
+			team = info.team;
+			most = info.thread_count;
+		}
 	}
 	if (team < 0) {
 		fprintf(stderr, "no team matches %s\n", argv[1]);

@@ -7,6 +7,10 @@ goes. None of them loads the GPU for more than a few seconds.
 |---|---|---|
 | `callcost.c` | RenkuOS, Linux | the cost of single Vulkan calls (submit, wait, sparse binds, memory, maps), alone or beside other threads (`-b spin:12`) |
 | `threadtimes.c` | RenkuOS | user and kernel time of each thread of a running program |
+| `threadstates.c` | RenkuOS | how often some threads are running, ready or waiting, sampled |
+| `gpuload.c` | RenkuOS | the card's clock, load, power and temperature, once a second |
+| `linuxload.py` | Linux | both of those for a program on Linux, from sysfs and `/proc` |
+| `linuxcalls.sh` | Linux, root | how many ioctls of each kind each thread makes, counted by the kernel |
 | `d3d12cost.cpp` | Wine, Windows | the same as `callcost` through Direct3D 12 |
 | `semcost.c` | RenkuOS, no GPU | how long two threads take to hand a turn to and fro beside busy threads, and the rhythm of the slow turns |
 | `starvecost.c` | RenkuOS, no GPU | whether busy low priority threads still run beside many such pairs |
@@ -52,4 +56,37 @@ driver and RADV, only the kernel changed; everything beside 12 busy threads:
 With nothing beside it, submit and wait takes 48 to 51 us on both kernels, and 256 sparse binds
 take 23 to 30 ms.
 
-Not tested yet: the fixed kernel in a game.
+## In a game: where the frame time goes, 2026-12-22
+
+Way of the Hunter 2 (Direct3D 12, vkd3d-proton 3.2) on the RX 9060 XT and Ryzen 5 5600X,
+1920x1080, the same graphics settings, one run each. RenkuOS hrev60072+3426 with the fixed
+scheduler, RADV 26.3.1; Linux 7.1.8, RADV 26.1.6, another build of Wine.
+
+| | RenkuOS, start | RenkuOS, tutorial | RenkuOS, open world | Linux, open world |
+|---|---|---|---|---|
+| frames per second | 50 | 43 | 26 | 60, probably held by the display |
+| queue thread, kernel time | 36% | 58% | 59 to 72% | 17% |
+| the same, for each frame | 7 ms | 13 ms | 23 to 26 ms | 3 ms |
+| card's load and clock | 82 to 87%, 1.84 GHz | 59%, 1.83 GHz | 50 to 60%, 1.6 to 1.8 GHz | 86%, 3.29 GHz |
+
+On Linux at 40 to 60% load the clock is 1.24 to 1.77 GHz too: a low clock at a low load is the
+card's own choice.
+
+`linuxcalls.sh`, 10 seconds on Linux: the two queue threads submit 23,119 and 11,883 times (39
+and 20 a frame), one thread asks `AMDGPU_INFO` 405,966 times, and `GEM_VA` is called 5 times: the
+game doesn't remap memory while it plays.
+
+`callcost` on the same card, 2 runs each, nothing beside it:
+
+| | RenkuOS | Linux |
+|---|---|---|
+| empty submission | 14.7 us | 9 to 10 us |
+| with 4,096 exportable allocations in the list | 1.51 ms | 2.51 ms |
+| 256 command buffers | 0.30 ms | 0.68 to 0.69 ms |
+| submit and wait | 48 to 51 us | 42 to 44 us |
+| 256 sparse binds | 29.4 to 29.9 ms | 14.0 to 14.1 ms |
+| with 3 imported host buffers of 8 MiB | 166 and 177 us | not run |
+
+The last row is what differs in the game: on RenkuOS a window's frames are imported host memory,
+RADV lists it in every submission, and amdgpu looks up each of its pages every time
+(`amdgpu_cs.c:902-924`), each under one spinlock of the layer.
