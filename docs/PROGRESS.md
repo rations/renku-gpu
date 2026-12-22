@@ -50,7 +50,10 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
 - **The game crashes sometimes** with an access violation in its own code, in about half of
   the runs, at two or more places. No GPU error is logged when it does. The cause is not known.
 - **Wine reported no processor cores on RenkuOS,** so programs may have sized their thread pools
-  wrongly. Fixed in Wine 12.0~rc2 REVISION 5; whether it helps the game is not tested yet.
+  wrongly. Fixed in Wine 12.0~rc2 REVISION 5. In the one run since, of about 6 minutes, the game
+  drew everything correctly and didn't crash; more runs are needed before calling either fixed.
+- **RenkuOS reports AMD threads as cores:** a 6-core, 12-thread Ryzen 5 5600X shows as 12 cores. The
+  kernel doesn't read the processor's threads-per-core field (cpuid 0x8000001e). Not fixed yet.
 - **app_server:**
   - after an app_server restart without a reboot, framebuffers fail with EACCES (A1 §7);
   - app_server holds back a window that draws exactly in step with the retrace (A1 §8.7).
@@ -101,10 +104,10 @@ These are questions for the person and the RenkuOS team. They are not technical 
 
 ## Next
 
-1. **The game with Wine 12.0~rc2 REVISION 5,** which reports the processor's cores.
-2. **The white objects:** one run with Mesa 26.3.1 plus upstream's fix 877dc3f0. If they stay
-   white, run the same RADV version on Linux on the same card, to tell a Mesa fault from a RenkuOS
-   one.
+1. **The game with Wine 12.0~rc2 REVISION 5,** repeated: longer, back to the main menu, and without
+   the vkd3d-proton workaround; then five launches and a 30-minute session.
+2. **If white objects come back:** one run with Mesa 26.3.1 plus upstream's fix 877dc3f0, then the
+   same RADV version on Linux on the same card, to tell a Mesa fault from a RenkuOS one.
 3. **The game's crash:** the code around the crash addresses, if the runs above don't settle it.
 4. **The open app_server items**, then controllers (kernel USB).
 5. **The licensing decisions above, then the pull requests,** once everything works.
