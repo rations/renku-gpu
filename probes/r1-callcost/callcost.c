@@ -22,6 +22,9 @@
  *   memory   vkAllocateMemory and vkFreeMemory, 64 KiB to 64 MiB
  *   map      the program's own writes to and reads from mapped memory
  *   fill     vkCmdFillBuffer: how fast the card writes its own memory
+ *   remap    vkMapMemory and vkUnmapMemory of one small allocation, as an
+ *            overlay does at every frame, with 0 to 16,384 others mapped;
+ *            and what making each of those costs, as a game's start does
  *
  * -b runs threads beside the tests, to see what a busy machine changes:
  *   spin     they compute, and never enter the kernel
@@ -648,6 +651,90 @@ test_map(void)
 }
 
 static void
+test_remap(void)
+{
+	static const unsigned counts[] = { 0, 1024, 4096, 16384 };
+	const int type = memory_type(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	const unsigned most = 16384, times = 50;
+	VkDeviceMemory *others = calloc(most, sizeof(*others)), m;
+	unsigned have = 0;
+	char what[64];
+	void *p;
+
+	if (type < 0) {
+		printf("remap: no such memory\n");
+		return;
+	}
+	m = allocate(4 * KIB, type, 0);
+	for (unsigned c = 0; c < sizeof(counts) / sizeof(counts[0]); c++) {
+		struct stamp a, b, t0, t1, t2, map = { 0 }, unmap = { 0 };
+		const struct stamp zero = { 0 };
+		const unsigned before = have;
+
+		a = now();
+		for (; have < counts[c]; have++) {
+			VkMemoryAllocateInfo ai = {
+				.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+				.allocationSize = 4 * KIB, .memoryTypeIndex = type };
+			/* A driver may allow fewer (maxMemoryAllocationCount). */
+			if (vkAllocateMemory(device, &ai, NULL, &others[have])
+				!= VK_SUCCESS)
+				break;
+			if (vkMapMemory(device, others[have], 0, VK_WHOLE_SIZE, 0, &p)
+				!= VK_SUCCESS) {
+				vkFreeMemory(device, others[have], NULL);
+				break;
+			}
+			*(volatile uint32_t *)p = have;
+		}
+		b = now();
+		if (have > before) {
+			snprintf(what, sizeof(what), "allocate and map, %u to %u mapped",
+				before, have);
+			report(what, a, b, have - before);
+		}
+
+		for (unsigned i = 0; i < times; i++) {
+			t0 = now();
+			CHECK(vkMapMemory(device, m, 0, VK_WHOLE_SIZE, 0, &p));
+			t1 = now();
+			*(volatile uint32_t *)p = i;
+			t2 = now();
+			vkUnmapMemory(device, m);
+			b = now();
+			map.wall += t1.wall - t0.wall;
+			map.user += t1.user - t0.user;
+			map.kernel += t1.kernel - t0.kernel;
+			unmap.wall += b.wall - t2.wall;
+			unmap.user += b.user - t2.user;
+			unmap.kernel += b.kernel - t2.kernel;
+		}
+		snprintf(what, sizeof(what), "map, %u others mapped", have);
+		report(what, zero, map, times);
+		snprintf(what, sizeof(what), "unmap, %u others mapped", have);
+		report(what, zero, unmap, times);
+		if (have < counts[c])
+			break;
+	}
+	/* What was written is still there: each mapping is its own memory. */
+	for (unsigned i = 0; i < have; i++) {
+		vkUnmapMemory(device, others[i]);
+		CHECK(vkMapMemory(device, others[i], 0, VK_WHOLE_SIZE, 0, &p));
+		if (*(volatile uint32_t *)p != i) {
+			printf("remap: FAIL, allocation %u holds another's data\n", i);
+			exit(1);
+		}
+		if (i == 255)	/* enough: each of these is slow without the fix */
+			break;
+	}
+	for (unsigned i = 0; i < have; i++)
+		vkFreeMemory(device, others[i], NULL);
+	vkFreeMemory(device, m, NULL);
+	free(others);
+}
+
+static void
 test_fill(void)
 {
 	const VkDeviceSize size = 64 * MIB;
@@ -870,6 +957,7 @@ static const struct {
 	{ "query", test_query }, { "round", test_round },
 	{ "sparse", test_sparse }, { "memory", test_memory },
 	{ "map", test_map }, { "fill", test_fill },
+	{ "remap", test_remap },
 };
 
 int

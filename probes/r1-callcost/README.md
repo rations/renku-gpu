@@ -74,7 +74,8 @@ card's own choice.
 
 `linuxcalls.sh`, 10 seconds on Linux: the two queue threads submit 23,119 and 11,883 times (39
 and 20 a frame), one thread asks `AMDGPU_INFO` 405,966 times, and `GEM_VA` is called 5 times: the
-game doesn't remap memory while it plays.
+game doesn't change the card's page tables while it plays. (Mapping memory for the processor is another
+call, which this doesn't count; see *What a mapping costs* below.)
 
 `callcost` on the same card, 2 runs each, nothing beside it:
 
@@ -120,3 +121,40 @@ wait. wineserver runs 21% of the time. Under Wine 12.0~rc2 REVISION 5 every slee
 `WaitOnAddress`, SRW locks and condition variables is a wineserver request on RenkuOS (Wine's futexes are
 for Linux and macOS), which is the next thing to change. The 13 ms that are left, against 3 ms on
 Linux, are not explained yet.
+
+### What a mapping costs, 2026-12-22 to 23
+
+The driver was made to count its DRM calls and the time in them (`call_times true` in its settings). In
+the game the queue thread spent about 15 ms of kernel time a frame, but only about 3 ms of it in DRM
+calls. `strace` on that thread for 5 seconds showed the rest, in calls the counters don't cover:
+
+| call | times in 5 s | average |
+|---|---|---|
+| map a buffer (`GPU_DRM_MAP`) | 248 | 5,638 us |
+| unmap a buffer (`GPU_DRM_UNMAP`) | 248 | 540 us |
+
+The game had 25,807 graphics mappings. At each new one the driver looked up the area of every existing
+one, to forget those that `exec()` had deleted. Mesa's overlay (the frame rate display the runs were
+measured with) maps and unmaps two buffers each frame, so the display itself cost about 11 ms a frame.
+
+`exec()` and a team's end delete all of a team's areas in one step, and a program can't delete these areas
+itself, so the driver now looks at the oldest mapping only, and at all of them if that one is gone. An
+unmap finds its mapping in a hash table, in the driver and in the `gpu` module, not by a search.
+
+`callcost remap`, the same card and system (hrev60072+3426), one run before and one after:
+
+| other mappings | map, before | map, after | unmap, before | unmap, after |
+|---|---|---|---|---|
+| 0 | 5.6 us | 6.6 us | 3.6 us | 3.7 us |
+| 1,024 | 114 us | 8.4 us | 19 us | 4.1 us |
+| 4,096 | 436 us | 16 us | 63 us | 4.9 us |
+| 16,384 | 1,868 us | 42 us | 231 us | 5.9 us |
+
+After the change the kernel's part of a map is 6 us in every row; the rest is user time, which was there
+before too. Allocating and mapping one more buffer, on average between 4,096 and 16,384, went from
+1,302 to 141 us. 93 us of that is still kernel time and still grows with the number: not looked into yet.
+
+`node_execmap` (the driver's `tests/renkuos`), 2,000 mappings, 2 runs before and 2 after: one map and
+unmap 275 to 287 us before, 7.7 to 8.4 us after. Its checks passed in all four runs: `exec()` with
+mappings, data kept, wrong and repeated unmaps refused, nothing left over. The game has not been run
+with the change yet.
