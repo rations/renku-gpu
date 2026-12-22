@@ -19,7 +19,7 @@ Sources: RenkuOS at `c661e7e8` (`renkuos-source`), libglvnd 1.7.0 (`libglvnd-1.7
   of `set_area_protection`.
 - The KMS accelerant's front buffer is M0's team mapping, an area marked `B_KERNEL_AREA`. The
   kernel refuses a program's change to such an area with `B_NOT_ALLOWED`
-  (`src/system/kernel/vm/vm.cpp:3198-3206`).
+  (`src/system/kernel/vm/vm.cpp:3515-3523`).
 - The client's daemon then can't clone it. It returns without releasing the acknowledgement
   (`DirectWindow.cpp:497-503`), and app_server kills the program on the timeout
   (`ServerWindow.cpp:4574-4585`).
@@ -51,18 +51,18 @@ Sources: RenkuOS at `c661e7e8` (`renkuos-source`), libglvnd 1.7.0 (`libglvnd-1.7
    the front buffer can't be shared. Beside the existing two refusals.
 2. **How "can't be shared" is known:** the kernel is asked, and nothing is changed. app_server
    cannot rely on seeing `B_KERNEL_AREA`. `get_area_info` strips it for a program that
-   isn't root (`vm.cpp:5808-5831`; `B_USER_AREA_FLAGS`,
+   isn't root (`vm.cpp:6171-6194`; `B_USER_AREA_FLAGS`,
    `headers/private/system/vm_defs.h:30-31`). So app_server sets the area's own user flags
    back unchanged:
-   - A program may pass only `B_USER_PROTECTION | B_CLONEABLE_AREA` (`vm.cpp:5871-5872`), so
+   - A program may pass only `B_USER_PROTECTION | B_CLONEABLE_AREA` (`vm.cpp:6234-6235`), so
      the check masks the value to those flags. The kernel adds back the kernel flags and the
-     other area flags before it compares (`:3226-3228`, `fix_protection` at `:4622-4627`).
+     other area flags before it compares (`:3543-3545`, `fix_protection` at `:4969-4974`).
      *Found by the probe (§5):* passed unmasked, as root gets it, the value was refused with
      `B_BAD_VALUE` for every area, which would have turned direct mode off for every
      driver.
    - `vm_set_area_protection` refuses a kernel area, or another team's area, before it looks
-     at the value (`vm.cpp:3198-3225`). An unchanged protection then returns at
-     `:3229-3230`.
+     at the value (`vm.cpp:3515-3542`). An unchanged protection then returns at
+     `:3546-3547`.
    - So a refusal means `SetState`'s own call would fail, and success changes nothing.
    - A front buffer at a kernel address (the old case `SetState` keeps,
      `DirectWindowInfo.cpp:114-117`) is left as it is now.
@@ -86,10 +86,10 @@ Not changed:
   clone or remap (M0, R9). A program can no longer reach the screen's memory through direct
   mode on this driver, and it never could.
 - **The check changes no area.** It sets an area's own protection back as it is, in
-  app_server's own team, the only team that may change it (`vm.cpp:3220-3225`).
+  app_server's own team, the only team that may change it (`vm.cpp:3537-3542`).
 - **A program gains nothing new.** It can ask for direct mode as before. The answer is now an
   error the client already handles, where before it was a kill after a timeout.
-- **Noise:** a KDEBUG kernel logs each refused attempt (`vm.cpp:3198-3206`), so each direct
+- **Noise:** a KDEBUG kernel logs each refused attempt (`vm.cpp:3515-3523`), so each direct
   window opened on the KMS accelerant adds one syslog line. This is a choice: no cache, which
   would need locking across window threads, for a few lines.
 
@@ -115,7 +115,7 @@ Not changed:
   from `/system/servers/app_server` (`data/launch/user:1-4`). In user mode it reads
   `~/config/settings/launch` last (`src/servers/launch/LaunchDaemon.cpp:535-537`). A job of
   the same name there amends the existing one, and its `launch` replaces the path
-  (`:1694-1728`; `FindStrings` empties the list first, `src/kits/app/Message.cpp:3030`).
+  (`:1713-1747`; `FindStrings` empties the list first, `src/kits/app/Message.cpp:3052`).
   - So a file there, `service x-vnd.Haiku-app_server { launch <test path> }`, starts the
     test build at the next boot. Nothing in the system package changes.
   - The way back is to delete the file and reboot. ssh doesn't depend on app_server.

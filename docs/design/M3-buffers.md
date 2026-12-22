@@ -51,20 +51,20 @@ Sources: `linux-7.3` and `renkuos-source` (the M0 tree, `c661e7e8`) at their pin
 
 ## 2. RenkuOS's side
 
-- **A cache may handle its own faults** (`vm.cpp:4175-4182`), but it is called with the
+- **A cache may handle its own faults** (`vm.cpp:4505-4512`), but it is called with the
   address space and cache locked and cannot ask for a retry; the VM retries only for its own
-  page reads (`:3941-3951`). TTM's wait-and-retry has no counterpart. Hence the pin (§3.3)
+  page reads (`:4258-4268`). TTM's wait-and-retry has no counterpart. Hence the pin (§3.3)
   and the later VM change (§3.6).
 - **Scattered pages:** `vm_map_physical_memory_vecs` maps a list of physical runs as one
-  area, but refuses a memory type (`vm.cpp:2101-2102`) and maps with the area's default
-  (`:2168-2169`), which is write-back: right for RAM pages, wrong for VRAM.
+  area, but refuses a memory type (`vm.cpp:2406-2407`) and maps with the area's default
+  (`:2473-2474`), which is write-back: right for RAM pages, wrong for VRAM.
 - **Memory types cost MTRRs:** every typed physical mapping registers a range
   (`arch/x86/arch_vm.cpp:835-840`), and running out of MTRRs panics (`:515-543`). A range of
   the same type as one it overlaps adds nothing: overlapping ranges of one type are allowed
   (`:570-574`) and the MTRRs are computed over their union (`:332-360`). amdgpu maps its whole
   CPU-visible VRAM write-combined itself (`amdgpu_ttm.c:2164`, through the layer's
   `ioremap_wc`), so a write-combined run inside that aperture costs no MTRR.
-- **One range out of several areas:** `vm_reserve_address_range` (`vm.cpp:1556`) reserves a
+- **One range out of several areas:** `vm_reserve_address_range` (`vm.cpp:1861`) reserves a
   range in a team; an area created at an exact address inside it takes that part of the
   reservation (`VMUserAddressSpace.cpp:491-556`, `:571-573`).
 - **On this card** (boot log, plan phase 5): 16304M of VRAM, BAR 16384M, so all of VRAM is

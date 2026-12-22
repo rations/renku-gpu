@@ -186,7 +186,7 @@ needed yet. Every later table indexed by a program's value needs one (R9 §4.3, 
 
 - **The kernel's `open()` resolves paths in the kernel team's I/O context,** not the calling
   program's (`headers/private/kernel/fs/fd.h:114-121`; `_kern_open`,
-  `src/system/kernel/fs/vfs.cpp:8547-8556`). So a program's root or working folder can't
+  `src/system/kernel/fs/vfs.cpp:8589-8598`). So a program's root or working folder can't
   move a firmware lookup. radeon_hd's comment says the same (`gfx8/Gpu.cpp:210-212`).
 - **Symbolic links are followed.** linux-firmware's install makes them:
   - its install script creates every `Link:` entry in `WHENCE` as a link
@@ -200,7 +200,7 @@ needed yet. Every later table indexed by a program's value needs one (R9 §4.3, 
   - `stat` (following links) before opening. A device node is never opened: opening one
     runs its driver's open hook.
   - The open itself is `O_RDONLY | O_NONBLOCK`. A FIFO opened read-only without
-    `O_NONBLOCK` waits for a writer (`src/system/kernel/fs/fifo.cpp:814-827`), which would
+    `O_NONBLOCK` waits for a writer (`src/system/kernel/fs/fifo.cpp:848-861`), which would
     hang the driver's start.
   - `fstat` on the open file must show a regular file, with the same device and node as the
     `stat`.
@@ -281,9 +281,9 @@ Settled while writing the module's second part, at `ba6f37a4`:
 - **The safe-mode check** is `get_safemode_boolean(B_SAFEMODE_DISABLE_USER_ADD_ONS, false)`,
   as add-ons already call it (`src/add-ons/kernel/generic/bios/bios.cpp:354`).
 - **Read-only memory works against the kernel itself.** The kernel's `set_area_protection`
-  passes `kernel = true` (`src/system/kernel/vm/vm.cpp:5622-5626`), which is allowed on
-  kernel areas (`:3199-3208`), and rewrites the mappings with `ProtectArea` (`:3322-3340`).
-  CR0.WP is set on every CPU (`src/system/kernel/arch/x86/arch_cpu.cpp:1422-1424`), so a
+  passes `kernel = true` (`src/system/kernel/vm/vm.cpp:5977-5981`), which is allowed on
+  kernel areas (`:3516-3525`), and rewrites the mappings with `ProtectArea` (`:3639-3657`).
+  CR0.WP is set on every CPU (`src/system/kernel/arch/x86/arch_cpu.cpp:1436-1438`), so a
   kernel write to a read-only page faults.
 - **SHA-256:** libroot's `SHA256.cpp` is built into the module with `SEARCH on
   [ FGristFiles SHA256.cpp ]`, as libppp builds another folder's file
@@ -345,10 +345,10 @@ Settled while writing the module's second part, at `ba6f37a4`:
 ### 5.1 One client per open descriptor
 
 - **radeon_hd's model:** the client is created in the open hook, with the opening team
-  recorded (`render_node.cpp:2325`), and every ioctl checks it (`:2499-2503`).
+  recorded (`render_node.cpp:2334`), and every ioctl checks it (`:2508-2512`).
 - **A team ID alone isn't enough:**
-  - a team takes its main thread's ID (`src/system/kernel/team.cpp:1758`, `:2222`);
-  - they wrap, and IDs not in use are reused (`thread.cpp:2556-2573`).
+  - a team takes its main thread's ID (`src/system/kernel/team.cpp:1770`, `:2235`);
+  - they wrap, and IDs not in use are reused (`thread.cpp:2576-2593`).
 
   A client can outlive its team: `fork()` shares the descriptor with the child, and a
   descriptor can be passed over a Unix socket (R4 §3). After a wrap, a new team with the old
@@ -361,18 +361,18 @@ Settled while writing the module's second part, at `ba6f37a4`:
 
   **The client records both the ID and the serial number, and `client_check` compares
   both.** Holding a reference to the `Team` object instead would keep the team from being
-  deleted (`team.cpp:519-528` puts the I/O context only in its destructor), so its own
+  deleted (`team.cpp:524-533` puts the I/O context only in its destructor), so its own
   descriptors would never close.
 
 ### 5.2 Close and free
 
 - **When a team dies:**
-  - its address space is removed first (`team_delete_team`, `team.cpp:3473`);
-  - its descriptors are closed only when the `Team` object is destroyed (`team.cpp:519-528`).
+  - its address space is removed first (`team_delete_team`, `team.cpp:3511`);
+  - its descriptors are closed only when the `Team` object is destroyed (`team.cpp:524-533`).
 
   So by the time the close and free hooks run, the team's mappings are already gone. The
   hooks must expect that (§6.3).
-- **On `exec()`:** the team's areas are deleted (`team.cpp:2044`), but its descriptors stay
+- **On `exec()`:** the team's areas are deleted (`team.cpp:2057`), but its descriptors stay
   unless opened `O_CLOEXEC`. radeon_hd's interface tells clients to open with it
   (`headers/private/graphics/radeon_hd/radeon_gpu.h:16-18`). A descriptor without it
   still works after `exec()`: same team, same serial. That is Linux's behaviour too.
@@ -396,27 +396,27 @@ descriptors (S5), which come later.
 ### 6.1 System memory: a clone of the driver's kernel area
 
 - **The driver allocates a kernel area, `B_FULL_LOCK`.** It is cleared unless
-  `CREATE_AREA_DONT_CLEAR` is passed (`src/system/kernel/vm/vm.cpp:1597-1598`). The module
+  `CREATE_AREA_DONT_CLEAR` is passed (`src/system/kernel/vm/vm.cpp:1902-1903`). The module
   never passes it (C4, T5).
 - **`map_area` clones it into the client's team** with `vm_clone_area(team, …,
-  kernel = true)`, as radeon_hd does (`render_node.cpp:1556-1558`):
+  kernel = true)`, as radeon_hd does (`render_node.cpp:1565-1567`):
   - protection `B_READ_AREA | B_WRITE_AREA | B_KERNEL_AREA`, or read-only;
   - never `B_EXECUTE_AREA`, never `B_CLONEABLE_AREA`;
   - at `B_RANDOMIZED_ANY_ADDRESS` (`headers/os/kernel/OS.h:86`).
 - **What `B_KERNEL_AREA` stops** (`headers/private/system/vm_defs.h:26`), for the program
   that holds the mapping:
-  - deleting it (`vm.cpp:2850`);
-  - cloning it (`:2517`, `:2545`), from any team;
-  - changing its protection (`:3198-3200`);
-  - resizing it (`:4705-4706`);
-  - transferring it (`:5648-5650`);
-  - unmapping part of it (`:1131`).
+  - deleting it (`vm.cpp:3167`);
+  - cloning it (`:2822`, `:2850`), from any team;
+  - changing its protection (`:3515-3517`);
+  - resizing it (`:5052-5053`);
+  - transferring it (`:6003-6005`);
+  - unmapping part of it (`:1277`).
 
   The program can only read and write it.
 - **Why the pages can't be reused while a mapping exists:**
-  - `vm_clone_area` marks source and clone `B_SHARED_AREA` (`vm.cpp:2520-2521`);
-  - the clone takes a reference to the source's cache (`:2596-2600`);
-  - deleting an area releases its own reference (`:2822-2823`).
+  - `vm_clone_area` marks source and clone `B_SHARED_AREA` (`vm.cpp:2825-2826`);
+  - the clone takes a reference to the source's cache (`:2901-2905`);
+  - deleting an area releases its own reference (`:3139-3140`).
 
   So if the driver frees its kernel area while a team still maps the clone, the pages stay
   with the cache until the last mapping goes. They are never handed to another allocation.
@@ -428,25 +428,25 @@ descriptors (S5), which come later.
 ### 6.2 Device memory (VRAM)
 
 - **`vm_map_physical_memory(team, …)` maps a physical range into a team**
-  (`vm.cpp:1972-2078`) with a device cache.
-  - Its default memory type is uncached unless the caller names one (`:2023-2028`).
+  (`vm.cpp:2277-2383`) with a device cache.
+  - Its default memory type is uncached unless the caller names one (`:2328-2333`).
   - The module requires the caller to name one: write-combined for VRAM, as radeon_hd does
-    (`render_node.cpp:1545-1549`).
+    (`render_node.cpp:1554-1558`).
 - **It must always be `B_SHARED_AREA`.** What `fork()` does to the area (`vm_copy_area`,
-  `vm.cpp:3021-3161`; called for every area, `team.cpp:2277-2303`):
-  - **Shared** (`vm.cpp:3052`): the child's copy uses the same device cache, with a reference
-    (`:3140-3144`), and gets no page mappings. Touching it calls the cache's `Fault`
-    (`:4180-4182`). The device cache doesn't override `Fault`, whose default returns
-    `B_BAD_ADDRESS` (`VMCache.cpp:1445-1448`). So the child gets a fault in its own program.
+  `vm.cpp:3338-3478`; called for every area, `team.cpp:2291-2317`):
+  - **Shared** (`vm.cpp:3369`): the child's copy uses the same device cache, with a reference
+    (`:3457-3461`), and gets no page mappings. Touching it calls the cache's `Fault`
+    (`:4510-4512`). The device cache doesn't override `Fault`, whose default returns
+    `B_BAD_ADDRESS` (`VMCache.cpp:1472-1475`). So the child gets a fault in its own program.
     The kernel doesn't stop: the device cache's `Read`, which panics
     (`VMDeviceCache.cpp:24-29`), is never reached, because the default `StoreHasPage` is
-    false (`VMCache.cpp:1384-1389`).
+    false (`VMCache.cpp:1411-1416`).
   - **Not shared:** the area is moved onto a new copy-on-write cache, and so is the parent's
-    (`vm.cpp:3146-3154`). A later fault finds no page in the device cache
-    (`fault_get_page`, `:3932-3966`) and inserts a fresh one. Parent and child then see
+    (`vm.cpp:3463-3471`). A later fault finds no page in the device cache
+    (`fault_get_page`, `:4249-4283`) and inserts a fresh one. Parent and child then see
     ordinary memory in place of VRAM, without any error. This was read, not run.
   - radeon_hd sets `B_SHARED_AREA` for this reason, as its comment says
-    (`render_node.cpp:1545-1549`).
+    (`render_node.cpp:1554-1558`).
 - **The device cache holds no reference to VRAM.** So the driver deletes every team mapping
   of a VRAM range before it reuses the range (T7). It can: the program can't delete, clone
   or transfer the area (§6.1), and a `fork()` copy can't be used (above).
@@ -454,10 +454,10 @@ descriptors (S5), which come later.
 ### 6.3 Unmapping, and teams that went away
 
 - **`unmap` deletes the team's area with `vm_delete_area(team, area, true)`**
-  (`vm.cpp:2830-2856`), and then forgets it.
+  (`vm.cpp:3147-3173`), and then forgets it.
 - **The area may already be gone,** after `exec()` or the team's death (§5.2). radeon_hd
   checks, with `get_area_info`, that the area still exists, belongs to the client's team and
-  is at the same address (`render_node.cpp:1524-1531`). The module does the same, and
+  is at the same address (`render_node.cpp:1533-1540`). The module does the same, and
   compares the size too.
 - **Area IDs come from a 32-bit counter** (`src/system/kernel/vm/VMArea.cpp:21`, `:57`), so
   they aren't reused before it wraps. Together with the team, address and size check, a
@@ -486,7 +486,7 @@ Settled while writing the module's third part, at `ba6f37a4`:
   `map_physical(client, physical, size, memoryType, protection, &address, &area, &mapping)`,
   `unmap(client, mapping)`, and `client_set_limits(client, maxMappings, maxBytes)`. The
   area is returned as well as the address, for the driver to pass to the program, as
-  radeon_hd does (`render_node.cpp:1570-1572`).
+  radeon_hd does (`render_node.cpp:1579-1581`).
 - **Protection** is `B_READ_AREA`, with or without `B_WRITE_AREA`, and nothing else
   (`B_BAD_VALUE`). The module adds `B_KERNEL_AREA`, and for physical ranges
   `B_SHARED_AREA`.
@@ -496,7 +496,7 @@ Settled while writing the module's third part, at `ba6f37a4`:
   (`team_get_kernel_team_id`), so a driver bug can't clone one program's area into another.
 - **`map_physical` requires a named memory type:** uncached, write-combining,
   write-through or write-back. With none, `vm_map_physical_memory` picks uncached unless an
-  existing range overrides it (`vm.cpp:2023-2028`).
+  existing range overrides it (`vm.cpp:2328-2333`).
 - **A mapping of RAM must use the RAM's own type, write-back.** Every physical mapping
   registers a memory-type range (`src/system/kernel/arch/x86/arch_vm.cpp:835-840`).
   - **A different type over a range of another type is refused,** and on a `KDEBUG` kernel
@@ -530,13 +530,13 @@ Settled while writing the module's third part, at `ba6f37a4`:
   `arch/x86/include/asm/fpu/api.h:34-48`; `asm/fpu/types.h:72`).
 - **What RenkuOS x86_64 does:**
   - **A syscall saves no floating-point state on entry** (`x86_64_syscall_entry`,
-    `src/system/kernel/arch/x86/64/interrupts.S:384-470`). On return it zeroes `xmm0`–`xmm15`
-    (`:495`; the macro at `:120-138`). So kernel code in a syscall runs with the calling
+    `src/system/kernel/arch/x86/64/interrupts.S:471-557`). On return it zeroes `xmm0`–`xmm15`
+    (`:582`; the macro at `:120-138`). So kernel code in a syscall runs with the calling
     program's MXCSR and x87 control word.
-  - **An interrupt from user mode saves the state** (`:272-280`), and does not reset the
+  - **An interrupt from user mode saves the state** (`:359-367`), and does not reset the
     control registers either.
   - **An interrupt taken in kernel mode saves and restores the full state around its
-    handler** (`:222-246`), and the reschedule that preempts a kernel thread happens inside
+    handler** (`:309-333`), and the reschedule that preempts a kernel thread happens inside
     it (R8 §4).
   - **A context switch keeps each thread's MXCSR and x87 control word:** it stores both
     before the switch and reloads them after, with `fninit` between
@@ -646,7 +646,7 @@ it through registers:
 
 - **A legacy test driver,** linked under `drivers/dev/misc`. It finds `1002:7590`, reserves the
   PCI device (`reserve_device`, `headers/os/drivers/PCI.h:159`;
-  `src/add-ons/kernel/bus_managers/pci/pci.cpp:173-253`), and gives up if another driver
+  `src/add-ons/kernel/bus_managers/pci/pci.cpp:203-283`), and gives up if another driver
   holds it. No RenkuOS graphics driver reserves it: the `framebuffer` and `vesa` drivers don't
   call `reserve_device` (searched).
 - **It gives up if memory decoding is off** in the PCI command register. It never turns it
@@ -762,7 +762,7 @@ and what was seen (AGENTS.md §5).
   - `exec()`: the area is gone in the new image, the descriptor still unmaps and maps.
 - **Not covered:**
   - transferring a mapping (`_kern_transfer_area` is a private call; the refusal is read
-    at `vm.cpp:5648-5650`);
+    at `vm.cpp:6003-6005`);
   - the non-shared device case of §6.2, which the module never creates;
   - real VRAM through a BAR, which waits for a driver (M1).
 - **The run:** the module, the test driver and the probe at `ba6f37a4` (GCC 13.3), installed
@@ -812,7 +812,7 @@ so it is asked for separately, or recorded as not tested.
 - **Result:**
   - The first three runs failed one check: an unknown op reaches the program as `ENOTTY`,
     because `fd_ioctl` turns `B_DEV_INVALID_IOCTL` into it
-    (`src/system/kernel/fs/fd.cpp:560-561`). The test expected the wrong code; it was fixed.
+    (`src/system/kernel/fs/fd.cpp:563-564`). The test expected the wrong code; it was fixed.
   - Three more runs then passed 27 of 27.
 - **Syslog:** no panic. Each run logged the three kernel `user_memcpy` faults that its
   bad-pointer checks cause, each answered with an error, and 7 "client … freed" lines. The
@@ -922,7 +922,7 @@ could hang the machine: P2's register access, and P4's load.
   - 13 cited lines had changed. Each was read again: every claim still holds. The changes
     were the shared-area security fix (R9 §5.1), app_server's new area checks (R6),
     `CPUSet` becoming a `FixedSizeBitmap` (M1 §7), signals interrupting running threads
-    as well as waiting ones (`signal.cpp:1407-1419`), FIFO opens undone on failure,
+    as well as waiting ones (`signal.cpp:1411-1423`), FIFO opens undone on failure,
     `fill_thread_info` moved within `thread.cpp`, CR4 writes merged in `arch_cpu.cpp`, and
     comments.
   - Bare file names shared by several files were resolved by hand (`--means`); citations of
@@ -945,7 +945,7 @@ could hang the machine: P2's register access, and P4's load.
 - **The cost of hashing firmware at start-up** (§3.6).
 - **Whether `B_FULL_LOCK` kernel areas' pages stay locked** after the source area is deleted
   while a clone exists. `vm_clone_area` notes that it doesn't ensure locking for clones
-  (`vm.cpp:2667-2668`). The pages stay allocated (§6.1); whether they could be paged out then
+  (`vm.cpp:2972-2973`). The pages stay allocated (§6.1); whether they could be paged out then
   doesn't matter to the GPU, which no longer uses them.
 - **What a legacy driver that publishes no devices does after probing** (P2): unloaded, by
   reading; not checked.

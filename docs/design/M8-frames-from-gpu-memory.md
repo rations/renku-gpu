@@ -131,11 +131,11 @@ RenkuOS back end already picks first (M6; `radv_physical_device.c:557-563`).
 **What RenkuOS has:**
 - **No MMU notifiers:** nothing tells a driver that a team's mapping changed.
 - **Deleting an area waits while any of its pages are wired**
-  (`src/system/kernel/vm/vm.cpp:2830-2846`, `wait_if_area_is_wired`). So a driver that
+  (`src/system/kernel/vm/vm.cpp:3147-3163`, `wait_if_area_is_wired`). So a driver that
   wired the program's own area would make the program's `delete_area` wait for the GPU
   buffer to be freed. A program that frees in the wrong order would hang.
 - **A kernel clone of the area:**
-  - It shares the area's pages (`vm_clone_area`, `vm.cpp:2500`), and may be wired on its own.
+  - It shares the area's pages (`vm_clone_area`, `vm.cpp:2805`), and may be wired on its own.
   - The program can then delete its own area whenever it likes. The pages live on in the
     clone until the driver deletes it.
   - atomozero's PowerVR driver imports areas this way (`driver.cpp:340-405`):
@@ -258,7 +258,7 @@ counts its vmaps, DMA mappings and team mappings.
 5. `clone_area` into the kernel. `get_area_info` on the clone: the same checks again, and
    all pages present (`ram_size`), as atomozero's (`driver.cpp:382-388`).
 6. `lock_memory_etc` on the clone's range, writable (`B_READ_DEVICE`). Then
-   `get_memory_map_etc` for the physical pages (`vm.cpp:5439`).
+   `get_memory_map_etc` for the physical pages (`vm.cpp:5794`).
 7. The blocks, refused if a page is in one already.
 
 Any failure undoes the steps before it.
@@ -294,7 +294,7 @@ work for any program that imports `B_FULL_LOCK` areas.
   - PRIME was kept closed for this decision (M4 §0). Opening it means the layer installs
     dma-buf files too.
   - app_server learns which team is on the other end:
-    - `connect` records the connecting team (`UnixStreamEndpoint.cpp:216`, `:323-325`);
+    - `connect` records the connecting team (`UnixStreamEndpoint.cpp:218`, `:328-330`);
     - `SO_PEERCRED` reports it (`unix.cpp:161-167`).
 
     So a buffer is tied to the right client without trusting anything the program says.
@@ -372,7 +372,7 @@ is the capability. NVIDIA's display path passes surfaces the same way
   the bitmap's. That is RenkuOS's model for every bitmap, not this design's; recorded here
   so it isn't forgotten.
 - **One side effect, RenkuOS's own:** cloning marks the program's area `B_SHARED_AREA`
-  (`vm.cpp:2520`), as every clone does, atomozero's import included. So if the program
+  (`vm.cpp:2825`), as every clone does, atomozero's import included. So if the program
   forks after an import, its child shares that area instead of getting a copy. The child is
   the program's own and had a copy of it already; nothing reaches another program. Linux
   has the matching problem the other way: a fork's copy-on-write moves the parent's pages

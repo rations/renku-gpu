@@ -133,8 +133,8 @@ fences signal.
 - **A descriptor's kind is its `fd_ops`.** `struct file_descriptor` has no type field, only
   `ops` and a `cookie` (`headers/private/kernel/fs/fd.h:23-67`). Sockets make theirs with
   `alloc_fd` and `new_fd` under the I/O context's lock, set close-on-exec and close-on-fork
-  from the flags (`socket.cpp:406-427`), and recognise their own with
-  `descriptor->ops != &sSocketFDOps` (`socket.cpp:368-380`).
+  from the flags (`socket.cpp:409-430`), and recognise their own with
+  `descriptor->ops != &sSocketFDOps` (`socket.cpp:371-383`).
 - **Modules use the same calls.** The Unix socket module, a kernel add-on, takes
   descriptors with `get_open_fd` (`unix.cpp:334`) and installs them in the receiving team
   with `new_fd` (`unix.cpp:436`). It passes any kind (`SCM_RIGHTS`, `unix.cpp:315-345`).
@@ -151,7 +151,7 @@ unloaded. The design must stop the driver's code being reached after `uninit_dri
 
 ### 2.3 Which thread closes a dead team's files
 
-The team's I/O context is put in `Team::~Team` (`team.cpp:519-526`), in whichever thread
+The team's I/O context is put in `Team::~Team` (`team.cpp:524-531`), in whichever thread
 drops the last reference to the team, which may be another team's thread. The layer never
 sets `PF_EXITING` (`layer/include/linux/sched.h:128-129`). M1 §3.16.1 meant the flush to ask
 about the file's team instead (`M1-amdgpu-bringup.md:1605-1608`), but that was never
@@ -344,7 +344,7 @@ memory, at no load.
   bridge (read, not run).
 - That RenkuOS's team removal happens before the I/O context is put, so `client_team_alive`
   is false by then. *Now read:* the team leaves the hash before it is marked dead
-  (`team.cpp:3227-3235`), and its files are closed in `Team::~Team` (`team.cpp:519-526`),
+  (`team.cpp:3265-3273`), and its files are closed in `Team::~Team` (`team.cpp:524-531`),
   later. Not run.
 - That a `select()` or `poll()` already waiting on a descriptor when the driver stops ends
   only at its timeout (`gpu_module.h`, `file_owner_detach`): by design, never seen.
@@ -415,7 +415,7 @@ screen. Outputs are kept with the binaries (`captures/2026-12-14-m4/`, not track
   REG_WAIT warning.
 - **The gpu module probe:** 113 of 114, then 114 of 114. The one failure was the probe's:
   `fd_ioctl` turns a hook's `B_DEV_INVALID_IOCTL` into `ENOTTY` for every descriptor
-  (`fd.cpp:557-561`). Fixed in the probe (RenkuOS dev tree 1d5856f7).
+  (`fd.cpp:560-564`). Fixed in the probe (RenkuOS dev tree 1d5856f7).
 - **`check-submit`, light parts:** three runs.
   - Run 1, 38 checks, 9 failed. The probe's SDMA copy had CPV set and 7 dwords; SDMA 7's
     is 8 (`sdma_v7_0.c:1766-1783`, `copy_num_dw` `:1812`). The engine ran the first packet

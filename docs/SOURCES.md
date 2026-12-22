@@ -35,7 +35,7 @@ freebsd           freebsd-src-15.1.0           https://github.com/freebsd/freebs
 drm-kmod          drm-kmod-6.14                https://github.com/freebsd/drm-kmod                     drm_v6.14                                 tags:^drm_v[0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?$ -
 freebsd-ports     freebsd-ports                https://github.com/freebsd/freebsd-ports                ca1058b65f7a56a97d8366e5e5222c920efe121e  branch:main                              x11/nvidia-driver,x11/nvidia-kmod,graphics/nvidia-drm-kmod,graphics/drm-kmod,graphics/drm-latest-kmod,graphics/drm-612-kmod,graphics/gpu-firmware-amd-kmod
 openbsd           openbsd-src                  https://github.com/openbsd/src                          230707077ab002dbbf4b4ad17316a9e9a2f05d8c  branch:master                            sys/dev/pci/drm,sys/kern,sys/sys
-renkuos           renkuos-source               https://github.com/RenkuOS/Source                       c661e7e8e8b1a602ba4afbd4a833be080a239155  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/kits/interface,src/kits/app,src/tests/add-ons,build/jam,docs,src/kits/game,build/config_headers,src/libs/compat,src/bin/listdev,src/apps/activitymonitor,src/libs/posix_error_mapper,src/apps/glteapot,src/kits/screensaver,src/bin/screen_blanker,src/preferences/screensaver,src/servers/launch
+renkuos           renkuos-source               https://github.com/RenkuOS/Source                       5e6e94a9e7450235c7326606229553d9972a0163  branch:main                              headers,src/system,src/add-ons,src/servers/app,src/kits/interface,src/kits/app,src/tests/add-ons,build/jam,docs,src/kits/game,build/config_headers,src/libs/compat,src/bin/listdev,src/apps/activitymonitor,src/libs/posix_error_mapper,src/apps/glteapot,src/kits/screensaver,src/bin/screen_blanker,src/preferences/screensaver,src/servers/launch
 renkuos-gov       renkuos-planandgovernance    https://github.com/RenkuOS/PlanAndGovernance            9ed3893ac76274e3c1b63c8a9909dfd96ebb84e9  branch:main                              -
 renkuosports      renkuosports                 https://github.com/RenkuOS/RenkuOSPorts                 e4b0339ed49a09023f5eead313c8417311f51ac8  branch:main                              sys-libs/mesa,sys-libs/libglvnd,media-libs/vulkan-loader,dev-util/vulkan-headers,renkuos,media-video/ffmpeg,media-video/mpv,media-libs/libplacebo
 idumych-radeon    idumych-radeon-gfx8          https://github.com/idumych/Source                       f19d32dac7f264baf7d54984a16b63d6b7af9297  branch:radeon-gfx8/11-query-info         src/add-ons/kernel/drivers/graphics/radeon_hd,src/add-ons/accelerants/radeon_hd,headers/private/graphics,src/tests/add-ons/accelerants/radeon_hd
@@ -185,6 +185,9 @@ ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg 
   Every citation of a file changed between the two was checked with `tools/cite-moves.py`:
   the moved ones were renumbered and compared line by line, and the changed ones were read
   again by hand (M0 §11).
+  Moved again on 2026-12-22, to `5e6e94a9` (hrev60072+3426, 2026-12-19), nightly 126, the
+  same way and for the same reasons. The kernel's `Team` and `VMCache` structures changed
+  between the two, so the add-ons are rebuilt with the move.
 - **RenkuOS/PlanAndGovernance:** `main` at 2026-12-04. RenkuOS/Source's `AGENTS.md` defers
   to its `DECISIONS.md` on which licences are accepted, and to `REVIEW.md` on reviews. It has
   no releases.

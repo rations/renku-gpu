@@ -89,13 +89,13 @@ Paths without a clone name are in `renkuos-source`.
 - **What it has** (`headers/os/add-ons/graphics/Accelerant.h`):
   - the mode hooks (`:38-56`);
   - the retrace semaphore (`:35`);
-  - cursor hooks (`:59-62`);
-  - engine synchronisation (`:65-70`);
-  - 2D acceleration (`:73-79`).
+  - cursor hooks (`:61-64`);
+  - engine synchronisation (`:67-72`);
+  - 2D acceleration (`:75-81`).
 - **It describes one display.** `display_mode` is one timing, one colour space and one
-  virtual size (`:112-121`). Its `flags` field is the only room for anything more: "Some
-  drivers use this for dual head related options" (`:119-120`). `monitor_info` is marked
-  "experimental new Haiku API" (`:163-181`).
+  virtual size (`:114-123`). Its `flags` field is the only room for anything more: "Some
+  drivers use this for dual head related options" (`:121-122`). `monitor_info` is marked
+  "experimental new Haiku API" (`:165-183`).
 - **Not in the interface:**
   - a way to name an output or count them;
   - a hotplug notification;
@@ -110,11 +110,11 @@ Paths without a clone name are in `renkuos-source`.
 - **One device, one accelerant.**
   - `ScreenManager::_ScanDrivers`: "Eventually we will loop through drivers until one
     can't initialize in order to support multiple monitors. For now, we'll just load one
-    and be done with it" (`src/servers/app/ScreenManager.cpp:197-199`, `:205-211`).
+    and be done with it" (`src/servers/app/ScreenManager.cpp:218-220`, `:226-232`).
   - `AccelerantHWInterface::Initialize` opens the first device under `/dev/graphics` whose
-    accelerant loads (`drawing/interface/local/AccelerantHWInterface.cpp:203-218`).
-  - It skips `vesa` and `framebuffer` while there are other devices (`:240-241`), and falls
-    back to them only when none works (`:289-296`).
+    accelerant loads (`drawing/interface/local/AccelerantHWInterface.cpp:209-222`).
+  - It skips `vesa` and `framebuffer` while there are other devices (`:261-262`), and falls
+    back to them only when none works (`:310-317`).
 - **The multi-screen layer is there, but stops at one.**
   - `VirtualScreen` keeps a list of screens with their frames
     (`src/servers/app/VirtualScreen.h:68-75`). But `AddScreen` takes its drawing engine and
@@ -130,7 +130,7 @@ Paths without a clone name are in `renkuos-source`.
   app_server answers: "TODO: for now, just say we're the last one"
   (`src/servers/app/ServerApp.cpp:3160-3171`).
 - **Screen changes reach windows.** `Desktop::_ScreenChanged` sends `B_SCREEN_CHANGED` to
-  the windows on that screen (`src/servers/app/Desktop.cpp:4266`, `:4289-4300`). That is the
+  the windows on that screen (`src/servers/app/Desktop.cpp:4379`, `:4403-4414`). That is the
   path a hotplugged screen would also take.
 
 ### 1.3 The retrace today
@@ -144,10 +144,10 @@ Paths without a clone name are in `renkuos-source`.
   - Without a retrace semaphore, it paces itself by that same interval (`:332-337`).
 - **Page flipping** (commit `8a826147`):
   - app_server makes the virtual height two screens and a row, when the driver can move
-    the display (`AccelerantHWInterface.cpp:594-600`).
+    the display (`AccelerantHWInterface.cpp:627-633`).
   - `PresentRegion` copies the frame to the hidden page and flips to it with
-    `B_MOVE_DISPLAY` (`:1528-1556`).
-  - It tells the kernel debugger's console where the shown page is (`:1566-1568`).
+    `B_MOVE_DISPLAY` (`:1604-1632`).
+  - It tells the kernel debugger's console where the shown page is (`:1642-1644`).
 - **How drivers give a retrace:**
   - intel_extreme releases a semaphore from its vblank interrupt
     (`src/add-ons/kernel/drivers/graphics/intel_extreme/intel_extreme.cpp:73-80`, `:131`).
@@ -163,7 +163,7 @@ Paths without a clone name are in `renkuos-source`.
 
 - **Nothing reaches app_server.**
   - `ScreenManager` watches for node monitor messages, but "TODO: handle notification"
-    (`ScreenManager.cpp:256-257`).
+    (`ScreenManager.cpp:279-280`).
   - intel_extreme receives the hotplug interrupt, and only logs and acknowledges it
     (`intel_extreme.cpp:169-176`, `:186-190`).
 - **A device can signal its user through `select`.** Device hooks include `select` and
@@ -180,16 +180,16 @@ Paths without a clone name are in `renkuos-source`.
   `:988-999`);
 - calls its mode, display-move and 2D hooks directly (`:350`, `:416`, `:763-777`).
 
-app_server answers with its `HWInterface`'s path (`ServerApp.cpp:3833-3859`). So any display
+app_server answers with its `HWInterface`'s path (`ServerApp.cpp:3834-3860`). So any display
 path keeps an accelerant that can be cloned, for these programs.
 
 ### 1.6 The kernel debugger's screen
 
 - **The console needs a kernel address.** The on-screen kernel debugger draws into a frame
   buffer that app_server names with `_kern_frame_buffer_update`
-  (`AccelerantHWInterface.cpp:673-675`). The kernel refuses a user address there
-  (`src/system/kernel/debug/frame_buffer_console.cpp:564-573`).
-- **Address 0 restores the boot loader's frame buffer** (`:432-437`). After a driver has
+  (`AccelerantHWInterface.cpp:708-710`). The kernel refuses a user address there
+  (`src/system/kernel/debug/frame_buffer_console.cpp:565-573`).
+- **Address 0 restores the boot loader's frame buffer** (`:433-438`). After a driver has
   reprogrammed the display, that memory may no longer be what is shown.
 
 ## 2. Linux's KMS interface, as a display server uses it
@@ -319,9 +319,9 @@ All paths here are in `linux-7.3/drivers/gpu/drm/amd/display/`.
   with no flag turning SSE off. So the kernel and its add-ons may already contain SSE
   instructions from the compiler.
 - **Saves a program's FPU state on every entry from user mode,** into the thread
-  (`src/system/kernel/arch/x86/64/interrupts.S:272-280`).
+  (`src/system/kernel/arch/x86/64/interrupts.S:359-367`).
 - **Saves the FPU state around an interrupt taken in kernel mode,** on the stack, and
-  restores it after the handler (`interrupts.S:222-245`). The reschedule that preempts a
+  restores it after the handler (`interrupts.S:309-332`). The reschedule that preempts a
   kernel thread happens inside that handler (`arch/x86/arch_int.cpp:238`, `:276-279`). So a
   preempted kernel thread gets its FPU state back when it runs again.
 - **Doesn't swap FPU state in the context switch itself** (the swap is 32-bit only,
@@ -333,7 +333,7 @@ All paths here are in `linux-7.3/drivers/gpu/drm/amd/display/`.
   (`headers/private/kernel/arch/x86/64/cpu.h:13-40`). A syscall saves no floating-point state
   and resets no control register, so kernel code in a syscall runs with the program's MXCSR;
   `kernel_fpu_begin` on RenkuOS has to load the default, as Linux's does.
-- **Covers SSE and AVX in the saved state** (`arch_cpu.cpp:1674-1694`).
+- **Covers SSE and AVX in the saved state** (`arch_cpu.cpp:1688-1708`).
 
 **So, on x86_64,** `kernel_fpu_begin`/`kernel_fpu_end` would need little more than to
 disable preemption, as DC already does around them. *Not verified by running.* P4 becomes a
@@ -452,7 +452,7 @@ both test cards are on x86_64.
 **What D2 means in app_server** (RenkuOS/Source pull requests):
 
 - **`ScreenManager`:** finds the KMS devices, and makes a screen per connected output. It
-  adds and removes screens on hotplug (`ScreenManager.cpp:197-211`, `:256-257`).
+  adds and removes screens on hotplug (`ScreenManager.cpp:218-232`, `:279-280`).
 - **`VirtualScreen`:**
   - each screen keeps its own `HWInterface` and drawing engine (`VirtualScreen.cpp:163-167`);
   - screens have positions (`:236-238`);

@@ -131,9 +131,9 @@ ioctl right before the failure (§4).
 ### 2.2 What is missing
 
 - **Seek.** The gpu module's `fd_ops` have no `fd_seek` (`gpu.cpp:1196-1212`), and RenkuOS
-  then returns `ESPIPE` (`fd.cpp:977-980`). So libdrm's import would fail (§1.3).
+  then returns `ESPIPE` (`fd.cpp:983-986`). So libdrm's import would fail (§1.3).
 - **Mapping a descriptor.** `mmap` takes a descriptor's vnode, and these descriptors have
-  none, so it fails with `B_FILE_ERROR` (`vm.cpp:2348`, `vfs.cpp:4277-4285`). It fails
+  none, so it fails with `B_FILE_ERROR` (`vm.cpp:2653`, `vfs.cpp:4316-4324`). It fails
   closed, and stays so (§3.5).
 - **Stat.** No `fd_read_stat` (`gpu.cpp:1210`). None of the readers in §1.3 stats a dma-buf.
 
@@ -329,7 +329,7 @@ unless said; the desktop came up through amdgpu after each install; light load, 
   - The probe also got a watchdog, so it can no longer hang.
 - `check-prime`, run 2, passed 36 of 37. The full-table child failed in its own setup:
   RenkuOS refuses `RLIMIT_NOFILE` with a hard limit other than its largest
-  (`vfs.cpp:5363-5366`). The probe now lowers only the soft limit.
+  (`vfs.cpp:5402-5405`). The probe now lowers only the soft limit.
 - `check-prime`, run 3, passed 37 of 37: export, seek, the same handle on re-import,
   `poll`, the dma-buf ioctls, sync files, every refusal in §5, three child teams (after the
   creator exited, and after the holder was killed), `EMFILE` with a full table, and GTT usage

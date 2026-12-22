@@ -82,7 +82,7 @@ Mesa dev branch `renku-26.3.1-amdgpu`, after M5's commits:
   bitmap through page flips on amdgpu's vblank (plan step A1). The tearing test checks that.
   With the compositor off, app_server copies each changed rectangle to the screen at once,
   with no wait for the retrace (`HWInterface::Invalidate`, `CopyBackToFront`,
-  `src/servers/app/drawing/HWInterface.cpp:453-517` in `renkuos-source`). So any window can
+  `src/servers/app/drawing/HWInterface.cpp:454-518` in `renkuos-source`). So any window can
   tear there, whichever driver drew it (§4.3).
 
 ## 3. Security
@@ -177,9 +177,11 @@ syslogs are in `captures/2026-12-14-m6/card/` (untracked).
   screen (frozen, or the view's white background), while every frame was presented. So the
   fault is after the back end hands the bitmap to app_server. Filed against plan step A1.
 - **Why `vksurfaceprobe` passed with the compositor on:** `BScreen::GetBitmap` has the
-  compositor composite the damage, then reads `FrontBuffer()` (`ServerApp.cpp:3647-3652`),
+  compositor composite the damage, then reads `FrontBuffer()` (`ServerApp.cpp:3647-3653`; at
+  hrev60072+3426 it asks for the back buffer when app_server can't reach the front one
+  directly),
   which with page flipping is the page being written, `fWritePage`
-  (`AccelerantHWInterface.cpp:1500-1505`). That is not always the page on the screen. So the
+  (`AccelerantHWInterface.cpp:1576-1581`). That is not always the page on the screen. So the
   probe's screen reads check app_server's page, not the monitor; a person has to watch.
 - **Tearing with the compositor off is expected** (§2): nothing waits for the retrace. Both
   back ends pace FIFO by a timer at the refresh interval, so where the copy falls in the scan

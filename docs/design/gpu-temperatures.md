@@ -71,8 +71,8 @@ dev tree.
 |---|---|
 | A program learns something it shouldn't | Temperatures, fan speed and average power are public on Linux too: hwmon files are 0444 (`S_IRUGO`, `amdgpu_pm.c:3634-3653`). Like `acpi_thermal`, the nodes are readable by every team. They give no addresses and no other program's data |
 | A program changes the card's thermal or power behaviour | Nothing can be written: an open for writing is refused, the write hook fails, and the only control op is `B_GET_DEVICE_NAME`. No clock, power limit, fan or threshold is reachable (AGENTS.md §6) |
-| A hostile buffer in read | The VFS checks the user range before the driver's read (`src/system/kernel/fs/fd.cpp:854-855`). The text is built in a kernel buffer and copied with `user_memcpy` |
-| A hostile buffer in `B_GET_DEVICE_NAME` | Ioctl buffers reach the driver unchecked (`fd.cpp:536-545` checks only FIONBIO). The node checks the whole range with `IS_USER_ADDRESS`, as the display node checks its signature buffer, then uses `user_strlcpy` |
+| A hostile buffer in read | The VFS checks the user range before the driver's read (`src/system/kernel/fs/fd.cpp:857-858`). The text is built in a kernel buffer and copied with `user_memcpy` |
+| A hostile buffer in `B_GET_DEVICE_NAME` | Ioctl buffers reach the driver unchecked (`fd.cpp:539-548` checks only FIONBIO). The node checks the whole range with `IS_USER_ADDRESS`, as the display node checks its signature buffer, then uses `user_strlcpy` |
 | A program floods reads to keep the firmware and `pm.mutex` busy, slowing amdgpu's own power management | The 500 ms cache: at most one round of firmware reads per half second for all readers together. Linux has no such bound |
 | A read races amdgpu's removal | The read runs under the bind lock; unbound, it fails with `ENODEV` |
 | A read during reset or suspend | amdgpu's own check returns `EBUSY` or `EPERM` (`amdgpu_pm.c:146-150`, `:195-197`). The node then gives no temperature line, so ActivityMonitor skips the reading. It doesn't crash |

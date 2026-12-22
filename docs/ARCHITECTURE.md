@@ -424,15 +424,15 @@ take R8's results.
   - **Not found in the hooks:** anything for a second output or for hotplug events.
 - **app_server drives one screen.** "Eventually we will loop through drivers until one can't
   initialize in order to support multiple monitors. For now, we'll just load one and be done
-  with it" (`src/servers/app/ScreenManager.cpp:197-199`). It loads one accelerant
-  (`:205-211`), and doesn't act on driver changes yet (`:257`).
+  with it" (`src/servers/app/ScreenManager.cpp:218-220`). It loads one accelerant
+  (`:226-232`), and doesn't act on driver changes yet (`:280`).
 - **idumych's compositor** (RenkuOS/Source `main`; page flipping is commit `8a826147`,
   2026-11-15):
   - it builds the screen from the windows' off-screen buffers, at most once per refresh,
     "after the vertical retrace where the driver can wait for it"
     (`src/servers/app/Compositor.h:32-33`);
   - it flips between two pages by moving the display within the frame buffer
-    (`B_MOVE_DISPLAY`, `drawing/interface/local/AccelerantHWInterface.cpp:416`, `:597`).
+    (`B_MOVE_DISPLAY`, `drawing/interface/local/AccelerantHWInterface.cpp:437`, `:630`).
 
   That is the natural place for vsync, and later for showing a window's GPU buffer directly.
 
@@ -516,8 +516,8 @@ setting, a retrace and a hotplug semaphore per head. It keeps the version 1 hook
 
 **In app_server** (RenkuOS/Source pull requests; R8 §7 has the list):
 
-- several screens: one `Screen` per output, and windows across them (`ScreenManager.cpp:197-211`);
-- hotplug: the driver reports a change, app_server adds or removes the screen (`:257`). Linux
+- several screens: one `Screen` per output, and windows across them (`ScreenManager.cpp:218-232`);
+- hotplug: the driver reports a change, app_server adds or removes the screen (`:280`). Linux
   signals hotplug with a uevent; the layer needs a RenkuOS replacement, as both BSDs made
   (R8 §2.3);
 - vsync per screen, from each output's vblank event, instead of the compositor's fixed

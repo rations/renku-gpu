@@ -156,7 +156,7 @@ The patchset lines are in
   - the RM allocates its own memory objects (R2 §3.2).
 - **How RenkuOS can do it, as both drivers show:**
   - a GTT buffer is a kernel area, `B_FULL_LOCK`, whose physical pages are looked up once
-    (`render_node.cpp:1129-1163`);
+    (`render_node.cpp:1138-1172`);
   - it is mapped into a team with `vm_clone_area`; VRAM with `vm_map_physical_memory`,
     write-combined (R4 §3; `driver.cpp:316-323`);
   - `mmap()` of a device doesn't exist on RenkuOS, so the mapping is made by an ioctl and

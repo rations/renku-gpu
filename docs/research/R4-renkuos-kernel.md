@@ -62,11 +62,11 @@ RenkuOS hrev60072+1680, an RX 9060 XT (1002:7590, revision c0). This is the boot
     `disable_msi`, `:189-212`);
   - MSI-X (`get_msix_count`, `configure_msix`, `enable_msix`, `:214-228`).
 - **MSI-X is implemented:** `PCI::GetMSIXCount`, `ConfigureMSIX` and `EnableMSIX` are at
-  `src/add-ons/kernel/bus_managers/pci/pci.cpp:2350`, `:2364` and `:2455`. It is torn down
-  through `unconfigure_msi`, which calls `_UnconfigureMSIX` (`:2254-2260`).
+  `src/add-ons/kernel/bus_managers/pci/pci.cpp:2587`, `:2601` and `:2692`. It is torn down
+  through `unconfigure_msi`, which calls `_UnconfigureMSIX` (`:2491-2497`).
 - **64-bit BARs:**
   - `pci_info` stores each BAR as 32-bit words (`PCI.h:53-55`);
-  - the bus manager sizes a 64-bit BAR from both registers (`pci.cpp:1490-1515`);
+  - the bus manager sizes a 64-bit BAR from both registers (`pci.cpp:1727-1752`);
   - a driver reads the upper half from the next BAR slot or from config space.
 - **Resizable BAR:** only named, `PCI_extcap_id_resizable_bar` (`PCI.h:855`), and printed
   as "Resizable Bar" (`pci_info.cpp:396-397`). Nothing resizes a BAR. Linux's amdgpu does
@@ -110,13 +110,13 @@ RenkuOS hrev60072+1680, an RX 9060 XT (1002:7590, revision c0). This is the boot
   - Devices are reached through `device_hooks`: open, close, free, control, read, write,
     select, deselect, readv and writev. There is no mmap hook (`headers/os/drivers/Drivers.h:45-57`).
   - `mmap()` of a file descriptor ends in `_vm_map_file`
-    (`src/system/kernel/vm/vm.cpp:2283-2287`). That takes the vnode's file cache
-    (`:2401`), with the comment "this only works for file systems that use the file cache"
-    (`:2399`).
+    (`src/system/kernel/vm/vm.cpp:2588-2592`). That takes the vnode's file cache
+    (`:2706`), with the comment "this only works for file systems that use the file cache"
+    (`:2704`).
   - So the Linux pattern NVK and RADV use, `mmap(drm_fd, buffer_offset)`
     ([R1](R1-nvk-radv-kernel-interface.md) §2.3, §3.2), has no counterpart.
 - **radeon_hd's way:** an ioctl maps the buffer into the calling team and returns the
-  address (`src/add-ons/kernel/drivers/graphics/radeon_hd/render_node.cpp:1535-1565`):
+  address (`src/add-ons/kernel/drivers/graphics/radeon_hd/render_node.cpp:1544-1574`):
   - VRAM with `vm_map_physical_memory`, write-combined;
   - GTT with `vm_clone_area` of the kernel's area;
   - both as `B_KERNEL_AREA`, so the team cannot delete or reprotect them.
@@ -129,10 +129,10 @@ RenkuOS hrev60072+1680, an RX 9060 XT (1002:7590, revision c0). This is the boot
 ## 4. Cleanup when a team dies
 
 - **A dying team's descriptors are closed** (`free_io_context`,
-  `src/system/kernel/fs/vfs.cpp:3677-3692`), so a device's `close` and then `free` hooks run.
+  `src/system/kernel/fs/vfs.cpp:3715-3730`), so a device's `close` and then `free` hooks run.
 - **radeon_hd frees everything a client allocated in its free hook,** "which Haiku also runs
   when the owning team dies" (`render_node.cpp:9-10`).
-- **Watching a team directly:** `start_watching_team` (`headers/private/kernel/team.h:56`),
+- **Watching a team directly:** `start_watching_team` (`headers/private/kernel/team.h:58`),
   with `TEAM_REMOVED` (`:15`).
 
 ## 5. Waits, timers, interrupts, deferred work
@@ -173,7 +173,7 @@ radeon_hd's fences are signalled from its interrupt handler. That design is in t
 - **A legacy driver** exports `init_hardware`, `publish_devices`, `find_device`,
   `init_driver` and `uninit_driver` (`Drivers.h:60-66`).
 - **Inside the kernel,** `devfs_publish_device` and `devfs_unpublish_device` add nodes at
-  run time (`headers/private/kernel/fs/devfs.h:27-30`).
+  run time (`headers/private/kernel/fs/devfs.h:29-32`).
 - **radeon_hd** publishes its render nodes as `gpu/radeon_hd/<n>`
   (`radeon_hd/driver.cpp:913`), apart from its display node under `graphics/`.
 - **Device numbers:** devfs sets `st_rdev` to the vnode id
@@ -186,12 +186,12 @@ radeon_hd's fences are signalled from its interrupt handler. That design is in t
 - **The accelerant** is an add-on with one entry point, `get_accelerant_hook`
   (`headers/os/add-ons/graphics/Accelerant.h:18-24`). It hands out hooks by feature:
   - required: `B_INIT_ACCELERANT`, `B_CLONE_ACCELERANT`, `B_SET_DISPLAY_MODE`,
-    `B_GET_FRAME_BUFFER_CONFIG`, `B_ACQUIRE_ENGINE` (`:29-66`);
-  - the frame buffer described by `frame_buffer_config` (`:134`).
+    `B_GET_FRAME_BUFFER_CONFIG`, `B_ACQUIRE_ENGINE` (`:29-68`);
+  - the frame buffer described by `frame_buffer_config` (`:136`).
 - **app_server** scans `/dev/graphics/` for devices
-  (`src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp:275-284`), falling
-  back to `vesa` and `framebuffer` (`:240-241`, `:290-295`). It then asks each device for
-  `B_GET_ACCELERANT_SIGNATURE` (`:310`) and loads that accelerant (`:333-338`).
+  (`src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp:296-305`), falling
+  back to `vesa` and `framebuffer` (`:261-262`, `:311-316`). It then asks each device for
+  `B_GET_ACCELERANT_SIGNATURE` (`:331`) and loads that accelerant (`:354-359`).
 - **So a render node must not be published under `/dev/graphics/`,** or app_server tries it
   as a display. radeon_hd keeps its render nodes in `/dev/gpu/` for this reason.
   The research plan's §1 keeps the display on the existing driver at first, which this

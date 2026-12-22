@@ -322,7 +322,7 @@ taken from programs (`linux-7.3/drivers/gpu/drm/drm_syncobj.c:1054`, `:1274`, `:
     **seen:** `/dev/graphics/framebuffer` is `crw-r--r--`;
   - devfs has no `access` hook (`devfs.cpp:2038`), and `devfs_open` calls the driver's open
     without checking the mode (`devfs.cpp:1171-1213`);
-  - the VFS's own `check_open_mode` checks only flag combinations (`renkuos-source/src/system/kernel/fs/vfs.cpp:5474-5502`).
+  - the VFS's own `check_open_mode` checks only flag combinations (`renkuos-source/src/system/kernel/fs/vfs.cpp:5513-5541`).
 
   So even a team with another uid could open a device read-write. This was read from source,
   not tested, since the machine has no other user.
@@ -339,22 +339,22 @@ taken from programs (`linux-7.3/drivers/gpu/drm/drm_syncobj.c:1054`, `:1274`, `:
 
 ### 4.2 Areas
 
-- **A program cannot clone a `B_KERNEL_AREA`** (`renkuos-source/src/system/kernel/vm/vm.cpp:2517-2518`,
-  `:2545-2546`).
-- **Cloning another team's area needs `B_CLONEABLE_AREA`** (`vm.cpp:2552-2559`). The clone
-  can't have more access than the source (`:2562-2573`).
+- **A program cannot clone a `B_KERNEL_AREA`** (`renkuos-source/src/system/kernel/vm/vm.cpp:2822-2823`,
+  `:2850-2851`).
+- **Cloning another team's area needs `B_CLONEABLE_AREA`** (`vm.cpp:2857-2864`). The clone
+  can't have more access than the source (`:2867-2878`).
 - **`B_CLONEABLE_AREA` is a grant to every team:**
-  - `find_area` looks up a name among all areas (`vm.cpp:5569-5572`), and programs can call it
-    (`:5796-5805`);
+  - `find_area` looks up a name among all areas (`vm.cpp:5924-5927`), and programs can call it
+    (`:6159-6168`);
   - the clone check does not look at the user;
-  - a uid-0 team may list every team's areas, the kernel's included (`vm.cpp:5818-5825`,
-    `:5850-5857`).
+  - a uid-0 team may list every team's areas, the kernel's included (`vm.cpp:6181-6188`,
+    `:6213-6220`).
 - **Areas created `B_FULL_LOCK` or `B_CONTIGUOUS` are cleared** unless the creator passes
-  `CREATE_AREA_DONT_CLEAR` (`vm.cpp:1597-1598`, `:1843-1844`).
-- **`fork()` copies every area of the team** (`renkuos-source/src/system/kernel/team.cpp:2277-2303`).
-  - A `B_SHARED_AREA` is copied sharing its cache, which keeps a reference (`vm.cpp:3052`,
-    `:3140-3144`).
-  - Other writable areas are made copy-on-write (`:3146-3156`).
+  `CREATE_AREA_DONT_CLEAR` (`vm.cpp:1902-1903`, `:2148-2149`).
+- **`fork()` copies every area of the team** (`renkuos-source/src/system/kernel/team.cpp:2291-2317`).
+  - A `B_SHARED_AREA` is copied sharing its cache, which keeps a reference (`vm.cpp:3369`,
+    `:3457-3461`).
+  - Other writable areas are made copy-on-write (`:3463-3473`).
   - Nothing tells a driver that its mapping was copied. Linux, by contrast, takes a buffer
     reference for each copy (§1.5).
 
@@ -370,12 +370,12 @@ taken from programs (`linux-7.3/drivers/gpu/drm/drm_syncobj.c:1054`, `:1274`, `:
   (`renkuos-source/headers/private/kernel/kernel.h:36-44`; on x86_64 the user range is
   `0x100000` to just under `0x800000000000`, `headers/private/kernel/arch/x86/arch_kernel.h:50-53`).
 - **`user_memcpy` refuses a range that wraps or crosses between user and kernel space**
-  (`vm.cpp:4875-4888`, `:4895-4904`). It does not know which side should be the user's, so
+  (`vm.cpp:5222-5235`, `:5242-5251`). It does not know which side should be the user's, so
   the caller's `IS_USER_ADDRESS` check is what stops a program passing a kernel address.
 - **SMEP and SMAP are turned on when the CPU has them,** unless a safe-mode option disables
-  them (`renkuos-source/src/system/kernel/arch/x86/arch_cpu.cpp:1644-1658`). A kernel access
+  them (`renkuos-source/src/system/kernel/arch/x86/arch_cpu.cpp:1658-1672`). A kernel access
   to user memory outside `user_memcpy` then panics (`arch_int.cpp:323-334`).
-- **Address-space randomisation is on** unless `DISABLE_ASLR=1` is set (`team.cpp:1554-1555`).
+- **Address-space randomisation is on** unless `DISABLE_ASLR=1` is set (`team.cpp:1566-1567`).
 - **No `array_index_nospec`:** no speculation-safe index helper was found in
   `headers/private/kernel` or the x86 kernel code (search for `array_index_nospec`,
   `speculation`, `lfence`; the only hit is an `lfence` in `arch/x86/64/atomic.h:12`).
@@ -438,8 +438,8 @@ design: a value the kernel reads back from memory a program can map is program i
   (`renkuos-source/src/add-ons/kernel/drivers/graphics/radeon_hd/radeon_hd.cpp:756-759`). It
   does the same for its shared-info area (`:733-737`).
 - **The accelerant clones both into app_server** (`renkuos-source/src/add-ons/accelerants/radeon_hd/accelerant.cpp:124-136`).
-- **intel_extreme does the same** (`renkuos-source/src/add-ons/kernel/drivers/graphics/intel_extreme/intel_extreme.cpp:624`,
-  `:664`).
+- **intel_extreme does the same** (`renkuos-source/src/add-ons/kernel/drivers/graphics/intel_extreme/intel_extreme.cpp:656`,
+  `:696`).
 - **Since a cloneable area is reachable by every team (§4.2),** any program can program the
   card's registers. With no IOMMU (§4.4), that reaches all of memory through the card's DMA.
   This is the accelerant design RenkuOS inherited from Haiku, not a fault of the render
@@ -641,10 +641,10 @@ items apply, and how each was met or tested.
 - What `fork()` does to a driver's physical-memory mapping in the child (§4.2, §5.1): copied
   pages, a shared device cache, or a fault. To be tested for C9 before M3.
   *Read 2026-12-13, not run:* `vm_copy_area` copies every area, `B_KERNEL_AREA` included
-  (`team.cpp:2281-2302`, `vm.cpp:3021`). A `B_SHARED_AREA` copy maps the same device cache
+  (`team.cpp:2295-2316`, `vm.cpp:3338`). A `B_SHARED_AREA` copy maps the same device cache
   without page table entries, and a device cache has no fault handler
-  (`VMCache.cpp:1445-1448`, called at `vm.cpp:4180`), so the child faults on touch. A
-  private copy becomes copy-on-write in both teams (`vm.cpp:3147-3148`), so the parent's
+  (`VMCache.cpp:1472-1475`, called at `vm.cpp:4510`), so the child faults on touch. A
+  private copy becomes copy-on-write in both teams (`vm.cpp:3464-3465`), so the parent's
   writes would go to anonymous pages, not the device: a driver's mappings must be
   `B_SHARED_AREA`.
 - That Nova's description of NVIDIA's signature chain holds for Ada (§1.9).

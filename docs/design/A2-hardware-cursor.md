@@ -17,30 +17,30 @@ log (PLAN, step D).
 
 ## 1. What app_server offers
 
-- **Four optional hooks** (`headers/os/add-ons/graphics/Accelerant.h:58-62`, types
-  `:316-322`):
+- **Four optional hooks** (`headers/os/add-ons/graphics/Accelerant.h:60-64`, types
+  `:323-329`):
   - a colour bitmap;
   - a 16×16 BeOS shape;
   - a move;
   - show or hide.
 - **app_server asks for them after `B_INIT_ACCELERANT`**
-  (`src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp:345`, `:360`,
-  `:409-415`).
-- **`SetCursor` tries the bitmap first, then the shape** (`:1370-1455`). If the accelerant
+  (`src/servers/app/drawing/interface/local/AccelerantHWInterface.cpp:366`, `:381`,
+  `:430-436`).
+- **`SetCursor` tries the bitmap first, then the shape** (`:1446-1531`). If the accelerant
   refuses both, it hides the hardware cursor and draws its own.
-  - The rotated screen always gets the software cursor (`:1378-1379`).
+  - The rotated screen always gets the software cursor (`:1454-1455`).
   - The move hook gets the pointer's position, not the image's corner. intel_extreme takes
     the hot spot off itself (`src/add-ons/accelerants/intel_extreme/cursor.cpp:104-124`).
 - **While the hardware cursor is on, nothing draws the pointer in software.**
-  - `_DrawCursor` returns at once (`AccelerantHWInterface.cpp:1651-1654`).
-  - The cursor's frame is empty (`HWInterface.cpp:1098`).
+  - `_DrawCursor` returns at once (`AccelerantHWInterface.cpp:1727-1730`).
+  - The cursor's frame is empty (`HWInterface.cpp:1110`).
   - The compositor draws the cursor only through those (`Compositor.cpp:660-674`).
 - **Cursor pixels are B_RGBA32 with premultiplied alpha:**
   - the system cursors are premultiplied when they are made (`CursorManager.cpp:454`);
-  - the software cursor blends every cursor as premultiplied (`HWInterface.cpp:720`, `:745`).
+  - the software cursor blends every cursor as premultiplied (`HWInterface.cpp:732`, `:757`).
 - **A BeOS 68-byte cursor becomes a B_RGBA32 bitmap too** (`ServerCursor.cpp:61-80`). So the
   bitmap hook covers every cursor, and the shape hook isn't needed.
-- **app_server offers the cursor again after a rotation** (`SetRotation`, `AccelerantHWInterface.cpp:747-750`),
+- **app_server offers the cursor again after a rotation** (`SetRotation`, `AccelerantHWInterface.cpp:782-785`),
   **but not after a mode change.** A cursor the accelerant has taken must therefore stay right
   through any later mode set, DPMS change and flip, without app_server's help.
 - **Not one RenkuOS accelerant gives the bitmap hook today.** Only vesa does, behind
@@ -50,9 +50,9 @@ log (PLAN, step D).
 ### 1.1 The dragged bitmap
 
 - While something is dragged, app_server joins the dragged bitmap and the cursor into one
-  premultiplied image (`HWInterface.cpp:1120-1290`).
+  premultiplied image (`HWInterface.cpp:1132-1302`).
 - **Only the software cursor draws it.** With the hardware cursor on, the frame is empty
-  (`:1098`), and `AccelerantHWInterface` never gives the joined image to the accelerant.
+  (`:1110`), and `AccelerantHWInterface` never gives the joined image to the accelerant.
   - The remote interface overrides `SetDragBitmap` to send it on
     (`interface/remote/RemoteHWInterface.cpp:552-558`); the accelerant interface doesn't.
 - So with a hardware cursor, a drag in Tracker would show the pointer with no icon (read, not
@@ -239,7 +239,7 @@ below. The load was a desktop and the mouse.
   - Its default shape is RenkuOS's hand (`CursorManager.cpp:52`, `:67`).
   - It moves normally over the desktop and windows.
   - It reaches every corner and edge, with no flicker or trail.
-- **The shape changes:** StyledEdit's text area gives the I-beam (`TextView.cpp:5003-5015`),
+- **The shape changes:** StyledEdit's text area gives the I-beam (`TextView.cpp:5000-5012`),
   and the hand comes back outside it. The resize arrows were not looked for on their own.
 - **A drag in Tracker:** the icon follows the pointer, and the pointer is normal after the drop.
 - **A resolution change in Screen preferences, and back:** the pointer looks and moves normally

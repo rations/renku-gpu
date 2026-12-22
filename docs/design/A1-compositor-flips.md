@@ -35,10 +35,10 @@ On the VM the window was held in 0 to 2 frames a second.
 2. app_server's compositor presents with its own lock held (`Compositor.cpp:390-407`,
    `BAutolock _(fLock)` around `PresentRegion`). So the lock is held for that whole refresh.
 3. A window's update needs the same lock to begin: `_BeginUpdate` takes it to note the
-   region being redrawn (`Window.cpp:2286-2297`). So each update begins the moment a flip
+   region being redrawn (`Window.cpp:2283-2294`). So each update begins the moment a flip
    ends, which is also when the compositor builds its next frame (`Compositor.cpp:296-308`).
 4. While a window is updating, the compositor keeps what the screen shows in that region,
-   for up to 100 ms (`Compositor.cpp:524-547`, `Window.cpp:65`, `:444-452`), so that no
+   for up to 100 ms (`Compositor.cpp:524-547`, `Window.cpp:65`, `:440-448`), so that no
    half-drawn window is seen. A view bitmap set every frame starts a new update every
    frame (`ServerWindow.cpp:2089-2095`). So the window was almost always held.
 5. The compositor also waits for the next retrace after the flip has finished
@@ -46,15 +46,15 @@ On the VM the window was held in 0 to 2 frames a second.
 
 Nothing in app_server needs to change for this. Its `PresentRegion` expects a driver's
 `MOVE_DISPLAY` to only request the flip, and the retrace wait to separate frames
-(`AccelerantHWInterface.cpp:1528-1533`). The other accelerants' `MOVE_DISPLAY` program the
-scanout start and return (`intel_extreme/mode.cpp:1026-1044`). Linux compositors flip with
+(`AccelerantHWInterface.cpp:1604-1609`). The other accelerants' `MOVE_DISPLAY` program the
+scanout start and return (`intel_extreme/mode.cpp:1155-1173`). Linux compositors flip with
 non-blocking commits and wait for the flip's event.
 
 ## 3. The change (the accelerant only)
 
 1. **A framebuffer for each page.** app_server asks for a mode twice as high, plus one row,
-   for its second page (`AccelerantHWInterface.cpp:594-600`), and flips with
-   `MOVE_DISPLAY(0, 0)` and `MOVE_DISPLAY(0, height)` (`:1552`). The accelerant adds two
+   for its second page (`AccelerantHWInterface.cpp:627-633`), and flips with
+   `MOVE_DISPLAY(0, 0)` and `MOVE_DISPLAY(0, height)` (`:1628`). The accelerant adds two
    framebuffers over the same buffer, one for each page: the second at offset
    height × pitch.
    - amdgpu takes a framebuffer's offset into its scanout address
@@ -189,8 +189,8 @@ and the first is never seen. In another interval none falls, and the frame befor
   `AS_GET_RETRACE_SEMAPHORE`, `src/servers/app/ServerApp.cpp:3468-3480`), then waits on it
   (`PrivateScreen.cpp:268-286`).
 - app_server hands out the accelerant's semaphore, or `B_UNSUPPORTED` where the accelerant
-  has none (`AccelerantHWInterface.cpp:1104-1120`). The compositor waits on the same one
-  (`:1124-1131`).
+  has none (`AccelerantHWInterface.cpp:1180-1196`). The compositor waits on the same one
+  (`:1200-1207`).
 - The amdgpu accelerant wakes every thread already waiting at each vblank, or once a pending
   flip has landed (driver tree `c683d16`, `accelerant/kms.cpp:776-816`). So a wait ends at the next
   retrace, never at an old one.
@@ -247,8 +247,8 @@ app_server. `m6_tear 20` each time, 15 s apart; the person watching.
 - **The trace disturbed what it measured.** Its first form printed with `debug_printf` from
   the compositor's thread once a second. Userland debug output is written to the serial
   port with interrupts off, under the kernel's debug spinlock
-  (`src/system/kernel/debug/debug.cpp:1741-1745`, `:1588-1603`), and serial output is on by
-  default (`:1804`): about 20 ms a line at 115200 baud. Every run then showed one disturbed
+  (`src/system/kernel/debug/debug.cpp:1742-1746`, `:1589-1604`), and serial output is on by
+  default (`:1805`): about 20 ms a line at 115200 baud. Every run then showed one disturbed
   frame a second. The trace now logs from its own thread through `syslog()` (`a1-trace`
   `04b7f0d2`). syslog_daemon folds identical lines into "Last message repeated", so the
   totals below count those too.

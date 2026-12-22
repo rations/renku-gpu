@@ -34,7 +34,7 @@ Sources: `linux-7.3` and `renkuos-source` at their pins (SOURCES.md). Line numbe
   `:37`); a three-argument C call passes length 0 (`headers/posix/unistd.h:380-386`). So the
   node takes no size from `length`: `drm_ioctl` takes it from the command, as on Linux.
   devfs handles only disk ops itself (`devfs.cpp:1520-1600`), and the VFS only `FIONBIO`
-  (`fs/fd.cpp:534-536`), so every DRM command reaches the node.
+  (`fs/fd.cpp:537-539`), so every DRM command reaches the node.
 - **No mmap.** A mapping is made by an ioctl of the node's own (§3.3).
 - **fork() copies every area** of the team, `B_KERNEL_AREA` ones included; a `B_SHARED_AREA`
   copy of a device mapping faults in the child (R9 §9, read 2026-12-13).
@@ -51,7 +51,7 @@ published by the driver (M1 §4.5) once amdgpu is bound.
 | open | a gpu module client (bound to the opening team); a layer file on the DRM primary minor, opened as Linux's `do_dentry_open` opens one (`fs/open.c:985-1035`): `chrdev_open`, then `drm_stub_open`, then `drm_open` |
 | control | `B_GET_ACCELERANT_SIGNATURE`: the accelerant's name, the whole buffer checked with `IS_USER_ADDRESS`, then `user_strlcpy`. The node's own ops (§3.3). An op of type `'d'`: turned into Linux's encoding (§3.5), then `fops->unlocked_ioctl(file, op, buffer)`. Any other: `B_DEV_INVALID_IOCTL` (`drm_ioctl` looks only at the number, `drm_ioctl.c:841-864`, so no other op may reach it) |
 | read | `fops->read` (`drm_read`): vblank and flip events |
-| select, deselect | `B_SELECT_READ` only (any other is left unselected, `fs/fd.cpp:635-641`). `fops->poll` with a wait entry on the file's queue; a wake-up, which comes in the vblank interrupt, queues a work item, which polls again and, if readable, notifies the select pool in process context |
+| select, deselect | `B_SELECT_READ` only (any other is left unselected, `fs/fd.cpp:638-644`). `fops->poll` with a wait entry on the file's queue; a wake-up, which comes in the vblank interrupt, queues a work item, which polls again and, if readable, notifies the select pool in process context |
 | close | every mapping (§3.3), then `fops->flush` (`amdgpu_flush`), then the client takes no more calls |
 | free | mappings made by calls still running at close, the wait entry, then the file's last `fput`: `drm_release` |
 
@@ -96,12 +96,12 @@ at mmap, so it needs no such rule.
    short by a signal records nothing and fails the call with `EINTR`.
 4. The pages must be **one contiguous run, write-combined, inside the CPU-visible VRAM
    aperture** (`amdgpu_ttm_io_mem_pfn`, `:704`). RenkuOS can't map scattered pages with a
-   memory type: `vm_map_physical_memory_vecs` refuses one (`vm.cpp:2101-2102`) and maps
+   memory type: `vm_map_physical_memory_vecs` refuses one (`vm.cpp:2406-2407`) and maps
    with the area's default. Dumb buffers are contiguous (`AMDGPU_GEM_CREATE_VRAM_CONTIGUOUS`,
    `amdgpu_gem.c:1302-1304`). RAM pages and scattered buffers wait for M3.
 5. The gpu module's `map_physical` maps the run into the caller's team
    (`gpu.cpp`, `map_physical`): `B_KERNEL_AREA` (the team can't clone, delete, reprotect or
-   resize it: `vm.cpp:2517`, `:2545`, `:2850`, `:3200`, `:4706`, `:6133`), `B_SHARED_AREA`
+   resize it: `vm.cpp:2822`, `:2850`, `:3167`, `:3517`, `:5053`, `:6496`), `B_SHARED_AREA`
    (a fork gives the child a copy that faults), at a random address, write-combined. Never
    `B_CLONEABLE_AREA`. Write-combined is the type amdgpu maps the aperture with itself
    (`ioremap_wc`, `amdgpu_ttm.c:2164`); x86 accepts an overlapping range of the same type
@@ -113,12 +113,12 @@ after its buffer can move or be freed.
 
 **When RenkuOS deletes the areas itself** (read 2026-12-13):
 - *Team death.* `team_delete_team` sends `TEAM_REMOVED` once the team has no threads
-  (`team.cpp:3410`, `:3456`), then `RemoveAndPut` deletes every area of the team, kernel
-  areas included (`:3468`; `VMAddressSpace.cpp:153-161`; `vm_delete_areas`,
-  `vm.cpp:3515-3541`, has no filter). The descriptors are closed later still, when the
-  `Team` object goes (`vfs_put_io_context`, `team.cpp:526`), and the node then unpins.
-- *exec.* `vm_delete_areas` deletes every area (`team.cpp:2044`) while the descriptor stays
-  open, then `TEAM_EXEC` is sent (`:2092`), before the new image runs.
+  (`team.cpp:3448`, `:3494`), then `RemoveAndPut` deletes every area of the team, kernel
+  areas included (`:3479`; `VMAddressSpace.cpp:164-172`; `vm_delete_areas`,
+  `vm.cpp:3832-3858`, has no filter). The descriptors are closed later still, when the
+  `Team` object goes (`vfs_put_io_context`, `team.cpp:531`), and the node then unpins.
+- *exec.* `vm_delete_areas` deletes every area (`team.cpp:2057`) while the descriptor stays
+  open, then `TEAM_EXEC` is sent (`:2105`), before the new image runs.
 
 The gpu module deletes a mapping's area only if the team still has it, by id, team, address
 and size (`gpu.cpp`, `mapping_is_in_team`, `delete_mapping`; `vm_delete_area` acts only on
@@ -282,7 +282,7 @@ Sources: `renkuos-source/headers/os/add-ons/graphics/Accelerant.h` and
   - It requires six hooks: mode count, mode list, frame buffer config, set mode, get mode,
     pixel clock limits (AHW `:378-396`). Engine and clone hooks are "required" in the
     header, but app_server never fetches them; the game kit does.
-  - It checks little in a mode (`HWInterface.cpp:1320-1328`), so the accelerant checks.
+  - It checks little in a mode (`HWInterface.cpp:1348-1356`), so the accelerant checks.
 - **One head:** the first connected connector, a CRTC its encoder can drive, and that CRTC's
   primary plane. Atomic only (`DRM_CLIENT_CAP_UNIVERSAL_PLANES`, `DRM_CLIENT_CAP_ATOMIC`).
 - **Modes.**
@@ -322,7 +322,7 @@ Sources: `renkuos-source/headers/os/add-ons/graphics/Accelerant.h` and
 - **EDID:** the connector's `EDID` blob, decoded with RenkuOS's accelerant helper
   (`src/add-ons/accelerants/common/decode_edid.c`, MIT, built in).
 - **Retrace semaphore:** made on first request (app_server asks only when a program does,
-  AHW `:1105-1120`). A thread waits on `drmWaitVBlank` for the head's CRTC and wakes the
+  AHW `:1215-1230`). A thread waits on `drmWaitVBlank` for the head's CRTC and wakes the
   waiters, as intel_extreme's interrupt handler does (`intel_extreme.cpp:76-80`).
 - **Not supported:**
   - cloning: `CLONE_ACCELERANT` fails, since another team's open isn't master and can't
@@ -334,8 +334,8 @@ Sources: `renkuos-source/headers/os/add-ons/graphics/Accelerant.h` and
   build. Its home for the pull requests is open: RenkuOS/Source would need libdrm as a
   build package, and RenkuOSPorts has no accelerants.
 - **The console** (plan item 4): app_server tells the kernel console where the frame buffer
-  is (AHW `:665-675`). The kernel refuses any user address (`_user_frame_buffer_update`,
-  `src/system/kernel/debug/frame_buffer_console.cpp:564-574`), and the map is in
+  is (AHW `:697-707`). The kernel refuses any user address (`_user_frame_buffer_update`,
+  `src/system/kernel/debug/frame_buffer_console.cpp:565-576`), and the map is in
   app_server's team. So the node must give the console a kernel mapping itself. That is
   item 4.
 
@@ -343,7 +343,7 @@ Sources: `renkuos-source/headers/os/add-ons/graphics/Accelerant.h` and
 
 The kernel console (the on-screen debugger, and boot output) draws wherever
 `frame_buffer_update` last pointed it. A zero address sends it back to the boot framebuffer
-(`src/system/kernel/debug/frame_buffer_console.cpp:433-437`). vesa calls it after each mode
+(`src/system/kernel/debug/frame_buffer_console.cpp:434-438`). vesa calls it after each mode
 set (`src/add-ons/kernel/drivers/graphics/vesa/vesa.cpp:327`, `:351`) and with zero when
 it is closed (`:481`). The accelerant can't do it (§8), so the node does:
 

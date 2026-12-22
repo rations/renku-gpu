@@ -221,5 +221,5 @@ started by hand from a boot that did not start it:
    (`build/jam/repositories/HaikuPorts/x86_64:68`). GPU decoding there needs the plugin
    moved to FFmpeg 9 (API changes not yet read), plus a Vulkan device with the software
    decoder as the fallback, as the plugin's `h264_wave511` hook does
-   (`AVCodecDecoder.cpp:361-371`, `:398-421`). Recommended: after the FFmpeg tests pass on
+   (`AVCodecDecoder.cpp:363-373`, `:400-423`). Recommended: after the FFmpeg tests pass on
    the card, as its own note. **Answered 2026-12-15:** after the FFmpeg tests pass.

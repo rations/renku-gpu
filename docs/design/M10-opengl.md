@@ -244,7 +244,7 @@ RX 9060 XT (1002:7590), hrev60072+2416, 2026-12-14. Outputs are in
     cloneable (`src/servers/app/DirectWindowInfo.cpp:107-113`). The KMS accelerant's
     framebuffer is a kernel-owned area that can't be cloned (M0's team mapping), so the kernel
     refuses. The syslog has "tried to set protection 0x133 on kernel area … (gpu device
-    memory)" (`src/system/kernel/vm/vm.cpp:3203`).
+    memory)" (`src/system/kernel/vm/vm.cpp:3520`).
   - **The client's side:** `BDirectWindow`'s daemon then can't clone the area. It returns
     without releasing the acknowledgement (`src/kits/game/DirectWindow.cpp:497-503`), and
     app_server kills the program on the timeout (`ServerWindow.cpp:4574-4585`).
