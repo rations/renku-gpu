@@ -43,8 +43,8 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
 
 ## Known problems
 
-- **Way of the Hunter 2, white objects and crashes:** none in the five runs since Wine 12.0~rc2
-  REVISION 5, which tells programs the processor's cores (before, it reported none). The longest was
+- **Way of the Hunter 2, white objects and crashes:** none in the four runs judged since Wine
+  12.0~rc2 REVISION 5, which tells programs the processor's cores (before, it reported none). The longest was
   26 minutes, with the return to the main menu where it crashed before. One other run closed
   itself through its normal exit, for a reason not known. The stability test (five launches and
   a 30-minute session) is still to do.
