@@ -14,6 +14,8 @@ goes. None of them loads the GPU for more than a few seconds.
 | `d3d12cost.cpp` | Wine, Windows | the same as `callcost` through Direct3D 12 |
 | `semcost.c` | RenkuOS, no GPU | how long two threads take to hand a turn to and fro beside busy threads, and the rhythm of the slow turns |
 | `starvecost.c` | RenkuOS, no GPU | whether busy low priority threads still run beside many such pairs |
+| `cpuclock.c` | RenkuOS, Linux, no GPU | the clock a core really runs at, steady and in short bursts |
+| `wakelate.c` | RenkuOS, Linux, no GPU | how late a sleeping thread runs after a wake, alone or beside threads that work in bursts |
 
 Build: `make` for `callcost`; the RenkuOS ones with `gcc -O2 -Wall -o semcost semcost.c`; the
 build line of `d3d12cost.cpp` is
@@ -156,5 +158,38 @@ before too. Allocating and mapping one more buffer, on average between 4,096 and
 
 `node_execmap` (the driver's `tests/renkuos`), 2,000 mappings, 2 runs before and 2 after: one map and
 unmap 275 to 287 us before, 7.7 to 8.4 us after. Its checks passed in all four runs: `exec()` with
-mappings, data kept, wrong and repeated unmaps refused, nothing left over. The game has not been run
-with the change yet.
+mappings, data kept, wrong and repeated unmaps refused, nothing left over. The game with the
+change is below.
+
+### The game with cheap mappings, 2026-12-23
+
+One run of about 9 minutes, the same place and settings, exit code 0, no amdgpu error, hottest reading
+65 °C. The person playing saw 27 to 30 frames per second, **as before the change**; loading screens stall
+less, and take almost as long as on Linux, where they stall a little too.
+
+- The queue thread's kernel time went from 46% to 10%. It wasn't what limits the frame rate here. It now
+  sleeps about 6 ms a frame in `SYNCOBJ_WAIT`, and waits about 79% of the time in all.
+- The clock is not the cause: `cpuclock` beside the game shows 4.58 GHz steady, 4.52 in bursts of 0.7 ms
+  and 4.07 in bursts of 70 us, though RenkuOS finds no cpufreq module for this processor.
+- All threads together use 234% user time at about 29 frames per second; Linux used 228% at 60, not
+  certainly at the same place.
+- The game's workers are "ready" but not running 7 to 11% of the time while they run 14 to 20%, with three
+  quarters of the processor idle.
+
+`wakelate` on the same machine, 300 wakes a row, in us (the range over the five sleep lengths and 2 runs
+beside the game, 1 run alone, 2 beside the artificial load):
+
+| | median | 90% | 99% | longest |
+|---|---|---|---|---|
+| beside the game | 3 to 6 | 4 to 187 | 19 to 4,057 | 39 to 7,229 |
+| game closed | 2 to 3 | 3 | 3 | 3 to 37 |
+| game closed, 8 threads in bursts beside it | 3 | 3 | 3 to 260 | 9 to 348 |
+
+So late wakes come with the game's load and not with the artificial one. What in the game causes them, and
+whether they limit the frame rate, is not known. The test's threads have normal priority, so threads of the
+game with a higher one may simply go first; the machine also runs the scheduler change measured above,
+and has not been compared with the stock scheduler in this.
+
+Another lead, read in the source and not measured by itself: the RenkuOS window surface in Mesa waits for the
+GPU to finish the frame, and then for the display's slot, inside `vkQueuePresentKHR`
+(`wsi_common_renku.cpp`, `wsi_renku_swapchain_queue_present`), on the thread that submits the next frame's work.
