@@ -40,4 +40,16 @@ which is what the count modulo the priority gives.
 The cost of the fix: with `starvecost 24 12 5` the busy threads at priority 5 had 9.6 CPUs
 together before and 6.0 and 6.4 after, and their longest wait went from 18 ms to 168 and 111 ms.
 
-Not tested yet: the fixed kernel on real hardware, with the GPU, or in a game.
+On real hardware, an RX 9060 XT (1002:7590) with a Ryzen 5 5600X, same RenkuOS build, amdgpu
+driver and RADV, only the kernel changed; everything beside 12 busy threads:
+
+| | Stock | Fixed |
+|---|---|---|
+| hand-over, busy threads at the same priority (`semcost`, 1 run each) | 1035 us | 5 us |
+| GPU submit and wait (`callcost round`, 3 runs each) | 558, 645, 1179 us | 68, 72, 118 us |
+| 256 sparse binds (`callcost sparse`) | 215 to 307 ms | 30 ms, 1 run |
+
+With nothing beside it, submit and wait takes 48 to 51 us on both kernels, and 256 sparse binds
+take 23 to 30 ms.
+
+Not tested yet: the fixed kernel in a game.
