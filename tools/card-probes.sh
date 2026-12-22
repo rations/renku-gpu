@@ -74,15 +74,18 @@ START=$(ssh "$H" "wc -l < $LOG")
 case "$PROBE" in
 m0)
 	# As the 2026-12-04 runs installed it: the driver in bin/, linked from
-	# dev/gpu/; devfs loads it at the first open of /dev/gpu/m0test/0.
+	# dev/gpu/; devfs loads it at the first open of /dev/gpu/m0test/0, or a
+	# moment after it sees the file, so the node may take a few seconds.
+	trap 'ssh "$H" "rm -f $A/drivers/dev/gpu/gpu_m0test $A/drivers/bin/gpu_m0test"' EXIT
 	ssh "$H" "mkdir -p $A/drivers/bin $A/drivers/dev/gpu && \
 		cp $W/gpu_m0test $A/drivers/bin/gpu_m0test.new && \
 		mv $A/drivers/bin/gpu_m0test.new $A/drivers/bin/gpu_m0test && \
 		ln -sf ../../bin/gpu_m0test $A/drivers/dev/gpu/gpu_m0test && \
+		for i in 1 2 3 4 5 6 7 8 9 10; do \
+			[ -e /dev/gpu/m0test/0 ] && break; sleep 1; done; \
 		ls -l /dev/gpu/m0test/0" || exit 1
 	ssh "$H" "cd $W && ./gpu_m0probe $*" > "$OUTFILE" 2>&1
 	status=$?
-	ssh "$H" "rm -f $A/drivers/dev/gpu/gpu_m0test $A/drivers/bin/gpu_m0test"
 	;;
 *)
 	ssh "$H" "cd $W && LIBRARY_PATH=\"$LP\" ./$PROBE $*" > "$OUTFILE" 2>&1
