@@ -6,7 +6,9 @@ security notes and what is not verified. Nothing here has been submitted to Renk
 pull requests come once everything works.
 
 The hardware is an AMD Radeon RX 9060 XT (Navi 44, RDNA 4, 1002:7590), on RenkuOS
-hrev60072+2416. "Seen by the person" means someone at the machine watched it happen.
+hrev60072+2416 for the milestones below. Since 2026-12-22 the machine runs hrev60072+3426, where the
+desktop, cursor, buffers, submission, buffer sharing, Vulkan presenting, OpenGL and video were
+checked again, once each, and passed. "Seen by the person" means someone at the machine watched it happen.
 
 ## Working on the card
 
@@ -41,12 +43,14 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
 
 ## Known problems
 
-- **Rendering:** in Way of the Hunter 2, one kind of tree and part of a fence draw white.
-  They are correct with the same game on Linux on the same card. The cause is being
-  narrowed down.
+- **Rendering:** in Way of the Hunter 2, whole objects (small firs, shrubs, rocks, logs) draw
+  white beside correct neighbours. Which ones changes from run to run, and stays the same
+  within a run. They are correct with the same game on Linux on the same card. The cause is
+  not known; a vkd3d-proton workaround that seemed to fix it does not.
 - **The game crashes sometimes** with an access violation in its own code, in about half of
-  the runs. It comes on the thread that creates graphics resources, right after Wine fails
-  to open a shared resource. Whether that failure is the cause is not known yet.
+  the runs, at two or more places. No GPU error is logged when it does. The cause is not known.
+- **Wine reported no processor cores on RenkuOS,** so programs may have sized their thread pools
+  wrongly. Fixed in Wine 12.0~rc2 REVISION 5; whether it helps the game is not tested yet.
 - **app_server:**
   - after an app_server restart without a reboot, framebuffers fail with EACCES (A1 §7);
   - app_server holds back a window that draws exactly in step with the retrace (A1 §8.7).
@@ -97,12 +101,10 @@ These are questions for the person and the RenkuOS team. They are not technical 
 
 ## Next
 
-1. **The white trees.** In order:
-   - read the source for the one failed allocation vkd3d-proton logs;
-   - compare with Linux on the same card, running the same game with plain Wine and the
-     same vkd3d-proton;
-   - on RenkuOS, turn off RADV features one at a time (`RADV_DEBUG=nodcc`, `nohiz`).
-2. **The game's crash:** why Wine can't open vkd3d-proton's shared resources on RenkuOS.
-3. **The Wine REVISION 3 package:** install it and test it.
+1. **The game with Wine 12.0~rc2 REVISION 5,** which reports the processor's cores.
+2. **The white objects:** one run with Mesa 26.3.1 plus upstream's fix 877dc3f0. If they stay
+   white, run the same RADV version on Linux on the same card, to tell a Mesa fault from a RenkuOS
+   one.
+3. **The game's crash:** the code around the crash addresses, if the runs above don't settle it.
 4. **The open app_server items**, then controllers (kernel USB).
 5. **The licensing decisions above, then the pull requests,** once everything works.
