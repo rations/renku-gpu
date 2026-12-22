@@ -43,15 +43,14 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
 
 ## Known problems
 
-- **Rendering:** in Way of the Hunter 2, whole objects (small firs, shrubs, rocks, logs) draw
-  white beside correct neighbours. Which ones changes from run to run, and stays the same
-  within a run. They are correct with the same game on Linux on the same card. The cause is
-  not known; a vkd3d-proton workaround that seemed to fix it does not.
-- **The game crashes sometimes** with an access violation in its own code, in about half of
-  the runs, at two or more places. No GPU error is logged when it does. The cause is not known.
-- **Wine reported no processor cores on RenkuOS,** so programs may have sized their thread pools
-  wrongly. Fixed in Wine 12.0~rc2 REVISION 5. In the one run since, of about 6 minutes, the game
-  drew everything correctly and didn't crash; more runs are needed before calling either fixed.
+- **Way of the Hunter 2, white objects and crashes:** none in the five runs since Wine 12.0~rc2
+  REVISION 5, which tells programs the processor's cores (before, it reported none). The longest was
+  26 minutes, with the return to the main menu where it crashed before. One other run closed
+  itself through its normal exit, for a reason not known. The stability test (five launches and
+  a 30-minute session) is still to do.
+- **The game's speed:** with that Wine the start screen runs at 43 FPS instead of 71, and the game at 35
+  to 45, while the GPU is far from busy. One thread spends most of a processor core in the
+  kernel, probably submitting work to the GPU. Being looked into.
 - **RenkuOS reports AMD threads as cores:** a 6-core, 12-thread Ryzen 5 5600X shows as 12 cores. The
   kernel doesn't read the processor's threads-per-core field (cpuid 0x8000001e). Not fixed yet.
 - **app_server:**
@@ -104,10 +103,9 @@ These are questions for the person and the RenkuOS team. They are not technical 
 
 ## Next
 
-1. **The game with Wine 12.0~rc2 REVISION 5,** repeated: longer, back to the main menu, and without
-   the vkd3d-proton workaround; then five launches and a 30-minute session.
-2. **If white objects come back:** one run with Mesa 26.3.1 plus upstream's fix 877dc3f0, then the
-   same RADV version on Linux on the same card, to tell a Mesa fault from a RenkuOS one.
-3. **The game's crash:** the code around the crash addresses, if the runs above don't settle it.
+1. **The game's speed:** what a submission costs in the driver.
+2. **The stability test:** a run without the vkd3d-proton workaround, then five launches and a
+   30-minute session.
+3. **If white objects come back:** one run with Mesa 26.3.1 plus upstream's fix 877dc3f0.
 4. **The open app_server items**, then controllers (kernel USB).
 5. **The licensing decisions above, then the pull requests,** once everything works.
