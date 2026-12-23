@@ -8,7 +8,8 @@ pull requests come once everything works.
 The hardware is an AMD Radeon RX 9060 XT (Navi 44, RDNA 4, 1002:7590), on RenkuOS
 hrev60072+2416 for the milestones below. Since 2026-12-22 the machine runs hrev60072+3426, where the
 desktop, cursor, buffers, submission, buffer sharing, Vulkan presenting, OpenGL and video were
-checked again, once each, and passed. "Seen by the person" means someone at the machine watched it happen.
+checked again, once each, and passed. Since 2026-12-23 it also runs a test kernel with two scheduler
+fixes (below). "Seen by the person" means someone at the machine watched it happen.
 
 ## Working on the card
 
@@ -39,18 +40,22 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
   GPU. Both are to be proposed to the RenkuOS team.
 - **M9, NVIDIA** (RTX 4060): not started. AMD comes first.
 - **The media kit:** GPU decoding needs its FFmpeg plugin moved to FFmpeg 9 (M12 §7.3).
-- **Not tested:** safe mode, and the screen saver with the new driver.
+- **Not tested:** safe mode. The screen saver came on once during a game and nothing went wrong,
+  but it hasn't been tested by itself.
 
 ## Known problems
 
-- **Way of the Hunter 2, white objects and crashes:** none in the four runs judged since Wine
-  12.0~rc2 REVISION 5, which tells programs the processor's cores (before, it reported none). The longest was
-  26 minutes, with the return to the main menu where it crashed before. One other run closed
-  itself through its normal exit, for a reason not known. The stability test (five launches and
-  a 30-minute session) is still to do.
-- **The game's speed:** with that Wine the start screen runs at 43 FPS instead of 71, and the game at 35
-  to 45, while the GPU is far from busy. One thread spends most of a processor core in the
-  kernel, probably submitting work to the GPU. Being looked into.
+- **Way of the Hunter 2, white objects and crashes:** none reported in the sessions played to a
+  normal end since Wine 12.0~rc2 REVISION 5, which tells programs the processor's cores (before,
+  it reported none). The longest were 26 minutes (2026-12-22, with the return to the main menu
+  where it crashed before) and 24 minutes (2026-12-23). One other run closed itself through its
+  normal exit, for a reason not known. All of them had a vkd3d-proton workaround switched on. The
+  stability test (five launches and a 30-minute session) is still to do.
+- **Medieval Dynasty freezes for 14 to 28 seconds at a time.** The cause found is RenkuOS's file
+  system, not the GPU driver (see "Fixes outside the driver"). The game otherwise draws right, at
+  60 FPS in its menu.
+- **The first scheduler fix has a cost:** it lets a busy low-priority thread wait longer for its turn,
+  107 to 215 ms in a test made for this, against 5 to 9 ms before. The pull request has to say so.
 - **RenkuOS reports AMD threads as cores:** a 6-core, 12-thread Ryzen 5 5600X shows as 12 cores. The
   kernel doesn't read the processor's threads-per-core field (cpuid 0x8000001e). Not fixed yet.
 - **app_server:**
@@ -58,6 +63,39 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
   - app_server holds back a window that draws exactly in step with the retrace (A1 §8.7).
 - **The build VM:** GNU ld sometimes fails with "No space left on device" when the disk is
   not full. Running the build again works. The cause is not found.
+
+## Speed: Way of the Hunter 2, 2026-12-22 and 23
+
+The numbers and how they were taken are in
+[probes/r1-callcost](../probes/r1-callcost/README.md). All in the open world, on the same card and
+settings; from the second row on, at the same place:
+
+| | FPS |
+|---|---|
+| With the first scheduler fix | 18 to 25 |
+| And cheaper GPU calls and mappings, and a faster wait in Wine | 27 to 30 |
+| And the second scheduler fix | 34 to 36 |
+| The same, without Mesa's on-screen overlay | 61 (median; 85% GPU load) |
+
+- **The overlay slowed the game it measured:** the game's threads queue for its one lock. Speed
+  is read from Wine's own counter now.
+- **In the driver:** a buffer's pages are looked up once instead of at every submission, and a GPU
+  mapping beside 16,384 others takes 42 µs instead of 1,868. Loading stalls less.
+- **Linux** gave 60 FPS in the open world with the overlay on, probably held there by the display,
+  and with another build of Wine. So the two systems haven't been compared fairly yet.
+
+## Fixes outside the driver
+
+The games showed faults in RenkuOS and Wine that affect other programs too. Each fix is a patch of
+its own, and the GPU driver doesn't depend on any of them.
+
+| Fix | State |
+|---|---|
+| Scheduler: a thread that sleeps briefly no longer loses priority | On the test machine |
+| Scheduler: a woken thread goes to an idle core if its own is busy | On the test machine |
+| Wine: a faster wait between threads (patch 45) | In a test copy, for REVISION 6 |
+| Wine: shared sound streams get a 10 ms period, not the sound card's 53 ms. Medieval Dynasty's sound is clean with it (heard by the person) | In a test copy, for REVISION 6 |
+| BFS: a full journal no longer stops every write until all of it is written back | **Being tested, on a virtual machine only.** Early runs on a slow disk: longest wait 0.6 to 1.2 s with it (3 runs), 21.6 and 32.3 s without. Power-cut tests are still to do, and it goes on no real machine before they pass |
 
 ## The parts, and where they go
 
@@ -67,6 +105,7 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
 - The `generic/gpu` module and its tests.
 - app_server changes: direct-mode refusal (A4), and a dragged bitmap shown with the software
   cursor (A2).
+- The two scheduler fixes, and the BFS fix if its tests pass, each as a pull request of its own.
 
 **Userland** (recipes for RenkuOS/RenkuOSPorts, later):
 
@@ -76,7 +115,7 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
 | `ffmpeg9` 9.1 | **New recipe:** FFmpeg 9.1 built with Vulkan (video decode and encode) |
 | `vulkan_loader` 1.4.369, REVISION 4 | Sorts physical devices as on Linux |
 | Mesa 26.3.1 | RADV, radeonsi on amdgpu, the RenkuOS WSI changes and the overlay's temperatures are on a Mesa branch. **A recipe that builds RADV and radeonsi is still to be made.** |
-| Wine 12.0-rc2, REVISION 3 | Wine port: wineserver waits with kqueue; raw mouse motion for games; pointer clip, move and hide |
+| Wine 12.0-rc2, REVISION 5 | Wine port: wineserver waits with kqueue; raw mouse motion for games; pointer clip, move and hide; the processor's cores reported to programs. **REVISION 6 is open:** the faster wait and the sound fix, built once at the end |
 | The amdgpu add-on | **Still to be packaged:** a package of its own (see Licensing) |
 
 The graphics packages the work already relies on are in [SETUP.md](SETUP.md).
@@ -103,9 +142,11 @@ These are questions for the person and the RenkuOS team. They are not technical 
 
 ## Next
 
-1. **The game's speed:** what a submission costs in the driver.
-2. **The stability test:** a run without the vkd3d-proton workaround, then five launches and a
-   30-minute session.
-3. **If white objects come back:** one run with Mesa 26.3.1 plus upstream's fix 877dc3f0.
-4. **The open app_server items**, then controllers (kernel USB).
-5. **The licensing decisions above, then the pull requests,** once everything works.
+1. **Finish the BFS tests** already prepared, then set that fix aside as its own patch.
+2. **Back to the driver:** merge the speed branches into its main branch.
+3. **Wine REVISION 6:** one clean build with both fixes.
+4. **The stability test:** a run without the vkd3d-proton workaround, then five launches and a
+   30-minute session, without the overlay.
+5. **If white objects come back:** one run with Mesa 26.3.1 plus upstream's fix 877dc3f0.
+6. **The open app_server items**, then controllers (kernel USB).
+7. **The licensing decisions above, then the pull requests,** once everything works.
