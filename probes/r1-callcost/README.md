@@ -238,3 +238,7 @@ The hottest reading at that point was 72 °C (the card's memory). The game wasn'
 driver and scheduler changes, so what they give without it isn't known. Frame rates in the sections above were all
 read with the overlay.
 
+The whole session, played without the overlay (one run, about 24 minutes, ended by the player, exit code 0): median 60.8
+frames per second over 899 readings of 1.5 s, loading and menus included; the slowest 5% were at 51.5 or below. From
+minute 4 to 22, the lowest reading in each two minutes was 39 to 50. Hottest reading 72 °C (the card's memory), no
+driver errors in the syslog. The player reported that it worked well.
