@@ -16,6 +16,8 @@ goes. None of them loads the GPU for more than a few seconds.
 | `starvecost.c` | RenkuOS, no GPU | whether busy low priority threads still run beside many such pairs |
 | `cpuclock.c` | RenkuOS, Linux, no GPU | the clock a core really runs at, steady and in short bursts |
 | `wakelate.c` | RenkuOS, Linux, no GPU | how late a sleeping thread runs after a wake, alone or beside threads that work in bursts |
+| `framedips.py` | anywhere | where a game's frame rate dipped, from Wine's `+timestamp,+fps` log, and whether the dips keep a beat |
+| `bfslog.c` | RenkuOS, no GPU | how full a BFS volume's journal is, and how long small file operations wait while it fills |
 
 Build: `make` for `callcost`; the RenkuOS ones with `gcc -O2 -Wall -o semcost semcost.c`; the
 build line of `d3d12cost.cpp` is

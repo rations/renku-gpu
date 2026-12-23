@@ -8,8 +8,8 @@ pull requests come once everything works.
 The hardware is an AMD Radeon RX 9060 XT (Navi 44, RDNA 4, 1002:7590), on RenkuOS
 hrev60072+2416 for the milestones below. Since 2026-12-22 the machine runs hrev60072+3426, where the
 desktop, cursor, buffers, submission, buffer sharing, Vulkan presenting, OpenGL and video were
-checked again, once each, and passed. Since 2026-12-23 it also runs a test kernel with two scheduler
-fixes (below). "Seen by the person" means someone at the machine watched it happen.
+checked again, once each, and passed. Since 2026-12-23 it also runs a test system with two scheduler
+fixes and a file system fix (below). "Seen by the person" means someone at the machine watched it happen.
 
 ## Working on the card
 
@@ -51,9 +51,9 @@ On AMD, OpenGL goes through radeonsi. Zink is planned only for NVIDIA.
   where it crashed before) and 24 minutes (2026-12-23). One other run closed itself through its
   normal exit, for a reason not known. All of them had a vkd3d-proton workaround switched on. The
   stability test (five launches and a 30-minute session) is still to do.
-- **Medieval Dynasty freezes for 14 to 28 seconds at a time.** The cause found is RenkuOS's file
-  system, not the GPU driver (see "Fixes outside the driver"). The game otherwise draws right, at
-  60 FPS in its menu.
+- **Medieval Dynasty has short stalls,** 0.1 to 0.3 s, about once a minute. The likely cause is the
+  game's own memory clean-up; see "Medieval Dynasty" below. Its freezes of up to 30 seconds
+  didn't come back in one 25-minute session with the BFS fix.
 - **The first scheduler fix has a cost:** it lets a busy low-priority thread wait longer for its turn,
   107 to 215 ms in a test made for this, against 5 to 9 ms before. The pull request has to say so.
 - **RenkuOS reports AMD threads as cores:** a 6-core, 12-thread Ryzen 5 5600X shows as 12 cores. The
@@ -84,6 +84,36 @@ settings; from the second row on, at the same place:
 - **Linux** gave 60 FPS in the open world with the overlay on, probably held there by the display,
   and with another build of Wine. So the two systems haven't been compared fairly yet.
 
+## Medieval Dynasty, 2026-12-23
+
+Unreal Engine 4.27, Direct3D 12, 1920×1080, limited to 60 FPS by its settings. One session of 25
+minutes with the BFS fix, against one of 6 minutes without it:
+
+| | Without the BFS fix | With it |
+|---|---|---|
+| Longest time between two frame-rate readings (1.5 s is normal) | 30.0 s | 6.7 s, while loading |
+| The same, after the first 4 minutes | 27.7 s | 1.6 s |
+| Average after the first 4 minutes | not measured | 59.3 FPS |
+
+The person playing found that it loaded quicker, with short stalls at the start, then 4 to 6 on a
+long walk, in places already visited and in new ones alike. The hottest reading was 70 °C (the
+card's memory), and the syslog has no driver or file system errors.
+
+**What the short stalls could be** (from the logs, with
+[framedips.py](../probes/r1-callcost/framedips.py)):
+
+- **Most likely, the game's memory clean-up.** The game sets Unreal's garbage collection to every
+  61.1 s (`gc.TimeBetweenPurgingPendingKillObjects`, in its log). After the first 4 minutes, 16 of
+  20 such beats have a dip, where chance gives 4, and the one clean-up the log records is at one of
+  them. Each costs 7 to 17 frames, 0.1 to 0.3 s. It fits that visited places stall as well.
+- **Not known: whether it takes longer here than on Linux.** The clean-up runs on several threads
+  (`gc.AllowParallelGC` is on), so slow thread wake-ups, or 12 cores reported for 6, could stretch
+  it. The same walk on Linux, counted the same way, would tell.
+- **The longest single stall,** about half a second, came as the game loaded a file and waited for
+  it. The spinning disk could be the reason. That is one case.
+- **The other 11 dips** are not explained. In the first minutes, loading and new shaders are
+  likely, but the logs don't separate them.
+
 ## Fixes outside the driver
 
 The games showed faults in RenkuOS and Wine that affect other programs too. Each fix is a patch of
@@ -95,7 +125,7 @@ its own, and the GPU driver doesn't depend on any of them.
 | Scheduler: a woken thread goes to an idle core if its own is busy | On the test machine |
 | Wine: a faster wait between threads (patch 45) | Committed for REVISION 6, not built yet |
 | Wine: shared sound streams get a 10 ms period, not the sound card's 53 ms. Medieval Dynasty's sound is clean with it (heard by the person) | Committed for REVISION 6, not built yet |
-| BFS: a full journal no longer stops every write until all of it is written back | **Passed its tests on a virtual machine;** next is a real disk. On a slow disk the longest wait is about 1 s with it, 21.6 to 32.5 s without (3 runs each). 496 simulated power cuts lost no file; an earlier version failed one, which led to a further fix. With few writes it adds short waits (0.6 s) that weren't there before, still to be looked into |
+| BFS: a full journal no longer stops every write until all of it is written back | **On the test machine since 2026-12-23, on a spinning disk.** The same 40-second test of small files: longest wait 1.35 s, 14.68 s before (1 run each). Before that, 496 simulated power cuts on a virtual machine lost no file; an earlier version failed one, which led to a further fix. **Still to do:** with few writes it adds short waits (0.6 s) that weren't there before; ext2 and the other file systems that share the changed cache |
 
 ## The parts, and where they go
 
@@ -105,7 +135,7 @@ its own, and the GPU driver doesn't depend on any of them.
 - The `generic/gpu` module and its tests.
 - app_server changes: direct-mode refusal (A4), and a dragged bitmap shown with the software
   cursor (A2).
-- The two scheduler fixes, and the BFS fix if its tests pass, each as a pull request of its own.
+- The two scheduler fixes and the BFS fix, each as a pull request of its own.
 
 **Userland** (recipes for RenkuOS/RenkuOSPorts, later):
 
@@ -142,8 +172,10 @@ These are questions for the person and the RenkuOS team. They are not technical 
 
 ## Next
 
-1. **Try the BFS fix on a real disk** with Medieval Dynasty, then set it aside as its own patch.
-2. **Back to the driver:** merge the speed branches into its main branch.
+1. **Back to the driver:** merge the speed branches into its main branch. The BFS fix is set aside as
+   its own patch, with its open points above.
+2. **Medieval Dynasty on Linux,** the same walk with Wine's frame counter, to see whether the
+   once-a-minute stall is as long there.
 3. **Wine REVISION 6:** one clean build with both fixes.
 4. **The stability test:** a run without the vkd3d-proton workaround, then five launches and a
    30-minute session, without the overlay.
