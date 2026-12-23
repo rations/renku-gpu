@@ -81,6 +81,8 @@ settings; from the second row on, at the same place:
   is read from Wine's own counter now.
 - **In the driver:** a buffer's pages are looked up once instead of at every submission, and a GPU
   mapping beside 16,384 others takes 42 µs instead of 1,868. Loading stalls less.
+  Merged into the driver's main branch on 2026-12-23, after the buffer, sharing, submission and
+  mapping tests passed on the card (121 checks, 0 failed).
 - **Linux** gave 60 FPS in the open world with the overlay on, probably held there by the display,
   and with another build of Wine. So the two systems haven't been compared fairly yet.
 
@@ -172,8 +174,9 @@ These are questions for the person and the RenkuOS team. They are not technical 
 
 ## Next
 
-1. **Back to the driver:** merge the speed branches into its main branch. The BFS fix is set aside as
-   its own patch, with its open points above.
+1. **The rest of the driver's checks before its pull request:** its bad-job and killed-program tests,
+   video and safe mode with the merged driver. The BFS fix is set aside as its own patch, with its open
+   points above.
 2. **Medieval Dynasty on Linux,** the same walk with Wine's frame counter, to see whether the
    once-a-minute stall is as long there.
 3. **Wine REVISION 6:** one clean build with both fixes.
