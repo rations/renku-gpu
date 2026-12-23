@@ -93,9 +93,9 @@ its own, and the GPU driver doesn't depend on any of them.
 |---|---|
 | Scheduler: a thread that sleeps briefly no longer loses priority | On the test machine |
 | Scheduler: a woken thread goes to an idle core if its own is busy | On the test machine |
-| Wine: a faster wait between threads (patch 45) | In a test copy, for REVISION 6 |
-| Wine: shared sound streams get a 10 ms period, not the sound card's 53 ms. Medieval Dynasty's sound is clean with it (heard by the person) | In a test copy, for REVISION 6 |
-| BFS: a full journal no longer stops every write until all of it is written back | **Being tested, on a virtual machine only.** Early runs on a slow disk: longest wait 0.6 to 1.2 s with it (3 runs), 21.6 and 32.3 s without. Power-cut tests are still to do, and it goes on no real machine before they pass |
+| Wine: a faster wait between threads (patch 45) | Committed for REVISION 6, not built yet |
+| Wine: shared sound streams get a 10 ms period, not the sound card's 53 ms. Medieval Dynasty's sound is clean with it (heard by the person) | Committed for REVISION 6, not built yet |
+| BFS: a full journal no longer stops every write until all of it is written back | **Passed its tests on a virtual machine;** next is a real disk. On a slow disk the longest wait is about 1 s with it, 21.6 to 32.5 s without (3 runs each). 496 simulated power cuts lost no file; an earlier version failed one, which led to a further fix. With few writes it adds short waits (0.6 s) that weren't there before, still to be looked into |
 
 ## The parts, and where they go
 
@@ -142,7 +142,7 @@ These are questions for the person and the RenkuOS team. They are not technical 
 
 ## Next
 
-1. **Finish the BFS tests** already prepared, then set that fix aside as its own patch.
+1. **Try the BFS fix on a real disk** with Medieval Dynasty, then set it aside as its own patch.
 2. **Back to the driver:** merge the speed branches into its main branch.
 3. **Wine REVISION 6:** one clean build with both fixes.
 4. **The stability test:** a run without the vkd3d-proton workaround, then five launches and a
