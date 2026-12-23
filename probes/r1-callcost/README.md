@@ -221,5 +221,20 @@ frames per second instead of 27 to 30, and the start screen 59 to 60. Hottest re
   bind on every thread.
 
 So the display the frame rate was read from lowers it. The runs on Linux had the layer too, so its cost there is in
-those numbers as well, though not necessarily as large. The frame rate without it hasn't been measured yet.
+those numbers as well, though not necessarily as large. The next section has the
+frame rate without it.
+
+### Without the overlay, 2026-12-23
+
+The same place, driver, kernel and settings, 1 run, the frames counted by Wine (`WINEDEBUG=+fps`):
+
+| | with the overlay | without |
+|---|---|---|
+| frames per second | 34 to 36 | median 61, 10% below 59, lowest 50 (80 readings of 1.5 s) |
+| card's load, clock and power | 53%, 1.8 to 1.9 GHz, 46 W | 85%, 2.0 to 2.1 GHz, 63 W |
+| a worker thread's kernel time | 6.5% | 1.4% |
+
+The hottest reading at that point was 72 °C (the card's memory). The game wasn't run without the overlay before the
+driver and scheduler changes, so what they give without it isn't known. Frame rates in the sections above were all
+read with the overlay.
 
