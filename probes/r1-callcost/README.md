@@ -193,3 +193,33 @@ and has not been compared with the stock scheduler in this.
 Another lead, read in the source and not measured by itself: the RenkuOS window surface in Mesa waits for the
 GPU to finish the frame, and then for the display's slot, inside `vkQueuePresentKHR`
 (`wsi_common_renku.cpp`, `wsi_renku_swapchain_queue_present`), on the thread that submits the next frame's work.
+
+### Late wakes: the scheduler, 2026-12-23
+
+A woken thread went back to its last core even if that was busy and others were idle, and cores don't take
+threads from each other. It takes more threads than cores to see it: `wakelate 300 36 10`, 36 threads that
+each use 10% of a core. The stock kernel has it (seen in the virtual machine). The fix, a second scheduler
+change on top of the one above, uses an idle core then. In us, the range over the five sleep lengths:
+
+| | 90%, before | 90%, after | 99%, before | 99%, after |
+|---|---|---|---|---|
+| virtual machine, 12 CPUs, 2 runs each | 7 to 275 | 11 to 45 | 337 to 662 | 22 to 99 |
+| Ryzen 5 5600X, 1 run before, 2 after | 3 to 248 | 2 to 3 | 346 to 603 | 3 to 206 |
+
+"Before" on the Ryzen is with the first scheduler change. In the game, the same place, 1 run: 34 to 36
+frames per second instead of 27 to 30, and the start screen 59 to 60. Hottest reading so far 68 °C.
+
+### What the threads wait for then
+
+`strace` for 5 s each, at the spot:
+
+- **The main thread** waits for wineserver 1,937 times, 0.85 ms at the median: it looks for something, sleeps
+  about 1 ms and looks again. It isn't what holds the frame up.
+- **A worker thread** waited 33,603 times for one mutex, 1.03 s of the 5, and spent 0.32 s more waking others that
+  wait for it. The mutex is in `libVkLayer_MESA_overlay.so`: the layer looks its objects up in one table under
+  one lock (`src/vulkan/overlay-layer/overlay.cpp:231-266`, Mesa 26.3.1), for every draw, dispatch and pipeline
+  bind on every thread.
+
+So the display the frame rate was read from lowers it. The runs on Linux had the layer too, so its cost there is in
+those numbers as well, though not necessarily as large. The frame rate without it hasn't been measured yet.
+
