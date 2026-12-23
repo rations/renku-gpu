@@ -51,6 +51,8 @@ dxil-spirv        dxil-spirv-7ce4a2d           https://github.com/HansKristian-W
 ffmpeg            FFmpeg-9.1                   https://github.com/FFmpeg/FFmpeg                        n9.1                                      tags:^n[0-9]+\.[0-9]+(\.[0-9]+)?$        libavcodec,libavutil,libavformat,libavfilter,libavdevice,libswscale,libswresample,fftools,doc
 ffmpeg-8          FFmpeg-8.1.3                 https://github.com/FFmpeg/FFmpeg                        n8.1.3                                    tags:^n8\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
 ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg                        n6.1.6                                    tags:^n6\.1\.[0-9]+$                     libavcodec,libavutil,libavformat,libavfilter,fftools,doc
+proton            proton-11.0-3                https://github.com/ValveSoftware/Proton                 proton-11.0-3                             tags:^proton-[0-9]+\.[0-9]+-[0-9]+[a-z]?$ -
+proton-wine       proton-wine-11.0-3           https://github.com/ValveSoftware/wine                   proton-wine-11.0-3                        tags:^proton-wine-[0-9]+\.[0-9]+-[0-9]+[a-z]?$ -
 ```
 <!-- sources:end -->
 
@@ -209,6 +211,9 @@ ffmpeg-6          FFmpeg-6.1.6                 https://github.com/FFmpeg/FFmpeg 
   research plan's goal runs on, so what they require of a Vulkan driver (R5: timeline
   semaphores) is read from them. DXVK's clone is `dxvk-v3.2` because `dxvk-3.2` in the
   reference directory is an unpacked release tarball used by other work, not a clone.
+- **Proton and its Wine, 11.0-3** (2026-12-23): the newest release (`tools/fetch-refs.sh --check`
+  is how to look again). Read to compare how Valve's Wine differs from upstream where a game
+  misbehaves on RenkuOS. The Wine port itself is based on upstream Wine, not on this.
 - **vkd3d-proton v3.2** (2026-12-20): the newest release, and the version a game run on the
   card loads (its log: "applicationVersion: 3.2.0"). Read for buffer sharing (M11 note).
   The 3.1 clone is kept for the notes that cite it.
